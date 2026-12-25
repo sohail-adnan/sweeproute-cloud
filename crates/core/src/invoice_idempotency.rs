@@ -5,6 +5,115 @@
 //! create payload, and resolves create/replay/conflict against the stored
 //! fingerprint under a unique index on the key. No keys, no custody.
 
+use sha2::{Digest, Sha256};
+
+/// Maximum accepted `Idempotency-Key` length (characters).
+pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
+
+/// Validate an optional merchant `Idempotency-Key` header value.
+///
+/// `None` (header absent) keeps the previous non-idempotent behaviour.
+/// A present key must be 1-128 printable ASCII characters with no
+/// whitespace; surrounding whitespace is trimmed first. Anything else is
+/// rejected so a malformed key can never silently alias another invoice.
+pub fn validate_idempotency_key(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let key = raw.trim();
+    if key.is_empty() || key.len() > MAX_IDEMPOTENCY_KEY_LEN {
+        return Err("Idempotency-Key must be 1-128 characters");
+    }
+    if !key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err("Idempotency-Key must be printable ASCII without whitespace");
+    }
+    Ok(Some(key.to_string()))
+}
+
+/// Canonical invoice-creation payload fields that define invoice identity.
+///
+/// Every field that can change the created invoice (chain, order, parties,
+/// token, amount, fee terms) is included, so reusing a key with any of them
+/// changed is a conflict, while a byte-identical retry (modulo address
+/// casing) fingerprints identically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvoiceCreatePayload<'a> {
+    pub chain_id: u64,
+    /// Normalised order id (bytes32 hex as derived from the merchant orderId).
+    pub order_id: &'a str,
+    pub recipient: &'a str,
+    pub operator_collector: &'a str,
+    pub token_address: &'a str,
+    pub token_decimals: u8,
+    pub expected_amount: u128,
+    pub flat_fee_usd_micros: u32,
+    pub platform_fee_bps: u16,
+    pub operator_fee_bps: u16,
+}
+
+impl InvoiceCreatePayload<'_> {
+    /// SHA-256 hex fingerprint over length-prefixed canonical fields, so no
+    /// field-boundary ambiguity can make two different payloads collide.
+    pub fn fingerprint(&self) -> String {
+        let fields: [String; 10] = [
+            self.chain_id.to_string(),
+            self.order_id.trim().to_lowercase(),
+            self.recipient.trim().to_lowercase(),
+            self.operator_collector.trim().to_lowercase(),
+            self.token_address.trim().to_lowercase(),
+            self.token_decimals.to_string(),
+            self.expected_amount.to_string(),
+            self.flat_fee_usd_micros.to_string(),
+            self.platform_fee_bps.to_string(),
+            self.operator_fee_bps.to_string(),
+        ];
+        let mut hasher = Sha256::new();
+        hasher.update(b"sweeproute-invoice-create-v1");
+        for field in &fields {
+            hasher.update((field.len() as u64).to_be_bytes());
+            hasher.update(field.as_bytes());
+        }
+        hex::encode(hasher.finalize())
+    }
+}
+
+/// Outcome of resolving a create request against the stored fingerprint
+/// for its idempotency key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdempotencyDecision {
+    /// No invoice stored under this key yet: create it.
+    Create,
+    /// Same key, same payload: return the original invoice unchanged.
+    Replay,
+    /// Same key, different payload: reject, original invoice unchanged.
+    Conflict,
+}
+
+impl IdempotencyDecision {
+    /// HTTP status for the decision (create/replay keep the existing `200`
+    /// create response; a payload conflict is `409`).
+    pub fn http_status(&self) -> u16 {
+        match self {
+            IdempotencyDecision::Create | IdempotencyDecision::Replay => 200,
+            IdempotencyDecision::Conflict => 409,
+        }
+    }
+}
+
+/// Resolve create vs replay vs conflict. Used both for the pre-insert lookup
+/// and for the loser of the unique-index race, which re-reads the stored
+/// fingerprint and resolves through this same decision.
+pub fn decide_idempotency(
+    existing_fingerprint: Option<&str>,
+    new_fingerprint: &str,
+) -> IdempotencyDecision {
+    match existing_fingerprint {
+        None => IdempotencyDecision::Create,
+        Some(existing) if existing == new_fingerprint => IdempotencyDecision::Replay,
+        Some(_) => IdempotencyDecision::Conflict,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,14 +159,20 @@ mod tests {
         // Simulate the production store: key -> (invoice id, deposit address,
         // payload fingerprint), exactly as the unique-indexed row holds them.
         let mut store: BTreeMap<String, (String, String, String)> = BTreeMap::new();
-        let key = validate_idempotency_key(Some("merchant-key-1")).unwrap().unwrap();
+        let key = validate_idempotency_key(Some("merchant-key-1"))
+            .unwrap()
+            .unwrap();
         let fp = payload().fingerprint();
 
         // First create.
         assert_eq!(decide_idempotency(None, &fp), IdempotencyDecision::Create);
         store.insert(
             key.clone(),
-            ("inv-1".to_string(), "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB".to_string(), fp.clone()),
+            (
+                "inv-1".to_string(),
+                "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB".to_string(),
+                fp.clone(),
+            ),
         );
 
         // Retry with the same key and payload (address casing may differ):
@@ -79,12 +194,31 @@ mod tests {
     fn test_invoice_create_same_key_different_payload_conflicts_409() {
         let original_fp = payload().fingerprint();
         let variants: Vec<InvoiceCreatePayload> = vec![
-            InvoiceCreatePayload { expected_amount: 60_000_000, ..payload() },
-            InvoiceCreatePayload { recipient: "0xA002000000000000000000000000000000000002", ..payload() },
-            InvoiceCreatePayload { chain_id: 8453, ..payload() },
-            InvoiceCreatePayload { order_id: "0x0000000000000000000000000000000000000000000000000000000000000001", ..payload() },
-            InvoiceCreatePayload { platform_fee_bps: 50, ..payload() },
-            InvoiceCreatePayload { operator_fee_bps: 200, operator_collector: "0x09E2000000000000000000000000000000000002", ..payload() },
+            InvoiceCreatePayload {
+                expected_amount: 60_000_000,
+                ..payload()
+            },
+            InvoiceCreatePayload {
+                recipient: "0xA002000000000000000000000000000000000002",
+                ..payload()
+            },
+            InvoiceCreatePayload {
+                chain_id: 8453,
+                ..payload()
+            },
+            InvoiceCreatePayload {
+                order_id: "0x0000000000000000000000000000000000000000000000000000000000000001",
+                ..payload()
+            },
+            InvoiceCreatePayload {
+                platform_fee_bps: 50,
+                ..payload()
+            },
+            InvoiceCreatePayload {
+                operator_fee_bps: 200,
+                operator_collector: "0x09E2000000000000000000000000000000000002",
+                ..payload()
+            },
         ];
         for variant in variants {
             assert_ne!(variant.fingerprint(), original_fp);
@@ -100,7 +234,10 @@ mod tests {
         // and resolves through the same decision: never a second row, never
         // a bare 500 for a duplicate.
         let fp = payload().fingerprint();
-        assert_eq!(decide_idempotency(Some(&fp), &fp), IdempotencyDecision::Replay);
+        assert_eq!(
+            decide_idempotency(Some(&fp), &fp),
+            IdempotencyDecision::Replay
+        );
         let mut other = payload();
         other.expected_amount = 1;
         assert_eq!(

@@ -207,7 +207,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   quality ratchet, contract checker). A red gate blocks Done; claimed fixed
   is not fixed.
 
-### C10. Invoice creation is idempotent by merchant key `[OPEN]`
+### C10. Invoice creation is idempotent by merchant key
 - **Path:** `crates/core/src/invoice_idempotency.rs`, `adapters/cloudflare-worker/src/lib.rs` (`POST /v1/invoices`), D1/PostgreSQL invoice migrations
 - **Requires:** `C10.R1`: a merchant may send an `Idempotency-Key` header
   (1-128 printable ASCII characters, no whitespace) on invoice creation; the
