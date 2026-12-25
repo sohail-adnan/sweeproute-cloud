@@ -11,6 +11,10 @@ jobs:
     steps:
       - name: Fresh checkout
         uses: actions/checkout@v4
+        with:
+          # Full history so verify_contracts.py can compare clause IDs
+          # against the base revision (clause-deletion protection).
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -74,4 +78,4 @@ jobs:
           cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
 
       - name: ci_verify_contract_clauses
-        run: python3 scripts/verify_contracts.py
+        run: python3 scripts/verify_contracts.py --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
