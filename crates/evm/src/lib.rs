@@ -278,4 +278,16 @@ mod tests {
         assert!(parse_bytes32("0xabcd").is_err());
         assert!(normalize_order_id("   ").is_err());
     }
+
+    #[test]
+    fn test_c3_malformed_hex_and_empty_order_id_err() {
+        assert!(parse_address("0xzzzz").is_err());
+        assert!(parse_address("0x1234").is_err());
+        assert!(parse_address("").is_err());
+        assert!(parse_bytes32("0xnothex").is_err());
+        assert!(parse_bytes32("0xabcd").is_err());
+        assert!(parse_bytes32("").is_err());
+        assert!(normalize_order_id("").is_err());
+        assert!(normalize_order_id("   ").is_err());
+    }
 }

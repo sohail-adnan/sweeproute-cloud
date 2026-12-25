@@ -393,4 +393,68 @@ mod tests {
         p.flat_fee_usd_micros = 2_000_000;
         assert!(matches!(p.validate().unwrap_err(), CoreError::FlatFeeExceedsCap { .. }));
     }
+
+    #[test]
+    fn test_c2_invalid_inputs_return_core_error() {
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 1,
+                amount: "50000000".to_string(),
+                has_operator: false,
+                flat_fee_usd_micros: 1_000_000,
+                platform_fee_bps: 100,
+                operator_fee_bps: 0,
+            })
+            .unwrap_err(),
+            CoreError::UnsupportedChain(1)
+        );
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 8453,
+                amount: "50000000".to_string(),
+                has_operator: false,
+                flat_fee_usd_micros: 1_000_001,
+                platform_fee_bps: 100,
+                operator_fee_bps: 0,
+            })
+            .unwrap_err(),
+            CoreError::FlatFeeExceedsCap { provided: 1_000_001, max_cap: 1_000_000 }
+        );
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 8453,
+                amount: "50000000".to_string(),
+                has_operator: false,
+                flat_fee_usd_micros: 1_000_000,
+                platform_fee_bps: 101,
+                operator_fee_bps: 0,
+            })
+            .unwrap_err(),
+            CoreError::PlatformBpsExceedsCap { provided: 101, max_cap: 100 }
+        );
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 56,
+                amount: "50000000000000000000".to_string(),
+                has_operator: true,
+                flat_fee_usd_micros: 1_000_000,
+                platform_fee_bps: 100,
+                operator_fee_bps: 1_501,
+            })
+            .unwrap_err(),
+            CoreError::OperatorBpsExceedsCap { provided: 1_501, max_cap: 1_500 }
+        );
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 8453,
+                amount: "50000000".to_string(),
+                has_operator: false,
+                flat_fee_usd_micros: 1_000_000,
+                platform_fee_bps: 100,
+                operator_fee_bps: 50,
+            })
+            .unwrap_err(),
+            CoreError::OperatorFeeWithoutCollector
+        );
+    }
 }

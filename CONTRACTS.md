@@ -14,7 +14,7 @@
   - `C1.I1`: Fees are committed immutably inside the CREATE2 salt rather than signed dynamically by a hot key → `golden_vector_matches_solidity_byte_for_byte`, `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
 - **Forbidden Outcomes:**
   - No Worker or server process can hold a raw ECDSA private key or sign arbitrary EIP-712 policies → `ci_static_zero_signing_keys`
-- **Failure / Rollback:** `adapters/server` fails closed on missing `DATABASE_URL` or `ADMIN_API_TOKEN`.
+- **Failure / Rollback:** `adapters/server` fails closed on missing `DATABASE_URL` or `ADMIN_API_TOKEN`. → `test_c1_server_fails_closed_on_missing_env`
 
 ---
 
@@ -30,7 +30,7 @@
 - **Forbidden Outcomes:**
   - Small deposits (`$0.50`) are never marked sweepable with merchant net seized → `small_deposit_is_marked_unsweepable_never_seized`
   - Caller-supplied `price_usd` overrides do not exist → `ci_static_zero_price_override`
-- **Failure / Rollback:** Invalid chain, cap breach, or missing operator collector returns `Err(CoreError::...)` (`400 Bad Request`).
+- **Failure / Rollback:** Invalid chain, cap breach, or missing operator collector returns `Err(CoreError::...)` (`400 Bad Request`). → `test_c2_invalid_inputs_return_core_error`
 
 ---
 
@@ -41,7 +41,7 @@
 - **Ensures:**
   - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0xde355437c7d5e960673f06dfd1f11cddb3d1e384aae87d1fcdcdf08cad7c3d12`) → `golden_vector_matches_solidity_byte_for_byte`
   - `C3.E2`: Changing `chain_id`, `recipient`, `operator_fee_bps`, or `min_gross_amount` changes the derived salt → `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
-- **Failure / Rollback:** Malformed hex or empty `orderId` returns `Err(String)`.
+- **Failure / Rollback:** Malformed hex or empty `orderId` returns `Err(String)`. → `test_c3_malformed_hex_and_empty_order_id_err`
 
 ---
 

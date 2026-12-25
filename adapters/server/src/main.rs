@@ -5,12 +5,23 @@ use sweeproute_core::{SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH};
 use sweeproute_db_postgres::PgStore;
 use tracing::info;
 
-fn env_req(key: &str) -> String {
-    env::var(key)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| panic!("FATAL: required env var {key} is missing (fail-closed)"))
+fn load_required_config<F>(get: F) -> Result<(String, String, String), String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let req = |key: &str| -> Result<String, String> {
+        get(key)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("FATAL: required env var {key} is missing (fail-closed)"))
+    };
+    let db_url = req("DATABASE_URL")?;
+    let admin_token = req("ADMIN_API_TOKEN")?;
+    let api_env = get("API_AUTH_TOKEN");
+    let api_token =
+        sweeproute_core::payment_plane::resolve_api_token(api_env.as_deref(), &admin_token)
+            .map_err(|e| format!("FATAL: {e}"))?;
+    Ok((db_url, admin_token, api_token))
 }
 
 #[tokio::main]
@@ -23,11 +34,8 @@ async fn main() {
         .init();
 
     // Fail closed if DATABASE_URL or auth tokens are missing.
-    let db_url = env_req("DATABASE_URL");
-    let admin_token = env_req("ADMIN_API_TOKEN");
-    let api_env = env::var("API_AUTH_TOKEN").ok();
-    let api_token = sweeproute_core::payment_plane::resolve_api_token(api_env.as_deref(), &admin_token)
-        .unwrap_or_else(|e| panic!("FATAL: {e}"));
+    let (db_url, admin_token, api_token) =
+        load_required_config(|k| env::var(k).ok()).unwrap_or_else(|e| panic!("{e}"));
 
     let db = PgStore::connect(&db_url, 10)
         .await
@@ -84,4 +92,48 @@ async fn main() {
         })
         .await
         .expect("server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_required_config;
+
+    #[test]
+    fn test_c1_server_fails_closed_on_missing_env() {
+        let err_no_db = load_required_config(|_| None).unwrap_err();
+        assert!(err_no_db.contains("DATABASE_URL"), "got: {err_no_db}");
+
+        let err_blank_db = load_required_config(|k| match k {
+            "DATABASE_URL" => Some("   ".to_string()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(err_blank_db.contains("DATABASE_URL"), "got: {err_blank_db}");
+
+        let err_no_admin = load_required_config(|k| match k {
+            "DATABASE_URL" => Some("postgres://localhost/test".to_string()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(err_no_admin.contains("ADMIN_API_TOKEN"), "got: {err_no_admin}");
+
+        let err_no_api = load_required_config(|k| match k {
+            "DATABASE_URL" => Some("postgres://localhost/test".to_string()),
+            "ADMIN_API_TOKEN" => Some("admin-secret".to_string()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(err_no_api.contains("API_AUTH_TOKEN"), "got: {err_no_api}");
+
+        let (db, admin, api) = load_required_config(|k| match k {
+            "DATABASE_URL" => Some("postgres://localhost/test".to_string()),
+            "ADMIN_API_TOKEN" => Some("admin-secret".to_string()),
+            "API_AUTH_TOKEN" => Some("api-secret".to_string()),
+            _ => None,
+        })
+        .expect("distinct valid config must succeed");
+        assert_eq!(db, "postgres://localhost/test");
+        assert_eq!(admin, "admin-secret");
+        assert_eq!(api, "api-secret");
+    }
 }
