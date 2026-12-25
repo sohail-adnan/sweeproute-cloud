@@ -95,6 +95,106 @@ pub enum InvoiceCreateDecision {
     Conflict(String),
 }
 
+/// One automatic volume-pricing tier. The flat fee is fixed at $1.00 at
+/// every tier; only the platform percentage falls with daily volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeTier {
+    pub tier: u8,
+    /// Floor of previous-UTC-day settled volume, in USD micros.
+    pub min_daily_settled_volume_usd_micros: u64,
+    pub flat_fee_usd_micros: u32,
+    pub platform_fee_bps: u16,
+}
+
+/// T0-T9 by previous-UTC-day settled volume (design 2026-12-25):
+/// flat $1.00 fixed, platform 1.00% down to 0.10%.
+pub const VOLUME_TIERS: [VolumeTier; 10] = [
+    VolumeTier {
+        tier: 0,
+        min_daily_settled_volume_usd_micros: 0,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 100,
+    },
+    VolumeTier {
+        tier: 1,
+        min_daily_settled_volume_usd_micros: 10_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 90,
+    },
+    VolumeTier {
+        tier: 2,
+        min_daily_settled_volume_usd_micros: 50_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 80,
+    },
+    VolumeTier {
+        tier: 3,
+        min_daily_settled_volume_usd_micros: 100_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 70,
+    },
+    VolumeTier {
+        tier: 4,
+        min_daily_settled_volume_usd_micros: 250_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 60,
+    },
+    VolumeTier {
+        tier: 5,
+        min_daily_settled_volume_usd_micros: 500_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 50,
+    },
+    VolumeTier {
+        tier: 6,
+        min_daily_settled_volume_usd_micros: 1_000_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 40,
+    },
+    VolumeTier {
+        tier: 7,
+        min_daily_settled_volume_usd_micros: 5_000_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 30,
+    },
+    VolumeTier {
+        tier: 8,
+        min_daily_settled_volume_usd_micros: 10_000_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 20,
+    },
+    VolumeTier {
+        tier: 9,
+        min_daily_settled_volume_usd_micros: 50_000_000_000_000,
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 10,
+    },
+];
+
+pub fn volume_tier_for_daily_settled_volume_usd_micros(volume_usd_micros: u64) -> VolumeTier {
+    VOLUME_TIERS
+        .iter()
+        .rev()
+        .find(|t| volume_usd_micros >= t.min_daily_settled_volume_usd_micros)
+        .copied()
+        .unwrap_or(VOLUME_TIERS[0])
+}
+
+/// Derive the stored policy for a daily volume epoch from a base policy
+/// identity: flat fixed at $1.00, platform bps from the tier, operator
+/// percentage and epoch preserved unchanged. Caller flat/platform values
+/// in `base` are discarded.
+pub fn volume_tier_policy(
+    mut base: FeePolicyConfig,
+    previous_day_settled_volume_usd_micros: u64,
+) -> FeePolicyConfig {
+    let tier =
+        volume_tier_for_daily_settled_volume_usd_micros(previous_day_settled_volume_usd_micros);
+    base.flat_fee_usd_micros = tier.flat_fee_usd_micros;
+    base.platform_fee_bps = tier.platform_fee_bps;
+    base
+}
+
 /// Resolve the one fee-terms source. A stored policy must match the requested
 /// chain/operator/recipient (case-insensitive) or this fails closed; with no
 /// stored policy the launch default applies. Caller fees play no part here.
@@ -783,9 +883,17 @@ mod tests {
     #[test]
     fn test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata() {
         let cases: [(u64, u16); 12] = [
-            (0, 100), (9_999, 100), (10_000, 90), (50_000, 80),
-            (100_000, 70), (250_000, 60), (500_000, 50), (1_000_000, 40),
-            (5_000_000, 30), (10_000_000, 20), (49_999_999, 20),
+            (0, 100),
+            (9_999, 100),
+            (10_000, 90),
+            (50_000, 80),
+            (100_000, 70),
+            (250_000, 60),
+            (500_000, 50),
+            (1_000_000, 40),
+            (5_000_000, 30),
+            (10_000_000, 20),
+            (49_999_999, 20),
             (50_000_000, 10),
         ];
         let mut salts = std::collections::HashSet::new();
@@ -797,8 +905,7 @@ mod tests {
             let built = build(&format!("ord-tier-{i}"), Some(policy));
             let predict = predict_response(CHAIN, &factory(), &built);
             let invoice = invoice_response(&built.snapshot);
-            let calldata =
-                calldata_sweep_response(CHAIN, &factory(), &built, 48_500_000).unwrap();
+            let calldata = calldata_sweep_response(CHAIN, &factory(), &built, 47_000_000).unwrap();
             assert_eq!(predict["feeTerms"], invoice["feeTerms"]);
             assert_eq!(predict["feeTerms"], calldata["feeTerms"]);
             assert_eq!(predict["feeTerms"]["flatFeeUsdMicros"], 1_000_000);
@@ -812,6 +919,8 @@ mod tests {
         assert_eq!(VOLUME_TIERS.len(), 10);
         assert_eq!(VOLUME_TIERS[0].platform_fee_bps, 100);
         assert_eq!(VOLUME_TIERS[9].platform_fee_bps, 10);
-        assert!(VOLUME_TIERS.iter().all(|t| t.flat_fee_usd_micros == 1_000_000));
+        assert!(VOLUME_TIERS
+            .iter()
+            .all(|t| t.flat_fee_usd_micros == 1_000_000));
     }
 }

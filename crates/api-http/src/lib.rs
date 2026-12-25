@@ -43,7 +43,7 @@ use sweeproute_evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_response, parse_caller_addresses, predict_response,
-    terms_from_snapshot, BuiltTerms, CallerTerms, PersistedInvoiceTerms,
+    terms_from_snapshot, volume_tier_policy, BuiltTerms, CallerTerms, PersistedInvoiceTerms,
 };
 use tower_http::trace::TraceLayer;
 
@@ -766,6 +766,12 @@ struct UpsertPolicyReq {
     policy: FeePolicyConfig,
     #[serde(default)]
     reason: Option<String>,
+    /// When present, this is an automatic daily volume epoch: flat and
+    /// platform fees are derived from the tier table in the shared
+    /// fee-terms source (flat fixed $1.00, bps falling), caller
+    /// flat/platform values are ignored, operator bps is preserved.
+    #[serde(default)]
+    previous_day_settled_volume_usd_micros: Option<u64>,
 }
 
 async fn upsert_policy(
@@ -774,7 +780,10 @@ async fn upsert_policy(
     Json(body): Json<UpsertPolicyReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
-    let mut normalized = body.policy;
+    let mut normalized = match body.previous_day_settled_volume_usd_micros {
+        Some(volume) => volume_tier_policy(body.policy, volume),
+        None => body.policy,
+    };
     normalized.operator_collector = format_eip55(
         &parse_address(&normalized.operator_collector)
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
@@ -1410,7 +1419,10 @@ mod tests {
         let predict = predict(
             State(state.clone()),
             api_auth(),
-            Json(PredictReq { chain_id: CHAIN, terms: caller_terms("ord-tier-axum-1") }),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-tier-axum-1"),
+            }),
         )
         .await
         .unwrap()
@@ -1422,7 +1434,10 @@ mod tests {
         let invoice = create_invoice(
             State(state.clone()),
             api_auth(),
-            Json(PredictReq { chain_id: CHAIN, terms: caller_terms("ord-tier-axum-1") }),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-tier-axum-1"),
+            }),
         )
         .await
         .unwrap()
@@ -1443,7 +1458,7 @@ mod tests {
                 item: SweepItemInput {
                     terms: None,
                     invoice_id: Some(invoice["id"].as_str().unwrap().to_string()),
-                    min_net_amount: Some("48500000".to_string()),
+                    min_net_amount: Some("47000000".to_string()),
                 },
             }),
         )
