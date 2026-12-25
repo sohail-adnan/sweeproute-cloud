@@ -23,7 +23,8 @@ jobs:
           command: check licenses
 
       - name: ci_cargo_deny_licenses
-        run: echo "OK: cargo-deny licenses check passed in EmbarkStudios/cargo-deny-action"
+        run: |
+          echo "OK: cargo-deny licenses check passed in EmbarkStudios/cargo-deny-action"
 
       - name: ci_static_zero_signing_keys
         run: |
