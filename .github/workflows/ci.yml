@@ -60,6 +60,9 @@ jobs:
           grep -q 'event(scheduled)' adapters/cloudflare-worker/src/lib.rs
           test -f adapters/cloudflare-worker/migrations/0002_d1_payment_plane.sql
 
+      - name: ci_d1_migration_integrity_probe
+        run: python3 scripts/test_d1_migrations.py
+
       - name: ci_docs_match_code_probe
         run: |
           if grep -rnE "PolicySigner|EIP-712|/admin/policies/digest|Private / Proprietary" README.md; then

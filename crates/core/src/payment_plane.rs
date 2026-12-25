@@ -77,6 +77,127 @@ pub fn sign_webhook_hmac(secret: &str, timestamp: u64, body: &str) -> String {
     format!("t={timestamp},v1={sig}")
 }
 
+pub const ERC20_TRANSFER_TOPIC: &str =
+    "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
+    let h = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
+    if h.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(h, 16).map_err(|e| format!("invalid hex u64 '{s}': {e}"))
+}
+
+pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
+    let h = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
+    let trimmed = h.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    if trimmed.len() > 32 {
+        return Err(format!("uint256 overflows u128: {s}"));
+    }
+    u128::from_str_radix(trimmed, 16).map_err(|e| format!("invalid hex u128 '{s}': {e}"))
+}
+
+pub fn address_to_topic(addr_hex: &str) -> String {
+    let clean = addr_hex
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| addr_hex.trim().strip_prefix("0X"))
+        .unwrap_or(addr_hex.trim())
+        .to_lowercase();
+    format!("0x{:0>64}", clean)
+}
+
+pub fn parse_erc20_transfer_fields(
+    chain_id: u64,
+    topic0: &str,
+    topic2: &str,
+    data_hex: &str,
+    tx_hash: &str,
+    log_index_hex: &str,
+    block_number_hex: &str,
+    removed: bool,
+) -> Option<TransferLog> {
+    if !topic0.eq_ignore_ascii_case(ERC20_TRANSFER_TOPIC) {
+        return None;
+    }
+    let clean_t2 = topic2
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| topic2.trim().strip_prefix("0X"))?;
+    if clean_t2.len() != 64 {
+        return None;
+    }
+    let to_address = format!("0x{}", clean_t2[24..64].to_lowercase());
+    let amount = parse_hex_u128(data_hex).ok()?;
+    let log_index = parse_hex_u64(log_index_hex).ok()? as u32;
+    let block_number = parse_hex_u64(block_number_hex).ok()?;
+    let tx_clean = tx_hash.trim().to_lowercase();
+    if tx_clean.len() != 66 || !tx_clean.starts_with("0x") {
+        return None;
+    }
+    Some(TransferLog {
+        chain_id,
+        tx_hash: tx_clean,
+        log_index,
+        block_number,
+        to_address,
+        amount,
+        removed,
+    })
+}
+
+pub fn compute_confirmations(latest_block: u64, log_block: u64) -> u64 {
+    if log_block == 0 || latest_block < log_block {
+        0
+    } else {
+        latest_block - log_block + 1
+    }
+}
+
+pub fn next_invoice_status(
+    received: u128,
+    expected: u128,
+    confirmations: u64,
+    required_confirmations: u64,
+) -> InvoiceStatus {
+    if received == 0 || received < expected {
+        if received == 0 {
+            InvoiceStatus::Pending
+        } else {
+            InvoiceStatus::Confirming
+        }
+    } else if confirmations >= required_confirmations {
+        InvoiceStatus::Confirmed
+    } else {
+        InvoiceStatus::Confirming
+    }
+}
+
+pub fn build_webhook_delivery(
+    event_type: &str,
+    invoice_id: &str,
+    chain_id: u64,
+    received: u128,
+    confirmations: u64,
+    secret: &str,
+    timestamp: u64,
+) -> WebhookEvent {
+    let payload_json = format!(
+        r#"{{"event":"{}","invoiceId":"{}","chainId":{},"receivedAmount":"{}","confirmations":{}}}"#,
+        event_type, invoice_id, chain_id, received, confirmations
+    );
+    let signature_header = sign_webhook_hmac(secret, timestamp, &payload_json);
+    WebhookEvent {
+        event_type: event_type.to_string(),
+        invoice_id: invoice_id.to_string(),
+        payload_json,
+        signature_header,
+    }
+}
+
 /// Refuses dust/unsweepable quotes, zero minGrossAmount, and zero minNetAmount in calldata builders.
 pub fn validate_calldata_guard(
     quote: &SplitQuote,
@@ -531,5 +652,49 @@ mod tests {
         assert_eq!(eff.platform_fee_bps, 50);
         assert_eq!(eff.operator_fee_bps, 150);
         assert_eq!(eff.epoch, 2);
+    }
+
+    #[test]
+    fn test_worker_watcher_log_parsing_and_hmac_webhook() {
+        let tx = format!("0x{}", "ab".repeat(32));
+        let log = parse_erc20_transfer_fields(
+            84532,
+            ERC20_TRANSFER_TOPIC,
+            &address_to_topic("0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB"),
+            "0x0000000000000000000000000000000000000000000000000000000002faf080",
+            &tx,
+            "0x2",
+            "0x64",
+            false,
+        )
+        .unwrap();
+        assert_eq!(log.amount, 50_000_000);
+        assert_eq!(log.log_index, 2);
+        assert_eq!(log.block_number, 100);
+        assert_eq!(log.to_address, "0x886720a23db65b9bb1bc49e7cc6096f024cb97ab");
+        assert!(!log.removed);
+
+        // Non-Transfer topic ignored.
+        assert!(parse_erc20_transfer_fields(
+            84532,
+            "0x0000000000000000000000000000000000000000000000000000000000000000",
+            &address_to_topic("0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB"),
+            "0x1",
+            &tx,
+            "0x0",
+            "0x64",
+            false,
+        )
+        .is_none());
+
+        assert_eq!(compute_confirmations(101, 100), 2);
+        assert_eq!(next_invoice_status(0, 50_000_000, 10, 2), InvoiceStatus::Pending);
+        assert_eq!(next_invoice_status(50_000_000, 50_000_000, 1, 2), InvoiceStatus::Confirming);
+        assert_eq!(next_invoice_status(50_000_000, 50_000_000, 2, 2), InvoiceStatus::Confirmed);
+
+        let wh = build_webhook_delivery("payment.confirmed", "inv-1", 84532, 50_000_000, 2, "sec", 1700000000);
+        assert!(wh.signature_header.starts_with("t=1700000000,v1="));
+        assert_eq!(wh.signature_header.len(), "t=1700000000,v1=".len() + 64);
+        assert!(wh.payload_json.contains("\"invoiceId\":\"inv-1\""));
     }
 }
