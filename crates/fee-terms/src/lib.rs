@@ -780,4 +780,38 @@ mod tests {
         let rebuilt = terms_from_snapshot(&factory(), &init_hash(), &built.snapshot).unwrap();
         assert_eq!(rebuilt.snapshot, built.snapshot);
     }
+    #[test]
+    fn test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata() {
+        let cases: [(u64, u16); 12] = [
+            (0, 100), (9_999, 100), (10_000, 90), (50_000, 80),
+            (100_000, 70), (250_000, 60), (500_000, 50), (1_000_000, 40),
+            (5_000_000, 30), (10_000_000, 20), (49_999_999, 20),
+            (50_000_000, 10),
+        ];
+        let mut salts = std::collections::HashSet::new();
+        for (i, (daily_usd, bps)) in cases.iter().enumerate() {
+            let policy = volume_tier_policy(stored_policy(), daily_usd * 1_000_000);
+            assert_eq!(policy.flat_fee_usd_micros, 1_000_000, "daily {daily_usd}");
+            assert_eq!(policy.platform_fee_bps, *bps, "daily {daily_usd}");
+            assert_eq!(policy.operator_fee_bps, 150, "daily {daily_usd}");
+            let built = build(&format!("ord-tier-{i}"), Some(policy));
+            let predict = predict_response(CHAIN, &factory(), &built);
+            let invoice = invoice_response(&built.snapshot);
+            let calldata =
+                calldata_sweep_response(CHAIN, &factory(), &built, 48_500_000).unwrap();
+            assert_eq!(predict["feeTerms"], invoice["feeTerms"]);
+            assert_eq!(predict["feeTerms"], calldata["feeTerms"]);
+            assert_eq!(predict["feeTerms"]["flatFeeUsdMicros"], 1_000_000);
+            assert_eq!(predict["feeTerms"]["platformFeeBps"], *bps);
+            assert_eq!(predict["feeTerms"]["operatorFeeBps"], 150);
+            assert_eq!(predict["salt"], invoice["salt"]);
+            assert_eq!(predict["salt"], calldata["salt"]);
+            salts.insert(predict["salt"].as_str().unwrap().to_string());
+        }
+        assert_eq!(salts.len(), cases.len());
+        assert_eq!(VOLUME_TIERS.len(), 10);
+        assert_eq!(VOLUME_TIERS[0].platform_fee_bps, 100);
+        assert_eq!(VOLUME_TIERS[9].platform_fee_bps, 10);
+        assert!(VOLUME_TIERS.iter().all(|t| t.flat_fee_usd_micros == 1_000_000));
+    }
 }

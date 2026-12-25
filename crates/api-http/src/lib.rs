@@ -1384,4 +1384,73 @@ mod tests {
         assert_eq!(calldata["salt"], predict["salt"]);
         assert_eq!(calldata["feeTerms"], predict["feeTerms"]);
     }
+    #[tokio::test]
+    async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
+        let store = Arc::new(FakeStore::default());
+        let state = test_state(store.clone());
+        let mut policy = stored_policy();
+        policy.epoch = 9;
+        let admin_auth = auth_hdr(&format!("Bearer {}", state.admin_token));
+        let written = upsert_policy(
+            State(state.clone()),
+            admin_auth,
+            Json(UpsertPolicyReq {
+                policy,
+                reason: Some("daily volume tier".to_string()),
+                previous_day_settled_volume_usd_micros: Some(1_000_000_000_000),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(written["policy"]["flatFeeUsdMicros"], 1_000_000);
+        assert_eq!(written["policy"]["platformFeeBps"], 40);
+        assert_eq!(written["policy"]["operatorFeeBps"], 150);
+        assert_eq!(written["policy"]["epoch"], 9);
+        let predict = predict(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq { chain_id: CHAIN, terms: caller_terms("ord-tier-axum-1") }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(predict["feeTerms"]["flatFeeUsdMicros"], 1_000_000);
+        assert_eq!(predict["feeTerms"]["platformFeeBps"], 40);
+        assert_eq!(predict["feeTerms"]["operatorFeeBps"], 150);
+        assert_eq!(predict["feeTerms"]["policyEpoch"], 9);
+        let invoice = create_invoice(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq { chain_id: CHAIN, terms: caller_terms("ord-tier-axum-1") }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(invoice["salt"], predict["salt"]);
+        assert_eq!(invoice["feeTerms"], predict["feeTerms"]);
+        {
+            let persisted = store.invoices.lock().unwrap();
+            assert_eq!(persisted[0].flat_fee_usd_micros, 1_000_000);
+            assert_eq!(persisted[0].platform_fee_bps, 40);
+            assert_eq!(persisted[0].operator_fee_bps, 150);
+        }
+        let calldata = calldata_sweep(
+            State(state.clone()),
+            api_auth(),
+            Json(SweepReq {
+                chain_id: CHAIN,
+                item: SweepItemInput {
+                    terms: None,
+                    invoice_id: Some(invoice["id"].as_str().unwrap().to_string()),
+                    min_net_amount: Some("48500000".to_string()),
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(calldata["salt"], predict["salt"]);
+        assert_eq!(calldata["feeTerms"], predict["feeTerms"]);
+    }
 }
