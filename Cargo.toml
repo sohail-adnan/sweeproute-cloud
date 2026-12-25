@@ -5,6 +5,7 @@ members = [
     "crates/evm",
     "crates/db-postgres",
     "crates/api-http",
+    "crates/fee-terms",
     "adapters/server",
     "adapters/cloudflare-worker",
 ]
