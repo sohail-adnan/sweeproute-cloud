@@ -1,0 +1,535 @@
+//! Portable non-custodial payment control plane primitives shared by server & Cloudflare Worker.
+//! Zero cloud SDK dependencies, zero private keys, strict idempotency & dust/rate-limit guards.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::{CoreError, FeePolicyConfig, SplitQuote};
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceStatus {
+    Pending,
+    Confirming,
+    Confirmed,
+    Swept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvoiceRecord {
+    pub id: String,
+    pub chain_id: u64,
+    pub order_id: String,
+    pub deposit_address: String,
+    pub recipient: String,
+    pub operator_collector: String,
+    pub expected_amount: u128,
+    pub received_amount: u128,
+    pub confirmations_required: u64,
+    pub confirmations: u64,
+    pub status: InvoiceStatus,
+    pub sweep_batch_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferLog {
+    pub chain_id: u64,
+    pub tx_hash: String,
+    pub log_index: u32,
+    pub block_number: u64,
+    pub to_address: String,
+    pub amount: u128,
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepBatch {
+    pub id: String,
+    pub chain_id: u64,
+    pub invoice_ids: Vec<String>,
+    pub tx_hash: Option<String>,
+    pub confirmed: bool,
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookEvent {
+    pub event_type: String,
+    pub invoice_id: String,
+    pub payload_json: String,
+    pub signature_header: String,
+}
+
+/// Deterministic RFC 2104 HMAC-SHA256 webhook signature header (`t=<ts>,v1=<hex>`).
+pub fn sign_webhook_hmac(secret: &str, timestamp: u64, body: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
+    mac.update(format!("{timestamp}.{body}").as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    format!("t={timestamp},v1={sig}")
+}
+
+/// Refuses dust/unsweepable quotes, zero minGrossAmount, and zero minNetAmount in calldata builders.
+pub fn validate_calldata_guard(
+    quote: &SplitQuote,
+    min_gross_amount: u128,
+    min_net_amount: u128,
+) -> Result<(), CoreError> {
+    if min_gross_amount == 0 {
+        return Err(CoreError::InvalidInteger("minGrossAmount must be > 0".to_string()));
+    }
+    if min_net_amount == 0 {
+        return Err(CoreError::InvalidInteger("minNetAmount must be > 0".to_string()));
+    }
+    if !quote.sweepable {
+        let gross = quote.gross_amount.clone();
+        let total = (quote.platform_fee.parse::<u128>().unwrap_or(0))
+            .saturating_add(quote.operator_fee.parse::<u128>().unwrap_or(0))
+            .to_string();
+        return Err(CoreError::InsufficientForFees { gross, total_fees: total });
+    }
+    let net: u128 = quote.net_amount.parse().unwrap_or(0);
+    if net == 0 || min_net_amount > net {
+        return Err(CoreError::InsufficientForFees {
+            gross: quote.gross_amount.clone(),
+            total_fees: quote.platform_fee.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Resolves API_AUTH_TOKEN strictly separate from ADMIN_API_TOKEN (fail-closed).
+pub fn resolve_api_token(api_env: Option<&str>, admin_env: &str) -> Result<String, &'static str> {
+    let api = api_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("API_AUTH_TOKEN must be configured (never defaults to ADMIN_API_TOKEN)")?;
+    if api == admin_env.trim() {
+        return Err("API_AUTH_TOKEN must differ from ADMIN_API_TOKEN");
+    }
+    Ok(api.to_string())
+}
+
+/// Enforces strictly monotonic policy epoch updates.
+pub fn enforce_monotonic_epoch(previous_epoch: u64, next_epoch: u64) -> Result<(), &'static str> {
+    if next_epoch <= previous_epoch {
+        return Err("policy epoch must strictly increase");
+    }
+    Ok(())
+}
+
+/// Returns the stored policy if present, otherwise the protocol default for `chain_id`.
+pub fn select_effective_policy(
+    stored: Option<FeePolicyConfig>,
+    chain_id: u64,
+) -> Result<FeePolicyConfig, CoreError> {
+    let p = stored.unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id));
+    p.validate()?;
+    Ok(p)
+}
+
+/// Append-only in-memory audit log enforcing no update/delete mutation.
+#[derive(Debug, Default, Clone)]
+pub struct AuditTrail {
+    entries: Vec<(u64, String)>,
+}
+
+impl AuditTrail {
+    pub fn append(&mut self, epoch: u64, actor: &str) {
+        self.entries.push((epoch, actor.to_string()));
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn try_delete(&mut self, _idx: usize) -> Result<(), &'static str> {
+        Err("fee_policy_audit_log is append-only")
+    }
+}
+
+/// Fixed-window per-key rate limiter (pure Rust; works identically in Tokio and Workers WASM).
+#[derive(Debug, Clone)]
+pub struct RateLimiter {
+    limit: u32,
+    window_secs: u64,
+    buckets: HashMap<String, (u64, u32)>,
+}
+
+impl RateLimiter {
+    pub fn new(limit: u32, window_secs: u64) -> Self {
+        Self {
+            limit,
+            window_secs: window_secs.max(1),
+            buckets: HashMap::new(),
+        }
+    }
+
+    pub fn allow(&mut self, key: &str, now_secs: u64) -> bool {
+        let window_start = now_secs / self.window_secs;
+        let entry = self.buckets.entry(key.to_string()).or_insert((window_start, 0));
+        if entry.0 != window_start {
+            *entry = (window_start, 0);
+        }
+        if entry.1 >= self.limit {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+}
+
+/// Idempotent payment ledger implementing invoice -> watch -> confirm -> webhook -> exact-once sweep.
+#[derive(Debug, Default)]
+pub struct PaymentLedger {
+    pub invoices: BTreeMap<String, InvoiceRecord>,
+    pub events: BTreeMap<(u64, String, u32), TransferLog>,
+    pub batches: BTreeMap<String, SweepBatch>,
+    pub webhooks: Vec<WebhookEvent>,
+    swept_invoices: HashSet<String>,
+}
+
+impl PaymentLedger {
+    pub fn create_invoice(&mut self, inv: InvoiceRecord) -> Result<(), &'static str> {
+        if self.invoices.contains_key(&inv.id) {
+            return Err("duplicate invoice id");
+        }
+        self.invoices.insert(inv.id.clone(), inv);
+        Ok(())
+    }
+
+    /// Idempotent on `(chain_id, tx_hash, log_index)`. Returns `true` if newly applied.
+    pub fn record_transfer_log(&mut self, log: TransferLog) -> bool {
+        let key = (log.chain_id, log.tx_hash.to_lowercase(), log.log_index);
+        if let Some(existing) = self.events.get_mut(&key) {
+            if existing.removed == log.removed {
+                return false; // Replay ignored!
+            }
+            existing.removed = log.removed;
+        } else {
+            self.events.insert(key, log);
+        }
+        self.recompute_totals();
+        true
+    }
+
+    fn recompute_totals(&mut self) {
+        for inv in self.invoices.values_mut() {
+            let total: u128 = self
+                .events
+                .values()
+                .filter(|e| {
+                    e.chain_id == inv.chain_id
+                        && !e.removed
+                        && e.to_address.eq_ignore_ascii_case(&inv.deposit_address)
+                })
+                .map(|e| e.amount)
+                .sum();
+            inv.received_amount = total;
+            if inv.status != InvoiceStatus::Swept {
+                if total == 0 {
+                    inv.status = InvoiceStatus::Pending;
+                    inv.confirmations = 0;
+                } else if total >= inv.expected_amount && inv.status == InvoiceStatus::Pending {
+                    inv.status = InvoiceStatus::Confirming;
+                }
+            }
+        }
+    }
+
+    /// Updates confirmations from a real RPC block height. RPC errors (`Err`) never mark invoices paid.
+    pub fn reconcile_confirmations(
+        &mut self,
+        chain_id: u64,
+        latest_block_result: Result<u64, &str>,
+        webhook_secret: &str,
+        now_ts: u64,
+    ) -> Result<usize, String> {
+        let latest_block = latest_block_result.map_err(|e| e.to_string())?;
+        let mut confirmed_now = 0usize;
+        for inv in self.invoices.values_mut() {
+            if inv.chain_id != chain_id || inv.status == InvoiceStatus::Swept {
+                continue;
+            }
+            let min_block = self
+                .events
+                .values()
+                .filter(|e| {
+                    e.chain_id == chain_id
+                        && !e.removed
+                        && e.to_address.eq_ignore_ascii_case(&inv.deposit_address)
+                })
+                .map(|e| e.block_number)
+                .max();
+            let Some(b) = min_block else {
+                inv.confirmations = 0;
+                inv.status = InvoiceStatus::Pending;
+                continue;
+            };
+            if latest_block < b || inv.received_amount < inv.expected_amount {
+                continue;
+            }
+            let confs = latest_block - b + 1;
+            inv.confirmations = confs;
+            if confs >= inv.confirmations_required && inv.status != InvoiceStatus::Confirmed {
+                inv.status = InvoiceStatus::Confirmed;
+                let body = format!(
+                    r#"{{"invoiceId":"{}","status":"confirmed","amount":"{}"}}"#,
+                    inv.id, inv.received_amount
+                );
+                self.webhooks.push(WebhookEvent {
+                    event_type: "payment.confirmed".to_string(),
+                    invoice_id: inv.id.clone(),
+                    signature_header: sign_webhook_hmac(webhook_secret, now_ts, &body),
+                    payload_json: body,
+                });
+                confirmed_now += 1;
+            }
+        }
+        Ok(confirmed_now)
+    }
+
+    /// Queues confirmed, unswept invoices exactly once into a sweep batch.
+    pub fn queue_sweep_once(&mut self, batch_id: &str, chain_id: u64) -> Option<SweepBatch> {
+        let ids: Vec<String> = self
+            .invoices
+            .values()
+            .filter(|i| {
+                i.chain_id == chain_id
+                    && i.status == InvoiceStatus::Confirmed
+                    && i.sweep_batch_id.is_none()
+                    && !self.swept_invoices.contains(&i.id)
+            })
+            .map(|i| i.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        for id in &ids {
+            if let Some(inv) = self.invoices.get_mut(id) {
+                inv.sweep_batch_id = Some(batch_id.to_string());
+            }
+        }
+        let batch = SweepBatch {
+            id: batch_id.to_string(),
+            chain_id,
+            invoice_ids: ids,
+            tx_hash: None,
+            confirmed: false,
+            failed: false,
+        };
+        self.batches.insert(batch_id.to_string(), batch.clone());
+        Some(batch)
+    }
+
+    /// Marks batch confirmed ONLY when supplied a valid non-empty tx hash AND verified receipt success.
+    pub fn confirm_sweep_receipt(
+        &mut self,
+        batch_id: &str,
+        tx_hash: &str,
+        receipt_ok: bool,
+    ) -> Result<(), &'static str> {
+        if tx_hash.trim().is_empty() || !tx_hash.starts_with("0x") || tx_hash.len() != 66 {
+            return Err("valid 32-byte txHash required");
+        }
+        let batch = self.batches.get_mut(batch_id).ok_or("batch not found")?;
+        if !receipt_ok {
+            batch.failed = true;
+            for id in &batch.invoice_ids {
+                if let Some(inv) = self.invoices.get_mut(id) {
+                    inv.sweep_batch_id = None;
+                }
+            }
+            return Err("on-chain receipt reverted; batch requeued");
+        }
+        batch.tx_hash = Some(tx_hash.to_string());
+        batch.confirmed = true;
+        for id in &batch.invoice_ids {
+            self.swept_invoices.insert(id.clone());
+            if let Some(inv) = self.invoices.get_mut(id) {
+                inv.status = InvoiceStatus::Swept;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{quote_split, SplitRequest};
+
+    fn sample_invoice(id: &str, addr: &str) -> InvoiceRecord {
+        InvoiceRecord {
+            id: id.to_string(),
+            chain_id: 84532,
+            order_id: format!("ord-{id}"),
+            deposit_address: addr.to_string(),
+            recipient: "0x000000000000000000000000000000000000A001".to_string(),
+            operator_collector: "0x00000000000000000000000000000000000009E2".to_string(),
+            expected_amount: 50_000_000,
+            received_amount: 0,
+            confirmations_required: 2,
+            confirmations: 0,
+            status: InvoiceStatus::Pending,
+            sweep_batch_id: None,
+        }
+    }
+
+    #[test]
+    fn test_invoice_watcher_webhook_end_to_end() {
+        let mut ledger = PaymentLedger::default();
+        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        assert!(ledger.record_transfer_log(TransferLog {
+            chain_id: 84532,
+            tx_hash: format!("0x{}", "11".repeat(32)),
+            log_index: 0,
+            block_number: 100,
+            to_address: "0x886720a23db65b9bb1bc49e7cc6096f024cb97ab".to_string(),
+            amount: 50_000_000,
+            removed: false,
+        }));
+        assert_eq!(ledger.reconcile_confirmations(84532, Ok(100), "whsec_test", 1700000000).unwrap(), 0);
+        assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Confirming);
+        assert_eq!(ledger.reconcile_confirmations(84532, Ok(101), "whsec_test", 1700000010).unwrap(), 1);
+        assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Confirmed);
+        assert_eq!(ledger.webhooks.len(), 1);
+        assert!(ledger.webhooks[0].signature_header.starts_with("t=1700000010,v1="));
+    }
+
+    #[test]
+    fn test_payment_replay_is_idempotent() {
+        let mut ledger = PaymentLedger::default();
+        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        let ev = TransferLog {
+            chain_id: 84532,
+            tx_hash: format!("0x{}", "22".repeat(32)),
+            log_index: 3,
+            block_number: 50,
+            to_address: "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB".to_string(),
+            amount: 50_000_000,
+            removed: false,
+        };
+        assert!(ledger.record_transfer_log(ev.clone()));
+        assert!(!ledger.record_transfer_log(ev));
+        assert_eq!(ledger.invoices["inv1"].received_amount, 50_000_000);
+    }
+
+    #[test]
+    fn test_confirmed_payment_swept_exactly_once() {
+        let mut ledger = PaymentLedger::default();
+        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        ledger.record_transfer_log(TransferLog {
+            chain_id: 84532,
+            tx_hash: format!("0x{}", "33".repeat(32)),
+            log_index: 0,
+            block_number: 10,
+            to_address: "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB".to_string(),
+            amount: 50_000_000,
+            removed: false,
+        });
+        ledger.reconcile_confirmations(84532, Ok(12), "sec", 100).unwrap();
+        let b1 = ledger.queue_sweep_once("b1", 84532).expect("first batch queued");
+        assert_eq!(b1.invoice_ids, vec!["inv1"]);
+        assert!(ledger.queue_sweep_once("b2", 84532).is_none());
+        assert!(ledger.confirm_sweep_receipt("b1", "", true).is_err());
+        ledger.confirm_sweep_receipt("b1", &format!("0x{}", "44".repeat(32)), true).unwrap();
+        assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Swept);
+        assert!(ledger.queue_sweep_once("b3", 84532).is_none());
+    }
+
+    #[test]
+    fn test_watcher_failure_never_marks_paid() {
+        let mut ledger = PaymentLedger::default();
+        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        let res = ledger.reconcile_confirmations(84532, Err("rpc timeout"), "sec", 100);
+        assert!(res.is_err());
+        assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Pending);
+        assert!(ledger.webhooks.is_empty());
+    }
+
+    #[test]
+    fn test_api_token_never_defaults_to_admin() {
+        assert!(resolve_api_token(None, "admin-secret").is_err());
+        assert!(resolve_api_token(Some(""), "admin-secret").is_err());
+        assert!(resolve_api_token(Some("admin-secret"), "admin-secret").is_err());
+        assert_eq!(resolve_api_token(Some("api-only-secret"), "admin-secret").unwrap(), "api-only-secret");
+    }
+
+    #[test]
+    fn test_rate_limit_enforced() {
+        let mut rl = RateLimiter::new(2, 60);
+        assert!(rl.allow("client-1", 100));
+        assert!(rl.allow("client-1", 101));
+        assert!(!rl.allow("client-1", 102));
+        assert!(rl.allow("client-2", 102));
+        assert!(rl.allow("client-1", 160));
+    }
+
+    #[test]
+    fn test_calldata_refuses_dust() {
+        let dust = quote_split(&SplitRequest {
+            chain_id: 8453,
+            amount: "500000".to_string(),
+            has_operator: false,
+            flat_fee_usd_micros: 1_000_000,
+            platform_fee_bps: 100,
+            operator_fee_bps: 0,
+        })
+        .unwrap();
+        assert!(validate_calldata_guard(&dust, 500_000, 1).is_err());
+        let ok = quote_split(&SplitRequest {
+            chain_id: 8453,
+            amount: "50000000".to_string(),
+            has_operator: false,
+            flat_fee_usd_micros: 1_000_000,
+            platform_fee_bps: 100,
+            operator_fee_bps: 0,
+        })
+        .unwrap();
+        assert!(validate_calldata_guard(&ok, 50_000_000, 0).is_err());
+        assert!(validate_calldata_guard(&ok, 0, 1).is_err());
+        assert!(validate_calldata_guard(&ok, 50_000_000, 48_500_000).is_ok());
+    }
+
+    #[test]
+    fn test_epoch_monotonic_and_audit_append_only() {
+        assert!(enforce_monotonic_epoch(1, 2).is_ok());
+        assert!(enforce_monotonic_epoch(2, 2).is_err());
+        assert!(enforce_monotonic_epoch(3, 1).is_err());
+        let mut audit = AuditTrail::default();
+        audit.append(1, "admin-bearer");
+        assert!(audit.try_delete(0).is_err());
+        assert_eq!(audit.len(), 1);
+    }
+
+    #[test]
+    fn test_stored_policy_is_consumed() {
+        let stored = FeePolicyConfig {
+            chain_id: 8453,
+            operator_collector: "0x00000000000000000000000000000000000009E2".to_string(),
+            recipient: "0x000000000000000000000000000000000000A001".to_string(),
+            flat_fee_usd_micros: 500_000,
+            platform_fee_bps: 50,
+            operator_fee_bps: 150,
+            epoch: 2,
+        };
+        let eff = select_effective_policy(Some(stored.clone()), 8453).unwrap();
+        assert_eq!(eff.flat_fee_usd_micros, 500_000);
+        assert_eq!(eff.platform_fee_bps, 50);
+        assert_eq!(eff.operator_fee_bps, 150);
+        assert_eq!(eff.epoch, 2);
+    }
+}

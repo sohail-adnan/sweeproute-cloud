@@ -13,8 +13,10 @@ pub const MAX_PLATFORM_FEE_BPS: u16 = 100;               // 1.00%
 pub const MAX_OPERATOR_FEE_BPS: u16 = 1_500;             // 15.00%
 pub const MAX_BATCH_SIZE: usize = 50;
 
+pub mod payment_plane;
+
 pub const VERIFIED_INIT_CODE_HASH: &str =
-    "0xde355437c7d5e960673f06dfd1f11cddb3d1e384aae87d1fcdcdf08cad7c3d12";
+    "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CoreError {

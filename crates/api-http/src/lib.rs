@@ -1,7 +1,11 @@
 //! Shared portable `axum` router for `sweeproute-cloud`.
 //! Zero private keys, pinned factories/tokens, authenticated endpoints, strict CORS.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     extract::{Query, State},
@@ -12,7 +16,9 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sweeproute_core::{
-    find_chain, quote_split, FeePolicyConfig, SplitRequest, MAX_BATCH_SIZE,
+    find_chain,
+    payment_plane::{select_effective_policy, validate_calldata_guard, RateLimiter},
+    quote_split, FeePolicyConfig, SplitRequest, MAX_BATCH_SIZE,
     MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
 };
 use sweeproute_db_postgres::{FactoryDeploymentRecord, PgStore};
@@ -32,6 +38,7 @@ pub struct AppState {
     pub init_code_hash: String,
     pub factories: HashMap<u64, String>,
     pub pinned_tokens: HashMap<u64, (String, u8)>,
+    pub rate_limiter: Arc<Mutex<RateLimiter>>,
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -70,6 +77,19 @@ fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+fn check_rate_limit(state: &AppState, key: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let allowed = state
+        .rate_limiter
+        .lock()
+        .map(|mut rl| rl.allow(key, now))
+        .unwrap_or(false);
+    if !allowed {
+        return Err(api_err(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded"));
+    }
+    Ok(())
+}
+
 fn check_bearer(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, Json<Value>)> {
     let token = headers
         .get("authorization")
@@ -91,8 +111,11 @@ fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<(), (StatusCo
     let api_ok = !state.api_token.is_empty() && ct_eq(token, &state.api_token);
     let admin_ok = !state.admin_token.is_empty() && ct_eq(token, &state.admin_token);
     if api_ok || admin_ok {
+        let key = if admin_ok { "admin" } else { "api" };
+        check_rate_limit(state, key)?;
         Ok(())
     } else {
+        check_rate_limit(state, "unauth")?;
         Err(api_err(StatusCode::UNAUTHORIZED, "invalid bearer token"))
     }
 }
@@ -268,16 +291,39 @@ async fn calldata_sweep(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_api_auth(&headers, &state)?;
     let factory = resolve_factory(&state, body.chain_id)?;
-    let terms = parse_terms(&state, body.chain_id, &body.item.terms)?;
+    let mut terms = parse_terms(&state, body.chain_id, &body.item.terms)?;
+    let stored = state
+        .db
+        .get_policy(body.chain_id, &format_eip55(&terms.operator_collector), &format_eip55(&terms.recipient))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let eff = select_effective_policy(stored, body.chain_id).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    terms.flat_fee_usd_micros = eff.flat_fee_usd_micros;
+    terms.platform_fee_bps = eff.platform_fee_bps;
+    terms.operator_fee_bps = eff.operator_fee_bps;
+
     let min_net_amount: u128 = match body.item.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(s) => s.trim().parse().map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
         None => 0,
     };
+    let quote = quote_split(&SplitRequest {
+        chain_id: body.chain_id,
+        amount: terms.min_gross_amount.to_string(),
+        has_operator: terms.operator_collector != ZERO_ADDRESS,
+        flat_fee_usd_micros: terms.flat_fee_usd_micros,
+        platform_fee_bps: terms.platform_fee_bps,
+        operator_fee_bps: terms.operator_fee_bps,
+    })
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+
     Ok(Json(json!({
         "chainId": body.chain_id,
         "to": format_eip55(&factory),
         "value": "0",
         "method": "sweep",
+        "policyEpoch": eff.epoch,
         "data": encode_sweep(&SweepItemRaw { terms, min_net_amount }),
         "custody": "none"
     })))
@@ -305,11 +351,33 @@ async fn calldata_sweep_many(
     let factory = resolve_factory(&state, body.chain_id)?;
     let mut parsed = Vec::with_capacity(body.items.len());
     for i in &body.items {
-        let terms = parse_terms(&state, body.chain_id, &i.terms)?;
+        let mut terms = parse_terms(&state, body.chain_id, &i.terms)?;
+        let stored = state
+            .db
+            .get_policy(body.chain_id, &format_eip55(&terms.operator_collector), &format_eip55(&terms.recipient))
+            .await
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let eff = select_effective_policy(stored, body.chain_id).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+        terms.flat_fee_usd_micros = eff.flat_fee_usd_micros;
+        terms.platform_fee_bps = eff.platform_fee_bps;
+        terms.operator_fee_bps = eff.operator_fee_bps;
+
         let min_net_amount: u128 = match i.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(s) => s.trim().parse().map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
             None => 0,
         };
+        let quote = quote_split(&SplitRequest {
+            chain_id: body.chain_id,
+            amount: terms.min_gross_amount.to_string(),
+            has_operator: terms.operator_collector != ZERO_ADDRESS,
+            flat_fee_usd_micros: terms.flat_fee_usd_micros,
+            platform_fee_bps: terms.platform_fee_bps,
+            operator_fee_bps: terms.operator_fee_bps,
+        })
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+        validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+
         parsed.push(SweepItemRaw { terms, min_net_amount });
     }
     Ok(Json(json!({

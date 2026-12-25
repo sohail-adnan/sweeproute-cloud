@@ -14,15 +14,15 @@ BSC_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_USDT = ""
 
-# Verified from `forge test -vv --match-test test_GoldenVector_CrossRepoParity` (Solc 0.8.24, paris, opt 200)
-INIT_CODE_HASH = "0xde355437c7d5e960673f06dfd1f11cddb3d1e384aae87d1fcdcdf08cad7c3d12"
+# Verified from `forge test -vv --match-test test_GoldenVector_HardcodedRustParity` (Solc 0.8.24, paris, opt 200)
+INIT_CODE_HASH = "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072"
 
-# Edge persistence via Cloudflare D1 (run `wrangler d1 create sweeproute-cloud` and set database_id):
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "sweeproute-cloud"
-# database_id = "<replace-after-create>"
+# Active Cloudflare D1 binding (replace database_id with output of `wrangler d1 create sweeproute-cloud`)
+[[d1_databases]]
+binding = "DB"
+database_name = "sweeproute-cloud"
+database_id = "00000000-0000-0000-0000-000000000000"
 
-# Optional scheduled health/reconciliation cron:
-# [triggers]
-# crons = ["*/5 * * * *"]
+# Active cron trigger running the scheduled watcher/reconciliation handler
+[triggers]
+crons = ["*/5 * * * *"]

@@ -206,7 +206,7 @@ mod tests {
         let factory = parse_address("0x1d1499e622D69689cdf9004d05Ec547d650Ff211").unwrap();
         let token = parse_address("0xa0Cb889707d426A7A386870A03bc70d1b0697598").unwrap();
         let init_hash =
-            parse_bytes32("0xde355437c7d5e960673f06dfd1f11cddb3d1e384aae87d1fcdcdf08cad7c3d12")
+            parse_bytes32("0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072")
                 .unwrap();
         let terms = DepositTermsRaw {
             recipient: parse_address("0x000000000000000000000000000000000000A001").unwrap(),
@@ -229,7 +229,7 @@ mod tests {
         let deposit = compute_create2_address(&factory, &salt, &init_hash);
         assert_eq!(
             format_eip55(&deposit),
-            "0xD1cc7909B242eeCF0B5604119fC905E8DE19717e"
+            "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB"
         );
 
         let calldata = encode_sweep_many(&[SweepItemRaw {

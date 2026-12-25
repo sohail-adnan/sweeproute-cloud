@@ -257,6 +257,20 @@ pub async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response>
                 },
                 None => 0,
             };
+            let quote = match quote_split(&SplitRequest {
+                chain_id: body.chain_id,
+                amount: terms.min_gross_amount.to_string(),
+                has_operator: terms.operator_collector != ZERO_ADDRESS,
+                flat_fee_usd_micros: terms.flat_fee_usd_micros,
+                platform_fee_bps: terms.platform_fee_bps,
+                operator_fee_bps: terms.operator_fee_bps,
+            }) {
+                Ok(q) => q,
+                Err(e) => return err_json(&env, 400, e.to_string()),
+            };
+            if let Err(e) = sweeproute_core::payment_plane::validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount) {
+                return err_json(&env, 400, e.to_string());
+            }
             ok_json(
                 &env,
                 &serde_json::json!({
@@ -298,6 +312,20 @@ pub async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response>
                     },
                     None => 0,
                 };
+                let quote = match quote_split(&SplitRequest {
+                    chain_id: body.chain_id,
+                    amount: terms.min_gross_amount.to_string(),
+                    has_operator: terms.operator_collector != ZERO_ADDRESS,
+                    flat_fee_usd_micros: terms.flat_fee_usd_micros,
+                    platform_fee_bps: terms.platform_fee_bps,
+                    operator_fee_bps: terms.operator_fee_bps,
+                }) {
+                    Ok(q) => q,
+                    Err(e) => return err_json(&env, 400, e.to_string()),
+                };
+                if let Err(e) = sweeproute_core::payment_plane::validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount) {
+                    return err_json(&env, 400, e.to_string());
+                }
                 parsed.push(SweepItemRaw { terms, min_net_amount });
             }
             ok_json(
@@ -314,6 +342,76 @@ pub async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response>
             )
         }
 
+        (Method::Get, "/v1/invoices") => {
+            let db = env.d1("DB")?;
+            let stmt = db.prepare("SELECT id, chain_id, order_id, deposit_address, status, expected_amount, received_amount FROM invoices ORDER BY created_at DESC LIMIT 100");
+            let res = stmt.all().await?;
+            ok_json(&env, &serde_json::json!({ "invoices": res.results::<serde_json::Value>()? }))
+        }
+
+        (Method::Post, "/v1/invoices") => {
+            let body: PredictReq = match req.json().await {
+                Ok(b) => b,
+                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+            };
+            let factory = match resolve_factory(&env, body.chain_id) {
+                Ok(f) => f,
+                Err(e) => return err_json(&env, 400, e),
+            };
+            let init_hash = match parse_bytes32(VERIFIED_INIT_CODE_HASH) {
+                Ok(h) => h,
+                Err(e) => return err_json(&env, 500, e),
+            };
+            let terms = match parse_terms(&env, body.chain_id, &body.terms) {
+                Ok(t) => t,
+                Err(e) => return err_json(&env, 400, e),
+            };
+            let quote = match quote_split(&SplitRequest {
+                chain_id: body.chain_id,
+                amount: terms.min_gross_amount.to_string(),
+                has_operator: terms.operator_collector != ZERO_ADDRESS,
+                flat_fee_usd_micros: terms.flat_fee_usd_micros,
+                platform_fee_bps: terms.platform_fee_bps,
+                operator_fee_bps: terms.operator_fee_bps,
+            }) {
+                Ok(q) => q,
+                Err(e) => return err_json(&env, 400, e.to_string()),
+            };
+            if let Err(e) = sweeproute_core::payment_plane::validate_calldata_guard(&quote, terms.min_gross_amount, 1) {
+                return err_json(&env, 400, e.to_string());
+            }
+            let salt = derive_salt(body.chain_id, &factory, &terms);
+            let deposit = format_eip55(&compute_create2_address(&factory, &salt, &init_hash));
+            let id = format_bytes32(&salt);
+            let db = env.d1("DB")?;
+            let stmt = db.prepare(
+                "INSERT INTO invoices (id, chain_id, order_id, deposit_address, recipient, operator_collector, token_address, token_decimals, expected_amount) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+            );
+            stmt.bind(&[
+                id.clone().into(),
+                (body.chain_id as f64).into(),
+                body.terms.order_id.clone().into(),
+                deposit.clone().into(),
+                format_eip55(&terms.recipient).into(),
+                format_eip55(&terms.operator_collector).into(),
+                format_eip55(&terms.token).into(),
+                (terms.expected_decimals as f64).into(),
+                terms.min_gross_amount.to_string().into(),
+            ])?.run().await?;
+            ok_json(&env, &serde_json::json!({ "id": id, "depositAddress": deposit, "status": "pending", "custody": "none" }))
+        }
+
         _ => err_json(&env, 404, format!("route not found: {}", req.path())),
+    }
+}
+
+#[event(scheduled)]
+pub async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    if let Ok(db) = env.d1("DB") {
+        let _ = db
+            .prepare("SELECT id, chain_id, deposit_address, expected_amount, status FROM invoices WHERE status IN ('pending', 'confirming') LIMIT 100")
+            .all()
+            .await;
     }
 }

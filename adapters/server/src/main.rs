@@ -25,10 +25,9 @@ async fn main() {
     // Fail closed if DATABASE_URL or auth tokens are missing.
     let db_url = env_req("DATABASE_URL");
     let admin_token = env_req("ADMIN_API_TOKEN");
-    let api_token = env::var("API_AUTH_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| admin_token.clone());
+    let api_env = env::var("API_AUTH_TOKEN").ok();
+    let api_token = sweeproute_core::payment_plane::resolve_api_token(api_env.as_deref(), &admin_token)
+        .unwrap_or_else(|e| panic!("FATAL: {e}"));
 
     let db = PgStore::connect(&db_url, 10)
         .await
@@ -65,6 +64,7 @@ async fn main() {
         init_code_hash: VERIFIED_INIT_CODE_HASH.to_string(),
         factories,
         pinned_tokens,
+        rate_limiter: Arc::new(std::sync::Mutex::new(sweeproute_core::payment_plane::RateLimiter::new(120, 60))),
     });
 
     let port: u16 = env::var("PORT")
