@@ -1,16 +1,16 @@
 use std::{collections::HashMap, env, sync::Arc};
 
 use sweeproute_api_http::{build_router, AppState};
-use sweeproute_core::PolicySigner;
+use sweeproute_core::{SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH};
 use sweeproute_db_postgres::PgStore;
-use sweeproute_evm::signer::LocalSecp256k1Signer;
-use tracing::{info, warn};
+use tracing::info;
 
-const DEFAULT_INIT_CODE_HASH: &str =
-    "0xe36f04ca5250ef9eccb0265ec3cc53c7d73fa215fb5f42790704b23cce5067de";
-
-fn env_non_empty(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|v| !v.trim().is_empty())
+fn env_req(key: &str) -> String {
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| panic!("FATAL: required env var {key} is missing (fail-closed)"))
 }
 
 #[tokio::main]
@@ -22,60 +22,49 @@ async fn main() {
         )
         .init();
 
-    let db = match env_non_empty("DATABASE_URL") {
-        Some(url) => match PgStore::connect(&url, 10).await {
-            Ok(store) => {
-                if let Err(e) = store.run_migrations().await {
-                    warn!("migration warning: {e}");
-                }
-                info!("connected to PostgreSQL");
-                Some(store)
-            }
-            Err(e) => {
-                warn!("PostgreSQL unavailable at startup ({e}); running stateless");
-                None
-            }
-        },
-        None => {
-            warn!("DATABASE_URL not set; running stateless public endpoints only");
-            None
-        }
-    };
+    // Fail closed if DATABASE_URL or auth tokens are missing.
+    let db_url = env_req("DATABASE_URL");
+    let admin_token = env_req("ADMIN_API_TOKEN");
+    let api_token = env::var("API_AUTH_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| admin_token.clone());
 
-    let (signer, signer_address): (Option<Arc<dyn PolicySigner + Send + Sync>>, Option<String>) =
-        match env_non_empty("POLICY_SIGNER_KEY") {
-            Some(key) => {
-                let local = LocalSecp256k1Signer::from_hex_key(&key)
-                    .expect("invalid POLICY_SIGNER_KEY hex");
-                let addr = local.address_eip55();
-                info!(signer = %addr, "loaded EIP-712 policy signer");
-                (Some(Arc::new(local)), Some(addr))
-            }
-            None => (None, None),
-        };
+    let db = PgStore::connect(&db_url, 10)
+        .await
+        .expect("FATAL: cannot connect to PostgreSQL (fail-closed)");
+    db.run_migrations()
+        .await
+        .expect("FATAL: database migration failed");
 
     let mut factories = HashMap::new();
-    for (chain_id, var) in [
-        (8453u64, "BASE_FACTORY"),
-        (84532u64, "BASE_SEPOLIA_FACTORY"),
-        (56u64, "BSC_FACTORY"),
-        (97u64, "BSC_TESTNET_FACTORY"),
-    ] {
-        if let Some(addr) = env_non_empty(var) {
-            if !addr.chars().all(|c| c == '0' || c == 'x' || c == 'X') {
-                factories.insert(chain_id, addr);
+    let mut pinned_tokens = HashMap::new();
+    for chain in SUPPORTED_CHAINS {
+        if let Ok(addr) = env::var(chain.factory_env_var) {
+            let trimmed = addr.trim();
+            if !trimmed.is_empty() && !trimmed.chars().all(|c| c == '0' || c == 'x' || c == 'X') {
+                factories.insert(chain.chain_id, trimmed.to_string());
+            }
+        }
+        if !chain.token_address.is_empty() {
+            pinned_tokens.insert(chain.chain_id, (chain.token_address.to_string(), chain.token_decimals));
+        } else if chain.chain_id == 97 {
+            if let Ok(addr) = env::var("BSC_TESTNET_USDT") {
+                if !addr.trim().is_empty() {
+                    pinned_tokens.insert(97, (addr.trim().to_string(), 18));
+                }
             }
         }
     }
 
     let state = Arc::new(AppState {
         db,
-        signer,
-        signer_address,
-        admin_token: env_non_empty("ADMIN_API_TOKEN"),
-        init_code_hash: env_non_empty("INIT_CODE_HASH")
-            .unwrap_or_else(|| DEFAULT_INIT_CODE_HASH.to_string()),
+        admin_token,
+        api_token,
+        allowed_origin: env::var("ALLOWED_ORIGIN").ok().filter(|s| !s.trim().is_empty()),
+        init_code_hash: VERIFIED_INIT_CODE_HASH.to_string(),
         factories,
+        pinned_tokens,
     });
 
     let port: u16 = env::var("PORT")
@@ -86,15 +75,13 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("failed to bind TCP port");
-    info!(%addr, "sweeproute-cloud-server listening");
+    info!(%addr, "sweeproute-cloud-server listening (zero signing keys, fail-closed)");
 
     axum::serve(listener, build_router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("graceful shutdown initiated");
+        })
         .await
         .expect("server error");
-}
-
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    info!("graceful shutdown initiated");
 }

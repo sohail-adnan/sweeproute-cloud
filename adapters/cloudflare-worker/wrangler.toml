@@ -5,12 +5,24 @@ compatibility_date = "2026-01-01"
 [build]
 command = "cargo install -q worker-build && worker-build --release"
 
-# Public deployment metadata only (NO private keys — use `wrangler secret put` for secrets).
+# Zero private keys stored here. Configure API_AUTH_TOKEN via `wrangler secret put API_AUTH_TOKEN`.
 [vars]
+ALLOWED_ORIGIN = ""
 BASE_FACTORY = "0x0000000000000000000000000000000000000000"
 BASE_SEPOLIA_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_FACTORY = "0x0000000000000000000000000000000000000000"
+BSC_TESTNET_USDT = ""
 
-# Verified from `forge inspect DepositForwarder bytecode | cast keccak` (Solc 0.8.24, paris, opt 200)
-INIT_CODE_HASH = "0xe36f04ca5250ef9eccb0265ec3cc53c7d73fa215fb5f42790704b23cce5067de"
+# Verified from `forge test -vv --match-test test_GoldenVector_CrossRepoParity` (Solc 0.8.24, paris, opt 200)
+INIT_CODE_HASH = "0xde355437c7d5e960673f06dfd1f11cddb3d1e384aae87d1fcdcdf08cad7c3d12"
+
+# Edge persistence via Cloudflare D1 (run `wrangler d1 create sweeproute-cloud` and set database_id):
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "sweeproute-cloud"
+# database_id = "<replace-after-create>"
+
+# Optional scheduled health/reconciliation cron:
+# [triggers]
+# crons = ["*/5 * * * *"]

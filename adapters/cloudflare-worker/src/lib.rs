@@ -1,75 +1,56 @@
-//! Thin Cloudflare Workers adapter delegating all domain logic to `sweeproute-core` & `sweeproute-evm`.
+//! Thin Cloudflare Workers adapter — ZERO private keys, pinned factories, bearer auth,
+//! strict CORS, and MAX_BATCH_SIZE=50 matching `SweepFactory.sol`.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sweeproute_core::{
-    find_chain, quote_split, FeePolicyConfig, SplitRequest, MAX_OPERATOR_FEE_BPS,
-    MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
+    find_chain, quote_split, SplitRequest, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS,
+    MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
 };
 use sweeproute_evm::{
     compute_create2_address, derive_salt, encode_sweep, encode_sweep_many, format_bytes32,
-    format_eip55, hash_fee_policy_digest, normalize_order_id, parse_address, parse_bytes32,
-    parse_hex_bytes, FeePolicyRaw, SweepItemRaw, ZERO_ADDRESS,
+    format_eip55, normalize_order_id, parse_address, parse_bytes32, DepositTermsRaw, SweepItemRaw,
+    ZERO_ADDRESS,
 };
 use worker::*;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PredictReq {
-    chain_id: u64,
-    factory: Option<String>,
-    init_code_hash: Option<String>,
+struct TermsInput {
     recipient: String,
     #[serde(default)]
     operator_collector: Option<String>,
     order_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PolicyDigestReq {
-    chain_id: u64,
-    factory: Option<String>,
-    policy: FeePolicyConfig,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PolicyInput {
-    #[serde(default)]
-    recipient: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_flat")]
     flat_fee_usd_micros: u32,
-    #[serde(default)]
+    #[serde(default = "default_plat")]
     platform_fee_bps: u16,
     #[serde(default)]
     operator_fee_bps: u16,
     #[serde(default)]
-    epoch: u64,
-    #[serde(default)]
-    valid_until: u64,
-    #[serde(default)]
-    signature: Option<String>,
+    min_gross_amount: Option<String>,
+}
+fn default_flat() -> u32 { MAX_PLATFORM_FLAT_USD_MICROS }
+fn default_plat() -> u16 { MAX_PLATFORM_FEE_BPS }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PredictReq {
+    chain_id: u64,
+    terms: TermsInput,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SweepItemInput {
-    recipient: String,
-    #[serde(default)]
-    operator_collector: Option<String>,
-    order_id: String,
-    token: String,
+    terms: TermsInput,
     #[serde(default)]
     min_net_amount: Option<String>,
-    #[serde(default)]
-    policy: Option<PolicyInput>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SweepReq {
     chain_id: u64,
-    factory: Option<String>,
     item: SweepItemInput,
 }
 
@@ -77,24 +58,50 @@ struct SweepReq {
 #[serde(rename_all = "camelCase")]
 struct SweepManyReq {
     chain_id: u64,
-    factory: Option<String>,
     items: Vec<SweepItemInput>,
 }
 
-fn with_cors(mut resp: Response) -> Result<Response> {
-    let h = resp.headers_mut();
-    h.set("Access-Control-Allow-Origin", "*")?;
-    h.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")?;
-    h.set("Access-Control-Allow-Headers", "Content-Type, Authorization")?;
+fn with_cors(env: &Env, mut resp: Response) -> Result<Response> {
+    if let Ok(origin) = env.var("ALLOWED_ORIGIN") {
+        let o = origin.to_string();
+        if !o.trim().is_empty() {
+            let h = resp.headers_mut();
+            h.set("Access-Control-Allow-Origin", o.trim())?;
+            h.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")?;
+            h.set("Access-Control-Allow-Headers", "Content-Type, Authorization")?;
+        }
+    }
     Ok(resp)
 }
 
-fn ok_json<T: Serialize>(v: &T) -> Result<Response> {
-    with_cors(Response::from_json(v)?)
+fn ok_json<T: serde::Serialize>(env: &Env, v: &T) -> Result<Response> {
+    with_cors(env, Response::from_json(v)?)
 }
 
-fn err_json(status: u16, msg: impl Into<String>) -> Result<Response> {
-    with_cors(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
+fn err_json(env: &Env, status: u16, msg: impl Into<String>) -> Result<Response> {
+    with_cors(env, Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
+}
+
+fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
+    let expected = env
+        .secret("API_AUTH_TOKEN")
+        .ok()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| (503, "API_AUTH_TOKEN secret not configured".to_string()))?;
+    let header = req
+        .headers()
+        .get("authorization")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let token = header.strip_prefix("Bearer ").unwrap_or("");
+    if token.len() != expected.len()
+        || token.bytes().zip(expected.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) != 0
+    {
+        return Err((401, "invalid bearer token".to_string()));
+    }
+    Ok(())
 }
 
 fn env_non_zero(env: &Env, key: &str) -> Option<String> {
@@ -104,298 +111,209 @@ fn env_non_zero(env: &Env, key: &str) -> Option<String> {
         .filter(|s| !s.trim().is_empty() && !s.trim().chars().all(|c| c == '0' || c == 'x' || c == 'X'))
 }
 
-fn parse_item(i: &SweepItemInput) -> std::result::Result<SweepItemRaw, String> {
-    let recipient = parse_address(&i.recipient)?;
-    let operator_collector = match &i.operator_collector {
-        Some(s) if !s.trim().is_empty() => parse_address(s)?,
-        _ => ZERO_ADDRESS,
+fn resolve_factory(env: &Env, chain_id: u64) -> std::result::Result<[u8; 20], String> {
+    let chain = find_chain(chain_id).ok_or_else(|| format!("unsupported chainId: {chain_id}"))?;
+    let raw = env_non_zero(env, chain.factory_env_var)
+        .ok_or_else(|| format!("factory not pinned for chainId {chain_id}"))?;
+    parse_address(&raw)
+}
+
+fn parse_terms(env: &Env, chain_id: u64, t: &TermsInput) -> std::result::Result<DepositTermsRaw, String> {
+    let chain = find_chain(chain_id).ok_or_else(|| format!("unsupported chainId: {chain_id}"))?;
+    let token_str = if !chain.token_address.is_empty() {
+        chain.token_address.to_string()
+    } else {
+        env_non_zero(env, "BSC_TESTNET_USDT").ok_or_else(|| "BSC_TESTNET_USDT not configured".to_string())?
     };
-    let order_id = normalize_order_id(&i.order_id)?;
-    let token = parse_address(&i.token)?;
-    let min_net_amount: u128 = match &i.min_net_amount {
-        Some(s) if !s.trim().is_empty() => s.trim().parse().map_err(|_| format!("invalid minNetAmount: {s}"))?,
-        _ => 0,
+    let token = parse_address(&token_str)?;
+    let recipient = parse_address(&t.recipient)?;
+    if recipient == ZERO_ADDRESS {
+        return Err("recipient cannot be zero".to_string());
+    }
+    let operator_collector = match t.operator_collector.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(s) => parse_address(s)?,
+        None => ZERO_ADDRESS,
     };
-    let policy = match &i.policy {
-        Some(p) => FeePolicyRaw {
-            recipient: match &p.recipient {
-                Some(s) if !s.trim().is_empty() => parse_address(s)?,
-                _ => ZERO_ADDRESS,
-            },
-            flat_fee_usd_micros: p.flat_fee_usd_micros,
-            platform_fee_bps: p.platform_fee_bps,
-            operator_fee_bps: p.operator_fee_bps,
-            epoch: p.epoch,
-            valid_until: p.valid_until,
-            signature: match &p.signature {
-                Some(s) => parse_hex_bytes(s)?,
-                None => Vec::new(),
-            },
-        },
-        None => FeePolicyRaw::default(),
+    if operator_collector == ZERO_ADDRESS && t.operator_fee_bps != 0 {
+        return Err("operatorFeeBps requires non-zero operatorCollector".to_string());
+    }
+    if t.flat_fee_usd_micros > MAX_PLATFORM_FLAT_USD_MICROS {
+        return Err("flatFeeUsdMicros exceeds $1.00 cap".to_string());
+    }
+    if t.platform_fee_bps > MAX_PLATFORM_FEE_BPS {
+        return Err("platformFeeBps exceeds 100 bps cap".to_string());
+    }
+    if t.operator_fee_bps > MAX_OPERATOR_FEE_BPS {
+        return Err("operatorFeeBps exceeds 1500 bps cap".to_string());
+    }
+    let min_gross_amount: u128 = match t.min_gross_amount.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(s) => s.trim().parse().map_err(|_| format!("invalid minGrossAmount: {s}"))?,
+        None => 0,
     };
-    Ok(SweepItemRaw {
+    let order_id = normalize_order_id(&t.order_id)?;
+    Ok(DepositTermsRaw {
         recipient,
         operator_collector,
         order_id,
         token,
-        min_net_amount,
-        policy,
+        expected_decimals: chain.token_decimals,
+        flat_fee_usd_micros: t.flat_fee_usd_micros,
+        platform_fee_bps: t.platform_fee_bps,
+        operator_fee_bps: t.operator_fee_bps,
+        min_gross_amount,
     })
-}
-
-fn resolve_factory(env: &Env, chain_id: u64, override_addr: Option<&str>) -> std::result::Result<[u8; 20], String> {
-    let chain = find_chain(chain_id).ok_or_else(|| format!("unsupported chainId: {chain_id}"))?;
-    let raw = override_addr
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .or_else(|| env_non_zero(env, chain.factory_env_var))
-        .ok_or_else(|| format!("missing factory address (set {} or pass `factory`)", chain.factory_env_var))?;
-    parse_address(&raw)
 }
 
 #[event(fetch)]
 pub async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if req.method() == Method::Options {
-        return with_cors(Response::empty()?.with_status(204));
+        return with_cors(&env, Response::empty()?.with_status(204));
+    }
+
+    if (req.method(), req.path().as_str()) == (Method::Get, "/health")
+        || (req.method(), req.path().as_str()) == (Method::Get, "/")
+    {
+        return ok_json(
+            &env,
+            &serde_json::json!({
+                "status": "ok",
+                "service": "sweeproute-cloud-worker",
+                "custody": "none",
+                "signingKeysHeld": 0,
+                "maxBatchSize": MAX_BATCH_SIZE,
+                "chains": SUPPORTED_CHAINS.iter().map(|c| c.chain_id).collect::<Vec<_>>()
+            }),
+        );
+    }
+
+    if let Err((code, msg)) = check_auth(&req, &env) {
+        return err_json(&env, code, msg);
     }
 
     match (req.method(), req.path().as_str()) {
-        (Method::Get, "/") | (Method::Get, "/health") => ok_json(&serde_json::json!({
-            "status": "ok",
-            "service": "sweeproute-cloud-worker",
-            "custody": "none",
-            "caps": {
-                "maxPlatformFlatUsdMicros": MAX_PLATFORM_FLAT_USD_MICROS,
-                "maxPlatformFeeBps": MAX_PLATFORM_FEE_BPS,
-                "maxOperatorFeeBps": MAX_OPERATOR_FEE_BPS
-            },
-            "chains": SUPPORTED_CHAINS.iter().map(|c| c.chain_id).collect::<Vec<_>>()
-        })),
-
-        (Method::Get, "/chains") => ok_json(&SUPPORTED_CHAINS),
+        (Method::Get, "/chains") => ok_json(&env, &SUPPORTED_CHAINS),
 
         (Method::Post, "/predict") => {
             let body: PredictReq = match req.json().await {
                 Ok(b) => b,
-                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
+                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
-            let factory = match resolve_factory(&env, body.chain_id, body.factory.as_deref()) {
+            let factory = match resolve_factory(&env, body.chain_id) {
                 Ok(f) => f,
-                Err(e) => return err_json(400, e),
+                Err(e) => return err_json(&env, 400, e),
             };
-            let init_hash_str = match body.init_code_hash.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_string).or_else(|| env_non_zero(&env, "INIT_CODE_HASH")) {
-                Some(h) => h,
-                None => return err_json(400, "missing initCodeHash"),
-            };
-            let init_hash = match parse_bytes32(&init_hash_str) {
+            let init_hash = match parse_bytes32(VERIFIED_INIT_CODE_HASH) {
                 Ok(h) => h,
-                Err(e) => return err_json(400, e),
+                Err(e) => return err_json(&env, 500, e),
             };
-            let recipient = match parse_address(&body.recipient) {
-                Ok(a) if a != ZERO_ADDRESS => a,
-                _ => return err_json(400, "invalid or zero recipient"),
+            let terms = match parse_terms(&env, body.chain_id, &body.terms) {
+                Ok(t) => t,
+                Err(e) => return err_json(&env, 400, e),
             };
-            let operator = match body.operator_collector.as_deref().filter(|s| !s.trim().is_empty()) {
-                Some(s) => match parse_address(s) {
-                    Ok(a) => a,
-                    Err(e) => return err_json(400, e),
-                },
-                None => ZERO_ADDRESS,
-            };
-            let order_id = match normalize_order_id(&body.order_id) {
-                Ok(o) => o,
-                Err(e) => return err_json(400, e),
-            };
-            let salt = derive_salt(&recipient, &operator, &order_id);
+            let salt = derive_salt(body.chain_id, &factory, &terms);
             let deposit = compute_create2_address(&factory, &salt, &init_hash);
-            ok_json(&serde_json::json!({
-                "chainId": body.chain_id,
-                "factory": format_eip55(&factory),
-                "recipient": format_eip55(&recipient),
-                "operatorCollector": format_eip55(&operator),
-                "orderIdBytes32": format_bytes32(&order_id),
-                "salt": format_bytes32(&salt),
-                "depositAddress": format_eip55(&deposit),
-                "custody": "none"
-            }))
+            ok_json(
+                &env,
+                &serde_json::json!({
+                    "chainId": body.chain_id,
+                    "factory": format_eip55(&factory),
+                    "token": format_eip55(&terms.token),
+                    "expectedDecimals": terms.expected_decimals,
+                    "salt": format_bytes32(&salt),
+                    "depositAddress": format_eip55(&deposit),
+                    "custody": "none"
+                }),
+            )
         }
 
         (Method::Post, "/fee-preview") => {
             let body: SplitRequest = match req.json().await {
                 Ok(b) => b,
-                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
+                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
             match quote_split(&body) {
-                Ok(q) => ok_json(&q),
-                Err(e) => err_json(400, e.to_string()),
+                Ok(q) => ok_json(&env, &q),
+                Err(e) => err_json(&env, 400, e.to_string()),
             }
-        }
-
-        (Method::Post, "/admin/policies/digest") => {
-            let body: PolicyDigestReq = match req.json().await {
-                Ok(b) => b,
-                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
-            };
-            if let Err(e) = body.policy.validate() {
-                return err_json(400, e.to_string());
-            }
-            let factory = match resolve_factory(&env, body.chain_id, body.factory.as_deref()) {
-                Ok(f) => f,
-                Err(e) => return err_json(400, e),
-            };
-            let op = match parse_address(&body.policy.operator_collector) {
-                Ok(a) => a,
-                Err(e) => return err_json(400, e),
-            };
-            let rec = match parse_address(&body.policy.recipient) {
-                Ok(a) => a,
-                Err(e) => return err_json(400, e),
-            };
-            let raw = FeePolicyRaw {
-                recipient: rec,
-                flat_fee_usd_micros: body.policy.flat_fee_usd_micros,
-                platform_fee_bps: body.policy.platform_fee_bps,
-                operator_fee_bps: body.policy.operator_fee_bps,
-                epoch: body.policy.epoch,
-                valid_until: body.policy.valid_until,
-                signature: Vec::new(),
-            };
-            let digest = hash_fee_policy_digest(body.chain_id, &factory, &op, &raw);
-            ok_json(&serde_json::json!({
-                "chainId": body.chain_id,
-                "factory": format_eip55(&factory),
-                "digest": format_bytes32(&digest),
-                "policy": body.policy
-            }))
-        }
-
-        (Method::Post, "/admin/policies/sign") => {
-            let expected = match env.secret("ADMIN_API_TOKEN").ok().map(|s| s.to_string()) {
-                Some(t) if !t.is_empty() => t,
-                _ => return err_json(503, "ADMIN_API_TOKEN secret not configured"),
-            };
-            let provided = req
-                .headers()
-                .get("authorization")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let token = provided.strip_prefix("Bearer ").unwrap_or("");
-            if token.len() != expected.len()
-                || token
-                    .bytes()
-                    .zip(expected.bytes())
-                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-                    != 0
-            {
-                return err_json(401, "invalid admin bearer token");
-            }
-            let signer_key = match env.secret("POLICY_SIGNER_KEY").ok().map(|s| s.to_string()) {
-                Some(k) if !k.is_empty() => k,
-                _ => return err_json(503, "POLICY_SIGNER_KEY secret not configured"),
-            };
-            let signer = match sweeproute_evm::signer::LocalSecp256k1Signer::from_hex_key(&signer_key) {
-                Ok(s) => s,
-                Err(e) => return err_json(500, e),
-            };
-            let body: PolicyDigestReq = match req.json().await {
-                Ok(b) => b,
-                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
-            };
-            if let Err(e) = body.policy.validate() {
-                return err_json(400, e.to_string());
-            }
-            let factory = match resolve_factory(&env, body.chain_id, body.factory.as_deref()) {
-                Ok(f) => f,
-                Err(e) => return err_json(400, e),
-            };
-            let op = match parse_address(&body.policy.operator_collector) {
-                Ok(a) => a,
-                Err(e) => return err_json(400, e),
-            };
-            let rec = match parse_address(&body.policy.recipient) {
-                Ok(a) => a,
-                Err(e) => return err_json(400, e),
-            };
-            let raw = FeePolicyRaw {
-                recipient: rec,
-                flat_fee_usd_micros: body.policy.flat_fee_usd_micros,
-                platform_fee_bps: body.policy.platform_fee_bps,
-                operator_fee_bps: body.policy.operator_fee_bps,
-                epoch: body.policy.epoch,
-                valid_until: body.policy.valid_until,
-                signature: Vec::new(),
-            };
-            let digest = hash_fee_policy_digest(body.chain_id, &factory, &op, &raw);
-            let sig = match signer.sign_prehash_recoverable(&digest) {
-                Ok(s) => s,
-                Err(e) => return err_json(500, e),
-            };
-            let sig_hex: String = sig.iter().map(|b| format!("{b:02x}")).collect();
-            ok_json(&serde_json::json!({
-                "chainId": body.chain_id,
-                "factory": format_eip55(&factory),
-                "signerAddress": signer.address_eip55(),
-                "digest": format_bytes32(&digest),
-                "signature": format!("0x{sig_hex}"),
-                "policy": body.policy
-            }))
         }
 
         (Method::Post, "/calldata/sweep") => {
             let body: SweepReq = match req.json().await {
                 Ok(b) => b,
-                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
+                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
-            let factory = match resolve_factory(&env, body.chain_id, body.factory.as_deref()) {
+            let factory = match resolve_factory(&env, body.chain_id) {
                 Ok(f) => f,
-                Err(e) => return err_json(400, e),
+                Err(e) => return err_json(&env, 400, e),
             };
-            let item = match parse_item(&body.item) {
-                Ok(i) => i,
-                Err(e) => return err_json(400, e),
+            let terms = match parse_terms(&env, body.chain_id, &body.item.terms) {
+                Ok(t) => t,
+                Err(e) => return err_json(&env, 400, e),
             };
-            ok_json(&serde_json::json!({
-                "chainId": body.chain_id,
-                "to": format_eip55(&factory),
-                "value": "0",
-                "method": "sweep",
-                "data": encode_sweep(&item),
-                "custody": "none"
-            }))
+            let min_net_amount: u128 = match body.item.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(s) => match s.trim().parse() {
+                    Ok(v) => v,
+                    Err(_) => return err_json(&env, 400, "invalid minNetAmount"),
+                },
+                None => 0,
+            };
+            ok_json(
+                &env,
+                &serde_json::json!({
+                    "chainId": body.chain_id,
+                    "to": format_eip55(&factory),
+                    "value": "0",
+                    "method": "sweep",
+                    "data": encode_sweep(&SweepItemRaw { terms, min_net_amount }),
+                    "custody": "none"
+                }),
+            )
         }
 
         (Method::Post, "/calldata/sweep-many") => {
             let body: SweepManyReq = match req.json().await {
                 Ok(b) => b,
-                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
+                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
             if body.items.is_empty() {
-                return err_json(400, "items cannot be empty");
+                return err_json(&env, 400, "items cannot be empty");
             }
-            let factory = match resolve_factory(&env, body.chain_id, body.factory.as_deref()) {
+            if body.items.len() > MAX_BATCH_SIZE {
+                return err_json(&env, 400, format!("batch size exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}"));
+            }
+            let factory = match resolve_factory(&env, body.chain_id) {
                 Ok(f) => f,
-                Err(e) => return err_json(400, e),
+                Err(e) => return err_json(&env, 400, e),
             };
             let mut parsed = Vec::with_capacity(body.items.len());
             for i in &body.items {
-                match parse_item(i) {
-                    Ok(item) => parsed.push(item),
-                    Err(e) => return err_json(400, e),
-                }
+                let terms = match parse_terms(&env, body.chain_id, &i.terms) {
+                    Ok(t) => t,
+                    Err(e) => return err_json(&env, 400, e),
+                };
+                let min_net_amount: u128 = match i.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(s) => match s.trim().parse() {
+                        Ok(v) => v,
+                        Err(_) => return err_json(&env, 400, "invalid minNetAmount"),
+                    },
+                    None => 0,
+                };
+                parsed.push(SweepItemRaw { terms, min_net_amount });
             }
-            ok_json(&serde_json::json!({
-                "chainId": body.chain_id,
-                "to": format_eip55(&factory),
-                "value": "0",
-                "method": "sweepMany",
-                "itemCount": parsed.len(),
-                "data": encode_sweep_many(&parsed),
-                "custody": "none"
-            }))
+            ok_json(
+                &env,
+                &serde_json::json!({
+                    "chainId": body.chain_id,
+                    "to": format_eip55(&factory),
+                    "value": "0",
+                    "method": "sweepMany",
+                    "itemCount": parsed.len(),
+                    "data": encode_sweep_many(&parsed),
+                    "custody": "none"
+                }),
+            )
         }
 
-        _ => err_json(404, format!("route not found: {}", req.path())),
+        _ => err_json(&env, 404, format!("route not found: {}", req.path())),
     }
 }

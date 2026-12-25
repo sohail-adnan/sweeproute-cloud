@@ -7,7 +7,4 @@ license.workspace = true
 
 [dependencies]
 hex.workspace = true
-k256.workspace = true
-serde.workspace = true
 tiny-keccak.workspace = true
-sweeproute-core = { path = "../core" }

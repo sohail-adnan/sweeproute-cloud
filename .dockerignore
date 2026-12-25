@@ -1,0 +1,6 @@
+target/
+.git/
+.wrangler/
+dist/
+.env
+*.log

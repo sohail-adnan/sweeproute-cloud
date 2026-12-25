@@ -148,7 +148,6 @@ impl PgStore {
             platform_fee_bps: r.get::<i16, _>("platform_fee_bps") as u16,
             operator_fee_bps: r.get::<i16, _>("operator_fee_bps") as u16,
             epoch: r.get::<i64, _>("epoch") as u64,
-            valid_until: 0,
         }))
     }
 
