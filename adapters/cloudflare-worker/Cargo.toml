@@ -14,6 +14,7 @@ serde_json.workspace = true
 worker = { workspace = true, features = ["d1"] }
 sweeproute-core = { path = "../../crates/core" }
 sweeproute-evm = { path = "../../crates/evm" }
+sweeproute-fee-terms = { path = "../../crates/fee-terms" }
 
 [lints]
 workspace = true

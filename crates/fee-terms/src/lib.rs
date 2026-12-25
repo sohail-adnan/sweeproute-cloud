@@ -10,9 +10,15 @@
 //! Zero private keys, zero custody.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sweeproute_core::FeePolicyConfig;
-use sweeproute_evm::DepositTermsRaw;
+use serde_json::{json, Value};
+use sweeproute_core::{
+    payment_plane::{select_effective_policy, validate_calldata_guard},
+    quote_split, FeePolicyConfig, SplitRequest,
+};
+use sweeproute_evm::{
+    compute_create2_address, derive_salt, encode_sweep, encode_sweep_many, format_bytes32,
+    format_eip55, normalize_order_id, parse_address, DepositTermsRaw, SweepItemRaw, ZERO_ADDRESS,
+};
 
 /// Caller terms as accepted on the wire. The fee fields are ignored: the
 /// stored policy (or launch default) is the only fee-terms source.
@@ -89,86 +95,412 @@ pub enum InvoiceCreateDecision {
     Conflict(String),
 }
 
+/// Resolve the one fee-terms source. A stored policy must match the requested
+/// chain/operator/recipient (case-insensitive) or this fails closed; with no
+/// stored policy the launch default applies. Caller fees play no part here.
 pub fn resolve_fee_terms(
-    _stored: Option<FeePolicyConfig>,
-    _chain_id: u64,
-    _operator_collector: &str,
-    _recipient: &str,
+    stored: Option<FeePolicyConfig>,
+    chain_id: u64,
+    operator_collector: &str,
+    recipient: &str,
 ) -> Result<ResolvedFeeTerms, String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+    let policy_source = if stored.is_some() {
+        "stored"
+    } else {
+        "default"
+    };
+    if let Some(policy) = &stored {
+        if policy.chain_id != chain_id {
+            return Err(format!(
+                "stored policy chainId {} does not match requested chainId {chain_id}",
+                policy.chain_id
+            ));
+        }
+        if !policy
+            .operator_collector
+            .eq_ignore_ascii_case(operator_collector)
+        {
+            return Err(
+                "stored policy operatorCollector does not match requested operatorCollector"
+                    .to_string(),
+            );
+        }
+        if !policy.recipient.eq_ignore_ascii_case(recipient) {
+            return Err("stored policy recipient does not match requested recipient".to_string());
+        }
+    }
+    let policy = select_effective_policy(stored, chain_id).map_err(|e| e.to_string())?;
+    Ok(ResolvedFeeTerms {
+        flat_fee_usd_micros: policy.flat_fee_usd_micros,
+        platform_fee_bps: policy.platform_fee_bps,
+        operator_fee_bps: policy.operator_fee_bps,
+        policy_epoch: policy.epoch,
+        policy_source: policy_source.to_string(),
+    })
 }
 
-pub fn parse_caller_addresses(
-    _caller: &CallerTerms,
-) -> Result<([u8; 20], [u8; 20]), String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+pub fn parse_caller_addresses(caller: &CallerTerms) -> Result<([u8; 20], [u8; 20]), String> {
+    let recipient = parse_address(&caller.recipient)?;
+    if recipient == ZERO_ADDRESS {
+        return Err("recipient cannot be zero".to_string());
+    }
+    let operator_collector = match caller
+        .operator_collector
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(s) => parse_address(s)?,
+        None => ZERO_ADDRESS,
+    };
+    Ok((recipient, operator_collector))
 }
 
+fn parse_min_gross(raw: Option<&str>) -> Result<u128, String> {
+    match raw.filter(|s| !s.trim().is_empty()) {
+        Some(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid minGrossAmount: {s}")),
+        None => Ok(0),
+    }
+}
+
+/// Build deposit terms from caller identity fields plus the one resolved
+/// fee-terms source. Caller fee fields in `caller` are never read.
 #[allow(clippy::too_many_arguments)]
 pub fn build_terms(
-    _chain_id: u64,
-    _factory: &[u8; 20],
-    _init_code_hash: &[u8; 32],
-    _token: &[u8; 20],
-    _token_decimals: u8,
-    _caller: &CallerTerms,
-    _stored: Option<FeePolicyConfig>,
+    chain_id: u64,
+    factory: &[u8; 20],
+    init_code_hash: &[u8; 32],
+    token: &[u8; 20],
+    token_decimals: u8,
+    caller: &CallerTerms,
+    stored: Option<FeePolicyConfig>,
 ) -> Result<BuiltTerms, String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+    let (recipient, operator_collector) = parse_caller_addresses(caller)?;
+    let resolved = resolve_fee_terms(
+        stored,
+        chain_id,
+        &format_eip55(&operator_collector),
+        &format_eip55(&recipient),
+    )?;
+    let terms = DepositTermsRaw {
+        recipient,
+        operator_collector,
+        order_id: normalize_order_id(&caller.order_id)?,
+        token: *token,
+        expected_decimals: token_decimals,
+        flat_fee_usd_micros: resolved.flat_fee_usd_micros,
+        platform_fee_bps: resolved.platform_fee_bps,
+        operator_fee_bps: resolved.operator_fee_bps,
+        min_gross_amount: parse_min_gross(caller.min_gross_amount.as_deref())?,
+    };
+    Ok(finish_build(
+        chain_id,
+        factory,
+        init_code_hash,
+        terms,
+        resolved,
+        caller.order_id.trim().to_string(),
+        "pending".to_string(),
+        "0".to_string(),
+    ))
 }
 
+fn finish_build(
+    chain_id: u64,
+    factory: &[u8; 20],
+    init_code_hash: &[u8; 32],
+    terms: DepositTermsRaw,
+    resolved: ResolvedFeeTerms,
+    order_id: String,
+    status: String,
+    received_amount: String,
+) -> BuiltTerms {
+    let salt = derive_salt(chain_id, factory, &terms);
+    let deposit_address = compute_create2_address(factory, &salt, init_code_hash);
+    let snapshot = PersistedInvoiceTerms {
+        chain_id,
+        order_id,
+        recipient: format_eip55(&terms.recipient),
+        operator_collector: format_eip55(&terms.operator_collector),
+        token_address: format_eip55(&terms.token),
+        token_decimals: terms.expected_decimals,
+        flat_fee_usd_micros: resolved.flat_fee_usd_micros,
+        platform_fee_bps: resolved.platform_fee_bps,
+        operator_fee_bps: resolved.operator_fee_bps,
+        policy_epoch: resolved.policy_epoch,
+        policy_source: resolved.policy_source.clone(),
+        min_gross_amount: terms.min_gross_amount.to_string(),
+        salt: format_bytes32(&salt),
+        deposit_address: format_eip55(&deposit_address),
+        status,
+        received_amount,
+    };
+    BuiltTerms {
+        terms,
+        resolved,
+        salt,
+        deposit_address,
+        snapshot,
+    }
+}
+
+/// Rebuild terms from a persisted invoice snapshot. The current policy is
+/// never consulted; a snapshot whose recomputed salt/deposit address does
+/// not match the stored values fails closed.
 pub fn terms_from_snapshot(
-    _factory: &[u8; 20],
-    _init_code_hash: &[u8; 32],
-    _snapshot: &PersistedInvoiceTerms,
+    factory: &[u8; 20],
+    init_code_hash: &[u8; 32],
+    snapshot: &PersistedInvoiceTerms,
 ) -> Result<BuiltTerms, String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+    let recipient = parse_address(&snapshot.recipient)?;
+    if recipient == ZERO_ADDRESS {
+        return Err("persisted invoice recipient cannot be zero".to_string());
+    }
+    let operator_collector = parse_address(&snapshot.operator_collector)?;
+    let token = parse_address(&snapshot.token_address)?;
+    // Caps and operator/collector consistency, exactly as for a stored policy.
+    FeePolicyConfig {
+        chain_id: snapshot.chain_id,
+        operator_collector: snapshot.operator_collector.clone(),
+        recipient: snapshot.recipient.clone(),
+        flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
+        platform_fee_bps: snapshot.platform_fee_bps,
+        operator_fee_bps: snapshot.operator_fee_bps,
+        epoch: snapshot.policy_epoch,
+    }
+    .validate()
+    .map_err(|e| e.to_string())?;
+    let resolved = ResolvedFeeTerms {
+        flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
+        platform_fee_bps: snapshot.platform_fee_bps,
+        operator_fee_bps: snapshot.operator_fee_bps,
+        policy_epoch: snapshot.policy_epoch,
+        policy_source: snapshot.policy_source.clone(),
+    };
+    let terms = DepositTermsRaw {
+        recipient,
+        operator_collector,
+        order_id: normalize_order_id(&snapshot.order_id)?,
+        token,
+        expected_decimals: snapshot.token_decimals,
+        flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
+        platform_fee_bps: snapshot.platform_fee_bps,
+        operator_fee_bps: snapshot.operator_fee_bps,
+        min_gross_amount: parse_min_gross(Some(&snapshot.min_gross_amount))?,
+    };
+    let built = finish_build(
+        snapshot.chain_id,
+        factory,
+        init_code_hash,
+        terms,
+        resolved,
+        snapshot.order_id.clone(),
+        snapshot.status.clone(),
+        snapshot.received_amount.clone(),
+    );
+    if !built.snapshot.salt.eq_ignore_ascii_case(&snapshot.salt) {
+        return Err(
+            "persisted invoice salt does not match recomputed salt (fail-closed)".to_string(),
+        );
+    }
+    if !built
+        .snapshot
+        .deposit_address
+        .eq_ignore_ascii_case(&snapshot.deposit_address)
+    {
+        return Err(
+            "persisted invoice depositAddress does not match recomputed address (fail-closed)"
+                .to_string(),
+        );
+    }
+    Ok(built)
 }
 
+/// Invoice creation is idempotent per `(chainId, orderId)`: the same order
+/// with the same recipient/operator/token/minGross returns the persisted
+/// snapshot unchanged even if the policy has since changed; a different
+/// recipient/operator/token/minGross for the same order is a conflict.
 pub fn decide_invoice_creation(
-    _existing: Option<&PersistedInvoiceTerms>,
-    _proposed: &PersistedInvoiceTerms,
+    existing: Option<&PersistedInvoiceTerms>,
+    proposed: &PersistedInvoiceTerms,
 ) -> InvoiceCreateDecision {
-    InvoiceCreateDecision::Conflict("unimplemented: one fee-terms source (issue #2)".to_string())
+    let Some(existing) = existing else {
+        return InvoiceCreateDecision::Create;
+    };
+    let same_identity = existing.chain_id == proposed.chain_id
+        && existing.order_id == proposed.order_id
+        && existing.recipient.eq_ignore_ascii_case(&proposed.recipient)
+        && existing
+            .operator_collector
+            .eq_ignore_ascii_case(&proposed.operator_collector)
+        && existing
+            .token_address
+            .eq_ignore_ascii_case(&proposed.token_address)
+        && existing.token_decimals == proposed.token_decimals
+        && existing.min_gross_amount == proposed.min_gross_amount;
+    if same_identity {
+        InvoiceCreateDecision::ReturnExisting
+    } else {
+        InvoiceCreateDecision::Conflict(format!(
+            "invoice already exists for chainId {} orderId {} with different terms",
+            proposed.chain_id, proposed.order_id
+        ))
+    }
 }
 
-pub fn ensure_invoice_sweepable(_chain_id: u64, _built: &BuiltTerms) -> Result<(), String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+fn quote_for(chain_id: u64, built: &BuiltTerms) -> Result<sweeproute_core::SplitQuote, String> {
+    quote_split(&SplitRequest {
+        chain_id,
+        amount: built.terms.min_gross_amount.to_string(),
+        has_operator: built.terms.operator_collector != ZERO_ADDRESS,
+        flat_fee_usd_micros: built.resolved.flat_fee_usd_micros,
+        platform_fee_bps: built.resolved.platform_fee_bps,
+        operator_fee_bps: built.resolved.operator_fee_bps,
+    })
+    .map_err(|e| e.to_string())
 }
 
-pub fn predict_response(_chain_id: u64, _factory: &[u8; 20], _built: &BuiltTerms) -> Value {
-    Value::Null
+/// Invoice creation refuses dust: minGross must be > 0 and sweepable under
+/// the resolved terms.
+pub fn ensure_invoice_sweepable(chain_id: u64, built: &BuiltTerms) -> Result<(), String> {
+    let quote = quote_for(chain_id, built)?;
+    validate_calldata_guard(&quote, built.terms.min_gross_amount, 1).map_err(|e| e.to_string())
 }
 
-pub fn invoice_response(_factory: &[u8; 20], _snapshot: &PersistedInvoiceTerms) -> Value {
-    Value::Null
+fn fee_terms_json(resolved: &ResolvedFeeTerms) -> Value {
+    serde_json::to_value(resolved).expect("ResolvedFeeTerms always serializes")
+}
+
+pub fn predict_response(chain_id: u64, factory: &[u8; 20], built: &BuiltTerms) -> Value {
+    json!({
+        "chainId": chain_id,
+        "factory": format_eip55(factory),
+        "token": format_eip55(&built.terms.token),
+        "expectedDecimals": built.terms.expected_decimals,
+        "recipient": built.snapshot.recipient,
+        "operatorCollector": built.snapshot.operator_collector,
+        "orderId": built.snapshot.order_id,
+        "minGrossAmount": built.snapshot.min_gross_amount,
+        "salt": built.snapshot.salt,
+        "depositAddress": built.snapshot.deposit_address,
+        "feeTerms": fee_terms_json(&built.resolved),
+        "custody": "none"
+    })
+}
+
+pub fn invoice_response(snapshot: &PersistedInvoiceTerms) -> Value {
+    json!({
+        "id": snapshot.salt,
+        "chainId": snapshot.chain_id,
+        "orderId": snapshot.order_id,
+        "recipient": snapshot.recipient,
+        "operatorCollector": snapshot.operator_collector,
+        "token": snapshot.token_address,
+        "expectedDecimals": snapshot.token_decimals,
+        "expectedAmount": snapshot.min_gross_amount,
+        "minGrossAmount": snapshot.min_gross_amount,
+        "salt": snapshot.salt,
+        "depositAddress": snapshot.deposit_address,
+        "status": snapshot.status,
+        "receivedAmount": snapshot.received_amount,
+        "feeTerms": fee_terms_json(&ResolvedFeeTerms {
+            flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
+            platform_fee_bps: snapshot.platform_fee_bps,
+            operator_fee_bps: snapshot.operator_fee_bps,
+            policy_epoch: snapshot.policy_epoch,
+            policy_source: snapshot.policy_source.clone(),
+        }),
+        "custody": "none"
+    })
 }
 
 pub fn calldata_sweep_response(
-    _chain_id: u64,
-    _factory: &[u8; 20],
-    _built: &BuiltTerms,
-    _min_net_amount: u128,
+    chain_id: u64,
+    factory: &[u8; 20],
+    built: &BuiltTerms,
+    min_net_amount: u128,
 ) -> Result<Value, String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+    let quote = quote_for(chain_id, built)?;
+    validate_calldata_guard(&quote, built.terms.min_gross_amount, min_net_amount)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "chainId": chain_id,
+        "to": format_eip55(factory),
+        "value": "0",
+        "method": "sweep",
+        "policyEpoch": built.resolved.policy_epoch,
+        "feeTerms": fee_terms_json(&built.resolved),
+        "salt": built.snapshot.salt,
+        "depositAddress": built.snapshot.deposit_address,
+        "data": encode_sweep(&SweepItemRaw { terms: built.terms.clone(), min_net_amount }),
+        "custody": "none"
+    }))
 }
 
 pub fn calldata_sweep_many_response(
-    _chain_id: u64,
-    _factory: &[u8; 20],
-    _items: &[(BuiltTerms, u128)],
+    chain_id: u64,
+    factory: &[u8; 20],
+    items: &[(BuiltTerms, u128)],
 ) -> Result<Value, String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+    let mut raw_items = Vec::with_capacity(items.len());
+    for (built, min_net_amount) in items {
+        let quote = quote_for(chain_id, built)?;
+        validate_calldata_guard(&quote, built.terms.min_gross_amount, *min_net_amount)
+            .map_err(|e| e.to_string())?;
+        raw_items.push(SweepItemRaw {
+            terms: built.terms.clone(),
+            min_net_amount: *min_net_amount,
+        });
+    }
+    Ok(json!({
+        "chainId": chain_id,
+        "to": format_eip55(factory),
+        "value": "0",
+        "method": "sweepMany",
+        "itemCount": items.len(),
+        "policyEpochs": items.iter().map(|(b, _)| b.resolved.policy_epoch).collect::<Vec<_>>(),
+        "feeTerms": items.iter().map(|(b, _)| fee_terms_json(&b.resolved)).collect::<Vec<_>>(),
+        "salts": items.iter().map(|(b, _)| b.snapshot.salt.clone()).collect::<Vec<_>>(),
+        "depositAddresses": items.iter().map(|(b, _)| b.snapshot.deposit_address.clone()).collect::<Vec<_>>(),
+        "data": encode_sweep_many(&raw_items),
+        "custody": "none"
+    }))
 }
 
+/// Fee preview from the same one source: stored policy or launch default.
+/// Caller fee fields are not an input to this function at all.
 pub fn fee_preview_response(
-    _chain_id: u64,
-    _amount: &str,
-    _operator_collector: &str,
-    _recipient: &str,
-    _stored: Option<FeePolicyConfig>,
+    chain_id: u64,
+    amount: &str,
+    operator_collector: &str,
+    recipient: &str,
+    stored: Option<FeePolicyConfig>,
 ) -> Result<Value, String> {
-    Err("unimplemented: one fee-terms source (issue #2)".to_string())
+    let operator = parse_address(operator_collector)?;
+    let _recipient = parse_address(recipient)?;
+    let resolved = resolve_fee_terms(
+        stored,
+        chain_id,
+        &format_eip55(&operator),
+        &format_eip55(&_recipient),
+    )?;
+    let quote = quote_split(&SplitRequest {
+        chain_id,
+        amount: amount.to_string(),
+        has_operator: operator != ZERO_ADDRESS,
+        flat_fee_usd_micros: resolved.flat_fee_usd_micros,
+        platform_fee_bps: resolved.platform_fee_bps,
+        operator_fee_bps: resolved.operator_fee_bps,
+    })
+    .map_err(|e| e.to_string())?;
+    let mut value = serde_json::to_value(&quote).expect("SplitQuote always serializes");
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("policyEpoch".to_string(), json!(resolved.policy_epoch));
+        obj.insert("feeTerms".to_string(), fee_terms_json(&resolved));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -245,7 +577,7 @@ mod tests {
 
         // Predict, invoice snapshot and calldata commit to the same salt/terms.
         let predict = predict_response(CHAIN, &factory(), &built);
-        let invoice = invoice_response(&factory(), &built.snapshot);
+        let invoice = invoice_response(&built.snapshot);
         let calldata = calldata_sweep_response(CHAIN, &factory(), &built, 48_500_000).unwrap();
         assert_eq!(predict["salt"], invoice["salt"]);
         assert_eq!(predict["salt"], calldata["salt"]);
@@ -275,7 +607,10 @@ mod tests {
         caller_terms.platform_fee_bps = 100;
         caller_terms.operator_fee_bps = 0;
         let caller_salt = derive_salt(CHAIN, &factory(), &caller_terms);
-        assert_ne!(format_bytes32(&caller_salt), predict["salt"].as_str().unwrap());
+        assert_ne!(
+            format_bytes32(&caller_salt),
+            predict["salt"].as_str().unwrap()
+        );
         let caller_deposit = compute_create2_address(&factory(), &caller_salt, &init_hash());
         assert_ne!(
             format_eip55(&caller_deposit),
@@ -297,7 +632,7 @@ mod tests {
         assert_eq!(built.resolved.policy_source, "default");
 
         let predict = predict_response(CHAIN, &factory(), &built);
-        let invoice = invoice_response(&factory(), &built.snapshot);
+        let invoice = invoice_response(&built.snapshot);
         let calldata = calldata_sweep_response(CHAIN, &factory(), &built, 48_500_000).unwrap();
         assert_eq!(predict["salt"], invoice["salt"]);
         assert_eq!(predict["salt"], calldata["salt"]);
@@ -356,7 +691,10 @@ mod tests {
         let fresh = build("ord-isolation-2", Some(new_policy.clone()));
         assert_eq!(fresh.resolved.policy_epoch, 8);
         assert_ne!(fresh.snapshot.salt, original.snapshot.salt);
-        assert_ne!(fresh.snapshot.deposit_address, original.snapshot.deposit_address);
+        assert_ne!(
+            fresh.snapshot.deposit_address,
+            original.snapshot.deposit_address
+        );
 
         // Re-creating the same order under the new policy must return the
         // persisted snapshot, never rewrite it.
@@ -409,8 +747,7 @@ mod tests {
         assert!(resolve_fee_terms(Some(wrong_chain), CHAIN, OPERATOR, RECIPIENT).is_err());
         // Operator fee without an operator collector fails closed.
         let mut no_operator = stored_policy();
-        no_operator.operator_collector =
-            "0x0000000000000000000000000000000000000000".to_string();
+        no_operator.operator_collector = "0x0000000000000000000000000000000000000000".to_string();
         assert!(resolve_fee_terms(
             Some(no_operator),
             CHAIN,
@@ -437,8 +774,7 @@ mod tests {
             "0x0000000000000000000000000000000000000000000000000000000000000001".to_string();
         assert!(terms_from_snapshot(&factory(), &init_hash(), &tampered_salt).is_err());
         let mut tampered_deposit = built.snapshot.clone();
-        tampered_deposit.deposit_address =
-            "0x000000000000000000000000000000000000B002".to_string();
+        tampered_deposit.deposit_address = "0x000000000000000000000000000000000000B002".to_string();
         assert!(terms_from_snapshot(&factory(), &init_hash(), &tampered_deposit).is_err());
         // The untampered snapshot rebuilds exactly.
         let rebuilt = terms_from_snapshot(&factory(), &init_hash(), &built.snapshot).unwrap();

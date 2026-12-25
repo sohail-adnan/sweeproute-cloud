@@ -1,8 +1,21 @@
 //! Shared portable `axum` router for `sweeproute-cloud`.
 //! Zero private keys, pinned factories/tokens, authenticated endpoints, strict CORS.
+//!
+//! Fee terms come from one source only: the stored policy for
+//! `(chainId, operatorCollector, recipient)`, or the launch default when no
+//! policy is stored. Caller-supplied fee fields are accepted for wire
+//! compatibility but never used. Predict, fee-preview, invoice creation and
+//! sweep calldata all resolve through `sweeproute-fee-terms`, the same
+//! builder the Cloudflare Worker uses, so both adapters return
+//! byte-for-byte identical salt, deposit address, invoice terms and calldata
+//! for the same order and stored policy. Invoice creation persists the
+//! resolved terms; calldata by `invoiceId` rebuilds from that snapshot, so a
+//! later policy change never alters an existing invoice.
 
 use std::{
     collections::HashMap,
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -22,21 +35,177 @@ use sweeproute_core::{
     payment_plane::{select_effective_policy, validate_calldata_guard, RateLimiter},
     quote_split, FeePolicyConfig, SplitRequest, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS,
     MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
+    find_chain, payment_plane::RateLimiter, CoreError, FeePolicyConfig, MAX_BATCH_SIZE,
+    MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
 };
-use sweeproute_db_postgres::{FactoryDeploymentRecord, PgStore};
-use sweeproute_evm::{
-    compute_create2_address, derive_salt, encode_sweep, encode_sweep_many, format_bytes32,
-    format_eip55, normalize_order_id, parse_address, parse_bytes32, DepositTermsRaw, SweepItemRaw,
-    ZERO_ADDRESS,
+use sweeproute_db_postgres::{AuditLogRecord, FactoryDeploymentRecord, OperatorRecord, PgStore};
+use sweeproute_evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_fee_terms::{
+    build_terms, calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
+    fee_preview_response, invoice_response, parse_caller_addresses, predict_response,
+    terms_from_snapshot, BuiltTerms, CallerTerms, PersistedInvoiceTerms,
 };
 use tower_http::trace::TraceLayer;
 
 mod cors_middleware;
 
 use cors_middleware::strict_cors;
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Storage boundary for the Axum adapter. Production uses PostgreSQL
+/// (`PgStore`); tests drive the real handlers against an in-memory store.
+pub trait CloudStore: Send + Sync {
+    fn health_check(&self) -> BoxFuture<'_, Result<(), String>>;
+    fn get_policy(
+        &self,
+        chain_id: u64,
+        operator_collector: &str,
+        recipient: &str,
+    ) -> BoxFuture<'_, Result<Option<FeePolicyConfig>, String>>;
+    fn create_invoice(
+        &self,
+        snapshot: &PersistedInvoiceTerms,
+    ) -> BoxFuture<'_, Result<Result<PersistedInvoiceTerms, String>, String>>;
+    fn get_invoice_by_salt(
+        &self,
+        salt: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>>;
+    fn list_invoices(
+        &self,
+        limit: i64,
+    ) -> BoxFuture<'_, Result<Vec<PersistedInvoiceTerms>, String>>;
+    fn create_operator(
+        &self,
+        name: &str,
+        operator_collector: &str,
+    ) -> BoxFuture<'_, Result<OperatorRecord, String>>;
+    fn list_operators(&self) -> BoxFuture<'_, Result<Vec<OperatorRecord>, String>>;
+    fn upsert_policy(
+        &self,
+        policy: &FeePolicyConfig,
+        actor: &str,
+        reason: Option<&str>,
+    ) -> BoxFuture<'_, Result<Result<(), CoreError>, String>>;
+    fn list_audit_logs(&self, limit: i64) -> BoxFuture<'_, Result<Vec<AuditLogRecord>, String>>;
+    fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<FactoryDeploymentRecord>, String>>;
+    fn upsert_deployment(&self, rec: &FactoryDeploymentRecord)
+        -> BoxFuture<'_, Result<(), String>>;
+}
+
+impl CloudStore for PgStore {
+    fn health_check(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { PgStore::health_check(self).await.map_err(|e| e.to_string()) })
+    }
+    fn get_policy(
+        &self,
+        chain_id: u64,
+        operator_collector: &str,
+        recipient: &str,
+    ) -> BoxFuture<'_, Result<Option<FeePolicyConfig>, String>> {
+        let operator_collector = operator_collector.to_string();
+        let recipient = recipient.to_string();
+        Box::pin(async move {
+            PgStore::get_policy(self, chain_id, &operator_collector, &recipient)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn create_invoice(
+        &self,
+        snapshot: &PersistedInvoiceTerms,
+    ) -> BoxFuture<'_, Result<Result<PersistedInvoiceTerms, String>, String>> {
+        let snapshot = snapshot.clone();
+        Box::pin(async move {
+            PgStore::create_invoice(self, &snapshot)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn get_invoice_by_salt(
+        &self,
+        salt: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>> {
+        let salt = salt.to_string();
+        Box::pin(async move {
+            PgStore::get_invoice_by_salt(self, &salt)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn list_invoices(
+        &self,
+        limit: i64,
+    ) -> BoxFuture<'_, Result<Vec<PersistedInvoiceTerms>, String>> {
+        Box::pin(async move {
+            PgStore::list_invoices(self, limit)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn create_operator(
+        &self,
+        name: &str,
+        operator_collector: &str,
+    ) -> BoxFuture<'_, Result<OperatorRecord, String>> {
+        let name = name.to_string();
+        let operator_collector = operator_collector.to_string();
+        Box::pin(async move {
+            PgStore::create_operator(self, &name, &operator_collector)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn list_operators(&self) -> BoxFuture<'_, Result<Vec<OperatorRecord>, String>> {
+        Box::pin(async move {
+            PgStore::list_operators(self)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn upsert_policy(
+        &self,
+        policy: &FeePolicyConfig,
+        actor: &str,
+        reason: Option<&str>,
+    ) -> BoxFuture<'_, Result<Result<(), CoreError>, String>> {
+        let policy = policy.clone();
+        let actor = actor.to_string();
+        let reason = reason.map(str::to_string);
+        Box::pin(async move {
+            PgStore::upsert_policy(self, &policy, &actor, reason.as_deref())
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn list_audit_logs(&self, limit: i64) -> BoxFuture<'_, Result<Vec<AuditLogRecord>, String>> {
+        Box::pin(async move {
+            PgStore::list_audit_logs(self, limit)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<FactoryDeploymentRecord>, String>> {
+        Box::pin(async move {
+            PgStore::list_deployments(self)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn upsert_deployment(
+        &self,
+        rec: &FactoryDeploymentRecord,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        let rec = rec.clone();
+        Box::pin(async move {
+            PgStore::upsert_deployment(self, &rec)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
 
 pub struct AppState {
-    pub db: PgStore,
+    pub db: Arc<dyn CloudStore>,
     pub admin_token: String,
     pub api_token: String,
     pub allowed_origin: Option<String>,
@@ -59,6 +228,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/fee-preview", post(fee_preview))
         .route("/calldata/sweep", post(calldata_sweep))
         .route("/calldata/sweep-many", post(calldata_sweep_many))
+        .route("/v1/invoices", get(list_invoices).post(create_invoice))
         .route(
             "/admin/operators",
             get(list_operators).post(create_operator),
@@ -113,7 +283,9 @@ async fn admin_js() -> impl axum::response::IntoResponse {
     static_asset("application/javascript; charset=utf-8", ADMIN_JS)
 }
 
-fn api_err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+type ApiError = (StatusCode, Json<Value>);
+
+fn api_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": msg.into() })))
 }
 
@@ -125,7 +297,7 @@ fn ct_eq(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn check_rate_limit(state: &AppState, key: &str) -> Result<(), (StatusCode, Json<Value>)> {
+fn check_rate_limit(state: &AppState, key: &str) -> Result<(), ApiError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -143,7 +315,7 @@ fn check_rate_limit(state: &AppState, key: &str) -> Result<(), (StatusCode, Json
     Ok(())
 }
 
-fn check_bearer(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, Json<Value>)> {
+fn check_bearer(headers: &HeaderMap, expected: &str) -> Result<(), ApiError> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -155,7 +327,7 @@ fn check_bearer(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, 
     Ok(())
 }
 
-fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<(), (StatusCode, Json<Value>)> {
+fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -173,7 +345,7 @@ fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<(), (StatusCo
     }
 }
 
-fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20], (StatusCode, Json<Value>)> {
+fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20], ApiError> {
     if find_chain(chain_id).is_none() {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -189,10 +361,7 @@ fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20], (StatusC
     parse_address(raw).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-fn resolve_pinned_token(
-    state: &AppState,
-    chain_id: u64,
-) -> Result<([u8; 20], u8), (StatusCode, Json<Value>)> {
+fn resolve_pinned_token(state: &AppState, chain_id: u64) -> Result<([u8; 20], u8), ApiError> {
     let (addr_str, dec) = state.pinned_tokens.get(&chain_id).ok_or_else(|| {
         api_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -204,9 +373,45 @@ fn resolve_pinned_token(
     Ok((addr, *dec))
 }
 
-async fn health(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+fn init_hash(state: &AppState) -> Result<[u8; 32], ApiError> {
+    parse_bytes32(&state.init_code_hash).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+/// Resolve caller identity fields against the one fee-terms source: look up
+/// the stored policy for `(chainId, operatorCollector, recipient)` and build
+/// through the shared builder. Caller fee fields are never read.
+async fn build_from_caller(
+    state: &AppState,
+    chain_id: u64,
+    caller: &CallerTerms,
+) -> Result<([u8; 20], BuiltTerms), ApiError> {
+    let factory = resolve_factory(state, chain_id)?;
+    let (token, decimals) = resolve_pinned_token(state, chain_id)?;
+    let (recipient, operator_collector) =
+        parse_caller_addresses(caller).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let stored = state
+        .db
+        .get_policy(
+            chain_id,
+            &format_eip55(&operator_collector),
+            &format_eip55(&recipient),
+        )
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let built = build_terms(
+        chain_id,
+        &factory,
+        &init_hash(state)?,
+        &token,
+        decimals,
+        caller,
+        stored,
+    )
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok((factory, built))
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     state
         .db
         .health_check()
@@ -230,137 +435,143 @@ async fn health(
 async fn list_chains(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<&'static [sweeproute_core::ChainConfig]>, (StatusCode, Json<Value>)> {
+) -> Result<Json<&'static [sweeproute_core::ChainConfig]>, ApiError> {
     check_api_auth(&headers, &state)?;
     Ok(Json(SUPPORTED_CHAINS))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TermsInput {
-    recipient: String,
-    #[serde(default)]
-    operator_collector: Option<String>,
-    order_id: String,
-    #[serde(default = "default_flat")]
-    flat_fee_usd_micros: u32,
-    #[serde(default = "default_plat_bps")]
-    platform_fee_bps: u16,
-    #[serde(default)]
-    operator_fee_bps: u16,
-    #[serde(default)]
-    min_gross_amount: Option<String>,
-}
-fn default_flat() -> u32 {
-    MAX_PLATFORM_FLAT_USD_MICROS
-}
-fn default_plat_bps() -> u16 {
-    MAX_PLATFORM_FEE_BPS
-}
-
-fn parse_terms(
-    state: &AppState,
-    chain_id: u64,
-    t: &TermsInput,
-) -> Result<DepositTermsRaw, (StatusCode, Json<Value>)> {
-    let bad = |e: String| api_err(StatusCode::BAD_REQUEST, e);
-    let (pinned_token, pinned_dec) = resolve_pinned_token(state, chain_id)?;
-    let recipient = parse_address(&t.recipient).map_err(bad)?;
-    if recipient == ZERO_ADDRESS {
-        return Err(bad("recipient cannot be zero".to_string()));
-    }
-    let operator_collector = match t
-        .operator_collector
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(s) => parse_address(s).map_err(bad)?,
-        None => ZERO_ADDRESS,
-    };
-    if operator_collector == ZERO_ADDRESS && t.operator_fee_bps != 0 {
-        return Err(bad(
-            "operatorFeeBps requires non-zero operatorCollector".to_string()
-        ));
-    }
-    if t.flat_fee_usd_micros > MAX_PLATFORM_FLAT_USD_MICROS {
-        return Err(bad("flatFeeUsdMicros exceeds $1.00 cap".to_string()));
-    }
-    if t.platform_fee_bps > MAX_PLATFORM_FEE_BPS {
-        return Err(bad("platformFeeBps exceeds 100 bps cap".to_string()));
-    }
-    if t.operator_fee_bps > MAX_OPERATOR_FEE_BPS {
-        return Err(bad("operatorFeeBps exceeds 1500 bps cap".to_string()));
-    }
-    let min_gross_amount: u128 = match t
-        .min_gross_amount
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(s) => s
-            .trim()
-            .parse()
-            .map_err(|_| bad(format!("invalid minGrossAmount: {s}")))?,
-        None => 0,
-    };
-    let order_id = normalize_order_id(&t.order_id).map_err(bad)?;
-    Ok(DepositTermsRaw {
-        recipient,
-        operator_collector,
-        order_id,
-        token: pinned_token,
-        expected_decimals: pinned_dec,
-        flat_fee_usd_micros: t.flat_fee_usd_micros,
-        platform_fee_bps: t.platform_fee_bps,
-        operator_fee_bps: t.operator_fee_bps,
-        min_gross_amount,
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct PredictReq {
     chain_id: u64,
-    terms: TermsInput,
+    terms: CallerTerms,
 }
 
 async fn predict(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<PredictReq>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
-    let factory = resolve_factory(&state, body.chain_id)?;
-    let init_hash = parse_bytes32(&state.init_code_hash)
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let terms = parse_terms(&state, body.chain_id, &body.terms)?;
-    let salt = derive_salt(body.chain_id, &factory, &terms);
-    let deposit = compute_create2_address(&factory, &salt, &init_hash);
-    Ok(Json(json!({
-        "chainId": body.chain_id,
-        "factory": format_eip55(&factory),
-        "token": format_eip55(&terms.token),
-        "expectedDecimals": terms.expected_decimals,
-        "salt": format_bytes32(&salt),
-        "depositAddress": format_eip55(&deposit),
-        "custody": "none"
-    })))
+    let (factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
+    Ok(Json(predict_response(body.chain_id, &factory, &built)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FeePreviewReq {
+    chain_id: u64,
+    amount: String,
+    #[serde(default)]
+    recipient: Option<String>,
+    #[serde(default)]
+    operator_collector: Option<String>,
+    /// Ignored legacy fields: fee terms come from the stored policy or the
+    /// launch default, never from the caller.
+    #[serde(default)]
+    #[allow(dead_code)]
+    has_operator: Option<bool>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    flat_fee_usd_micros: Option<u32>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    platform_fee_bps: Option<u16>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    operator_fee_bps: Option<u16>,
 }
 
 async fn fee_preview(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<SplitRequest>,
-) -> Result<Json<sweeproute_core::SplitQuote>, (StatusCode, Json<Value>)> {
+    Json(body): Json<FeePreviewReq>,
+) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
-    quote_split(&body)
-        .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))
+    if find_chain(body.chain_id).is_none() {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("unsupported chainId: {}", body.chain_id),
+        ));
+    }
+    let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        None => ZERO_ADDRESS,
+    };
+    let operator_collector = match body
+        .operator_collector
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        None => ZERO_ADDRESS,
+    };
+    let stored = state
+        .db
+        .get_policy(
+            body.chain_id,
+            &format_eip55(&operator_collector),
+            &format_eip55(&recipient),
+        )
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    fee_preview_response(
+        body.chain_id,
+        &body.amount,
+        &format_eip55(&operator_collector),
+        &format_eip55(&recipient),
+        stored,
+    )
+    .map(Json)
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+}
+
+async fn create_invoice(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<PredictReq>,
+) -> Result<Json<Value>, ApiError> {
+    check_api_auth(&headers, &state)?;
+    let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
+    ensure_invoice_sweepable(body.chain_id, &built)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    match state
+        .db
+        .create_invoice(&built.snapshot)
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        Ok(snapshot) => Ok(Json(invoice_response(&snapshot))),
+        Err(conflict) => Err(api_err(StatusCode::CONFLICT, conflict)),
+    }
+}
+
+async fn list_invoices(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    check_api_auth(&headers, &state)?;
+    let invoices = state
+        .db
+        .list_invoices(100)
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "invoices": invoices.iter().map(invoice_response).collect::<Vec<_>>()
+    })))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SweepItemInput {
-    terms: TermsInput,
+    /// Caller identity terms; fee fields inside are ignored. Exactly one of
+    /// `terms` / `invoiceId` must be present.
+    #[serde(default)]
+    terms: Option<CallerTerms>,
+    /// Persisted invoice id (its salt). Calldata is rebuilt from the
+    /// persisted snapshot, never from the current policy.
+    #[serde(default)]
+    invoice_id: Option<String>,
     #[serde(default)]
     min_net_amount: Option<String>,
 }
@@ -372,62 +583,71 @@ struct SweepReq {
     item: SweepItemInput,
 }
 
+fn parse_min_net(raw: Option<&str>) -> Result<u128, ApiError> {
+    match raw.filter(|s| !s.trim().is_empty()) {
+        Some(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount")),
+        None => Ok(0),
+    }
+}
+
+async fn build_sweep_item(
+    state: &AppState,
+    chain_id: u64,
+    item: &SweepItemInput,
+) -> Result<([u8; 20], BuiltTerms, u128), ApiError> {
+    let min_net_amount = parse_min_net(item.min_net_amount.as_deref())?;
+    match (&item.terms, &item.invoice_id) {
+        (Some(caller), None) => {
+            let (factory, built) = build_from_caller(state, chain_id, caller).await?;
+            Ok((factory, built, min_net_amount))
+        }
+        (None, Some(invoice_id)) => {
+            let factory = resolve_factory(state, chain_id)?;
+            let snapshot = state
+                .db
+                .get_invoice_by_salt(invoice_id.trim())
+                .await
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                .ok_or_else(|| {
+                    api_err(
+                        StatusCode::NOT_FOUND,
+                        format!("invoice not found: {invoice_id}"),
+                    )
+                })?;
+            if snapshot.chain_id != chain_id {
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "invoice chainId {} does not match requested chainId {chain_id}",
+                        snapshot.chain_id
+                    ),
+                ));
+            }
+            let built = terms_from_snapshot(&factory, &init_hash(state)?, &snapshot)
+                .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+            Ok((factory, built, min_net_amount))
+        }
+        _ => Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "exactly one of terms / invoiceId is required per sweep item",
+        )),
+    }
+}
+
 async fn calldata_sweep(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<SweepReq>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
-    let factory = resolve_factory(&state, body.chain_id)?;
-    let mut terms = parse_terms(&state, body.chain_id, &body.item.terms)?;
-    let stored = state
-        .db
-        .get_policy(
-            body.chain_id,
-            &format_eip55(&terms.operator_collector),
-            &format_eip55(&terms.recipient),
-        )
-        .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let eff = select_effective_policy(stored, body.chain_id)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
-    terms.flat_fee_usd_micros = eff.flat_fee_usd_micros;
-    terms.platform_fee_bps = eff.platform_fee_bps;
-    terms.operator_fee_bps = eff.operator_fee_bps;
-
-    let min_net_amount: u128 = match body
-        .item
-        .min_net_amount
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(s) => s
-            .trim()
-            .parse()
-            .map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
-        None => 0,
-    };
-    let quote = quote_split(&SplitRequest {
-        chain_id: body.chain_id,
-        amount: terms.min_gross_amount.to_string(),
-        has_operator: terms.operator_collector != ZERO_ADDRESS,
-        flat_fee_usd_micros: terms.flat_fee_usd_micros,
-        platform_fee_bps: terms.platform_fee_bps,
-        operator_fee_bps: terms.operator_fee_bps,
-    })
-    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
-    validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
-
-    Ok(Json(json!({
-        "chainId": body.chain_id,
-        "to": format_eip55(&factory),
-        "value": "0",
-        "method": "sweep",
-        "policyEpoch": eff.epoch,
-        "data": encode_sweep(&SweepItemRaw { terms, min_net_amount }),
-        "custody": "none"
-    })))
+    let (factory, built, min_net_amount) =
+        build_sweep_item(&state, body.chain_id, &body.item).await?;
+    calldata_sweep_response(body.chain_id, &factory, &built, min_net_amount)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }
 
 #[derive(Deserialize)]
@@ -441,7 +661,7 @@ async fn calldata_sweep_many(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<SweepManyReq>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     if body.items.is_empty() {
         return Err(api_err(StatusCode::BAD_REQUEST, "items cannot be empty"));
@@ -454,57 +674,14 @@ async fn calldata_sweep_many(
     }
     let factory = resolve_factory(&state, body.chain_id)?;
     let mut parsed = Vec::with_capacity(body.items.len());
-    for i in &body.items {
-        let mut terms = parse_terms(&state, body.chain_id, &i.terms)?;
-        let stored = state
-            .db
-            .get_policy(
-                body.chain_id,
-                &format_eip55(&terms.operator_collector),
-                &format_eip55(&terms.recipient),
-            )
-            .await
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let eff = select_effective_policy(stored, body.chain_id)
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
-        terms.flat_fee_usd_micros = eff.flat_fee_usd_micros;
-        terms.platform_fee_bps = eff.platform_fee_bps;
-        terms.operator_fee_bps = eff.operator_fee_bps;
-
-        let min_net_amount: u128 =
-            match i.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
-                Some(s) => s
-                    .trim()
-                    .parse()
-                    .map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
-                None => 0,
-            };
-        let quote = quote_split(&SplitRequest {
-            chain_id: body.chain_id,
-            amount: terms.min_gross_amount.to_string(),
-            has_operator: terms.operator_collector != ZERO_ADDRESS,
-            flat_fee_usd_micros: terms.flat_fee_usd_micros,
-            platform_fee_bps: terms.platform_fee_bps,
-            operator_fee_bps: terms.operator_fee_bps,
-        })
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
-        validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount)
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
-
-        parsed.push(SweepItemRaw {
-            terms,
-            min_net_amount,
-        });
+    for item in &body.items {
+        let (_item_factory, built, min_net_amount) =
+            build_sweep_item(&state, body.chain_id, item).await?;
+        parsed.push((built, min_net_amount));
     }
-    Ok(Json(json!({
-        "chainId": body.chain_id,
-        "to": format_eip55(&factory),
-        "value": "0",
-        "method": "sweepMany",
-        "itemCount": parsed.len(),
-        "data": encode_sweep_many(&parsed),
-        "custody": "none"
-    })))
+    calldata_sweep_many_response(body.chain_id, &factory, &parsed)
+        .map(Json)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
 }
 
 #[derive(Deserialize)]
@@ -518,7 +695,7 @@ async fn create_operator(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<CreateOperatorReq>,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let addr =
         parse_address(&body.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
@@ -532,20 +709,20 @@ async fn create_operator(
         .db
         .create_operator(body.name.trim(), &format_eip55(&addr))
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok((StatusCode::CREATED, Json(json!(rec))))
 }
 
 async fn list_operators(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let list = state
         .db
         .list_operators()
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "operators": list })))
 }
 
@@ -562,7 +739,7 @@ async fn get_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<PolicyQuery>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let op = format_eip55(
         &parse_address(&q.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
@@ -577,7 +754,7 @@ async fn get_policy(
         .db
         .get_policy(q.chain_id, &op, &rec)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({ "policy": found.unwrap_or_else(|| FeePolicyConfig::default_launch(q.chain_id)) }),
     ))
@@ -595,7 +772,7 @@ async fn upsert_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<UpsertPolicyReq>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let mut normalized = body.policy;
     normalized.operator_collector = format_eip55(
@@ -611,7 +788,7 @@ async fn upsert_policy(
         .db
         .upsert_policy(&normalized, "admin-bearer", body.reason.as_deref())
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
     {
         Ok(()) => Ok(Json(json!({ "status": "updated", "policy": normalized }))),
         Err(e) => Err(api_err(StatusCode::BAD_REQUEST, e.to_string())),
@@ -631,26 +808,26 @@ async fn list_audit_log(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<AuditQuery>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let logs = state
         .db
         .list_audit_logs(q.limit)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "auditLogs": logs })))
 }
 
 async fn list_deployments(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let list = state
         .db
         .list_deployments()
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "deployments": list })))
 }
 
@@ -658,13 +835,13 @@ async fn upsert_deployment(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(rec): Json<FactoryDeploymentRecord>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     state
         .db
         .upsert_deployment(&rec)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "status": "updated", "deployment": rec })))
 }
 
@@ -673,6 +850,8 @@ mod tests {
     use axum::http::HeaderValue;
 
     use super::*;
+    use sweeproute_fee_terms::decide_invoice_creation;
+    use sweeproute_fee_terms::InvoiceCreateDecision;
 
     fn auth_hdr(val: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
@@ -694,19 +873,24 @@ mod tests {
     fn request_structs_reject_caller_factory_or_hash_fields_gracefully() {
         // PredictReq exposes no factory or initCodeHash fields; even if caller injects them,
         // server resolves strictly from AppState.factories and AppState.init_code_hash.
+        // Caller fee fields parse for wire compatibility but are never used
+        // (proven by the handler tests below).
         let req: PredictReq = serde_json::from_value(json!({
-            "chainId": 8453,
+            "chainId": 84532,
             "factory": "0x000000000000000000000000000000000000dead",
             "initCodeHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
             "terms": {
                 "recipient": "0x000000000000000000000000000000000000A001",
-                "orderId": "ord-1"
+                "orderId": "ord-1",
+                "flatFeeUsdMicros": 1,
+                "platformFeeBps": 1,
+                "operatorFeeBps": 1
             }
         }))
         .unwrap();
-        assert_eq!(req.chain_id, 8453);
-        assert_eq!(req.terms.flat_fee_usd_micros, MAX_PLATFORM_FLAT_USD_MICROS);
-        assert_eq!(req.terms.platform_fee_bps, MAX_PLATFORM_FEE_BPS);
+        assert_eq!(req.chain_id, 84532);
+        assert_eq!(req.terms.flat_fee_usd_micros, Some(1));
+        assert_eq!(req.terms.platform_fee_bps, Some(1));
     }
 
     #[test]
@@ -745,5 +929,459 @@ mod tests {
         assert!(ADMIN_JS.contains("/admin/operators"));
         assert!(ADMIN_JS.contains("/admin/policies"));
         assert!(ADMIN_JS.contains("/admin/audit-log"));
+    }
+
+    // ---- Production-handler tests against an in-memory CloudStore ----
+
+    const CHAIN: u64 = 84532;
+    const RECIPIENT: &str = "0x000000000000000000000000000000000000A001";
+    const OPERATOR: &str = "0x00000000000000000000000000000000000009E2";
+    const FACTORY: &str = "0x1d1499e622D69689cdf9004d05Ec547d650Ff211";
+    const TOKEN: &str = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+
+    #[derive(Default)]
+    struct FakeStore {
+        policies: Mutex<HashMap<(u64, String, String), FeePolicyConfig>>,
+        invoices: Mutex<Vec<PersistedInvoiceTerms>>,
+    }
+
+    impl FakeStore {
+        fn set_policy(&self, policy: FeePolicyConfig) {
+            self.policies.lock().unwrap().insert(
+                (
+                    policy.chain_id,
+                    policy.operator_collector.to_lowercase(),
+                    policy.recipient.to_lowercase(),
+                ),
+                policy,
+            );
+        }
+    }
+
+    impl CloudStore for FakeStore {
+        fn health_check(&self) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn get_policy(
+            &self,
+            chain_id: u64,
+            operator_collector: &str,
+            recipient: &str,
+        ) -> BoxFuture<'_, Result<Option<FeePolicyConfig>, String>> {
+            let found = self
+                .policies
+                .lock()
+                .unwrap()
+                .get(&(
+                    chain_id,
+                    operator_collector.to_lowercase(),
+                    recipient.to_lowercase(),
+                ))
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+        fn create_invoice(
+            &self,
+            snapshot: &PersistedInvoiceTerms,
+        ) -> BoxFuture<'_, Result<Result<PersistedInvoiceTerms, String>, String>> {
+            let snapshot = snapshot.clone();
+            let mut invoices = self.invoices.lock().unwrap();
+            let existing = invoices
+                .iter()
+                .find(|i| i.chain_id == snapshot.chain_id && i.order_id == snapshot.order_id)
+                .cloned();
+            let result = match decide_invoice_creation(existing.as_ref(), &snapshot) {
+                InvoiceCreateDecision::Create => {
+                    invoices.push(snapshot.clone());
+                    Ok(snapshot)
+                }
+                InvoiceCreateDecision::ReturnExisting => Ok(existing.unwrap()),
+                InvoiceCreateDecision::Conflict(msg) => Err(msg),
+            };
+            Box::pin(async move { Ok(result) })
+        }
+        fn get_invoice_by_salt(
+            &self,
+            salt: &str,
+        ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>> {
+            let found = self
+                .invoices
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|i| i.salt.eq_ignore_ascii_case(salt))
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+        fn list_invoices(
+            &self,
+            _limit: i64,
+        ) -> BoxFuture<'_, Result<Vec<PersistedInvoiceTerms>, String>> {
+            let all = self.invoices.lock().unwrap().clone();
+            Box::pin(async move { Ok(all) })
+        }
+        fn create_operator(
+            &self,
+            _name: &str,
+            _operator_collector: &str,
+        ) -> BoxFuture<'_, Result<OperatorRecord, String>> {
+            Box::pin(async { Err("not implemented in FakeStore".to_string()) })
+        }
+        fn list_operators(&self) -> BoxFuture<'_, Result<Vec<OperatorRecord>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn upsert_policy(
+            &self,
+            policy: &FeePolicyConfig,
+            _actor: &str,
+            _reason: Option<&str>,
+        ) -> BoxFuture<'_, Result<Result<(), CoreError>, String>> {
+            self.set_policy(policy.clone());
+            Box::pin(async { Ok(Ok(())) })
+        }
+        fn list_audit_logs(
+            &self,
+            _limit: i64,
+        ) -> BoxFuture<'_, Result<Vec<AuditLogRecord>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<FactoryDeploymentRecord>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn upsert_deployment(
+            &self,
+            _rec: &FactoryDeploymentRecord,
+        ) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn stored_policy() -> FeePolicyConfig {
+        FeePolicyConfig {
+            chain_id: CHAIN,
+            operator_collector: OPERATOR.to_string(),
+            recipient: RECIPIENT.to_string(),
+            flat_fee_usd_micros: 500_000,
+            platform_fee_bps: 50,
+            operator_fee_bps: 150,
+            epoch: 7,
+        }
+    }
+
+    fn test_state(store: Arc<FakeStore>) -> Arc<AppState> {
+        Arc::new(AppState {
+            db: store,
+            admin_token: "admin-secret".to_string(),
+            api_token: "api-secret".to_string(),
+            allowed_origin: None,
+            init_code_hash: sweeproute_core::VERIFIED_INIT_CODE_HASH.to_string(),
+            factories: HashMap::from([(CHAIN, FACTORY.to_string())]),
+            pinned_tokens: HashMap::from([(CHAIN, (TOKEN.to_string(), 6u8))]),
+            rate_limiter: Arc::new(Mutex::new(RateLimiter::new(10_000, 60))),
+        })
+    }
+
+    /// Caller fees deliberately differ from the stored policy.
+    fn caller_terms(order_id: &str) -> CallerTerms {
+        serde_json::from_value(json!({
+            "recipient": RECIPIENT,
+            "operatorCollector": OPERATOR,
+            "orderId": order_id,
+            "flatFeeUsdMicros": 1000000,
+            "platformFeeBps": 100,
+            "operatorFeeBps": 0,
+            "minGrossAmount": "50000000"
+        }))
+        .unwrap()
+    }
+
+    fn api_auth() -> HeaderMap {
+        auth_hdr("Bearer api-secret")
+    }
+
+    #[tokio::test]
+    async fn test_shared_builder_and_axum_responses_byte_for_byte() {
+        // The Worker calls the same sweeproute-fee-terms builder functions;
+        // the Axum handlers must return their output byte-for-byte.
+        let store = Arc::new(FakeStore::default());
+        store.set_policy(stored_policy());
+        let state = test_state(store);
+
+        let caller = caller_terms("ord-parity-1");
+        let factory = parse_address(FACTORY).unwrap();
+        let built = build_terms(
+            CHAIN,
+            &factory,
+            &parse_bytes32(sweeproute_core::VERIFIED_INIT_CODE_HASH).unwrap(),
+            &parse_address(TOKEN).unwrap(),
+            6,
+            &caller,
+            Some(stored_policy()),
+        )
+        .unwrap();
+
+        let predict = predict(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller.clone(),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            serde_json::to_string(&predict).unwrap(),
+            serde_json::to_string(&predict_response(CHAIN, &factory, &built)).unwrap()
+        );
+
+        let invoice = create_invoice(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller.clone(),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            serde_json::to_string(&invoice).unwrap(),
+            serde_json::to_string(&invoice_response(&built.snapshot)).unwrap()
+        );
+        assert_eq!(invoice["salt"], predict["salt"]);
+        assert_eq!(invoice["depositAddress"], predict["depositAddress"]);
+        assert_eq!(invoice["feeTerms"], predict["feeTerms"]);
+
+        let calldata = calldata_sweep(
+            State(state.clone()),
+            api_auth(),
+            Json(SweepReq {
+                chain_id: CHAIN,
+                item: SweepItemInput {
+                    terms: Some(caller),
+                    invoice_id: None,
+                    min_net_amount: Some("48500000".to_string()),
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            serde_json::to_string(&calldata).unwrap(),
+            serde_json::to_string(
+                &calldata_sweep_response(CHAIN, &factory, &built, 48_500_000).unwrap()
+            )
+            .unwrap()
+        );
+        assert_eq!(calldata["salt"], predict["salt"]);
+        assert_eq!(calldata["feeTerms"]["flatFeeUsdMicros"], 500_000);
+        assert_eq!(calldata["feeTerms"]["operatorFeeBps"], 150);
+        assert_eq!(calldata["policyEpoch"], 7);
+    }
+
+    #[tokio::test]
+    async fn test_axum_invoice_policy_change_isolation_end_to_end() {
+        let store = Arc::new(FakeStore::default());
+        store.set_policy(stored_policy());
+        let state = test_state(store.clone());
+
+        // Create invoice under epoch 7; persisted snapshot carries the terms.
+        let invoice = create_invoice(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-iso-1"),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(invoice["feeTerms"]["policyEpoch"], 7);
+        let invoice_id = invoice["id"].as_str().unwrap().to_string();
+        {
+            let persisted = store.invoices.lock().unwrap();
+            assert_eq!(persisted.len(), 1);
+            assert_eq!(persisted[0].flat_fee_usd_micros, 500_000);
+            assert_eq!(persisted[0].platform_fee_bps, 50);
+            assert_eq!(persisted[0].operator_fee_bps, 150);
+            assert_eq!(persisted[0].policy_epoch, 7);
+            assert_eq!(persisted[0].salt, invoice_id);
+        }
+        let calldata_before = calldata_sweep(
+            State(state.clone()),
+            api_auth(),
+            Json(SweepReq {
+                chain_id: CHAIN,
+                item: SweepItemInput {
+                    terms: None,
+                    invoice_id: Some(invoice_id.clone()),
+                    min_net_amount: Some("48500000".to_string()),
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        // Policy changes to epoch 8 with different fees.
+        let mut new_policy = stored_policy();
+        new_policy.flat_fee_usd_micros = 250_000;
+        new_policy.platform_fee_bps = 25;
+        new_policy.operator_fee_bps = 300;
+        new_policy.epoch = 8;
+        store.set_policy(new_policy);
+
+        // Calldata by invoiceId is unchanged byte-for-byte.
+        let calldata_after = calldata_sweep(
+            State(state.clone()),
+            api_auth(),
+            Json(SweepReq {
+                chain_id: CHAIN,
+                item: SweepItemInput {
+                    terms: None,
+                    invoice_id: Some(invoice_id.clone()),
+                    min_net_amount: Some("48500000".to_string()),
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            serde_json::to_string(&calldata_after).unwrap(),
+            serde_json::to_string(&calldata_before).unwrap()
+        );
+
+        // Re-creating the same order returns the persisted invoice unchanged.
+        let recreated = create_invoice(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-iso-1"),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            serde_json::to_string(&recreated).unwrap(),
+            serde_json::to_string(&invoice).unwrap()
+        );
+        assert_eq!(store.invoices.lock().unwrap().len(), 1);
+
+        // Same order with a different recipient is a conflict, not a rewrite.
+        let mut conflicting = caller_terms("ord-iso-1");
+        conflicting.recipient = "0x000000000000000000000000000000000000B002".to_string();
+        let err = create_invoice(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: conflicting,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+
+        // A new order resolves the new policy.
+        let fresh = predict(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-iso-2"),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(fresh["feeTerms"]["policyEpoch"], 8);
+        assert_eq!(fresh["feeTerms"]["flatFeeUsdMicros"], 250_000);
+        assert_ne!(fresh["salt"], invoice["salt"]);
+
+        // Fee preview also follows the stored policy, not caller fees.
+        let preview = fee_preview(
+            State(state.clone()),
+            api_auth(),
+            Json(
+                serde_json::from_value(json!({
+                    "chainId": CHAIN,
+                    "amount": "50000000",
+                    "recipient": RECIPIENT,
+                    "operatorCollector": OPERATOR,
+                    "flatFeeUsdMicros": 1000000,
+                    "platformFeeBps": 100,
+                    "operatorFeeBps": 0
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(preview["feeTerms"]["policyEpoch"], 8);
+        assert_eq!(preview["platformFlatFee"], "250000");
+        assert_eq!(preview["operatorFee"], "1500000");
+    }
+
+    #[tokio::test]
+    async fn test_axum_no_policy_default_predict_invoice_calldata() {
+        let store = Arc::new(FakeStore::default());
+        let state = test_state(store);
+        let predict = predict(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-def-1"),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(predict["feeTerms"]["flatFeeUsdMicros"], 1_000_000);
+        assert_eq!(predict["feeTerms"]["platformFeeBps"], 100);
+        assert_eq!(predict["feeTerms"]["operatorFeeBps"], 0);
+        assert_eq!(predict["feeTerms"]["policyEpoch"], 0);
+        assert_eq!(predict["feeTerms"]["policySource"], "default");
+
+        let invoice = create_invoice(
+            State(state.clone()),
+            api_auth(),
+            Json(PredictReq {
+                chain_id: CHAIN,
+                terms: caller_terms("ord-def-1"),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(invoice["salt"], predict["salt"]);
+        assert_eq!(invoice["feeTerms"], predict["feeTerms"]);
+
+        let calldata = calldata_sweep(
+            State(state.clone()),
+            api_auth(),
+            Json(SweepReq {
+                chain_id: CHAIN,
+                item: SweepItemInput {
+                    terms: None,
+                    invoice_id: Some(invoice["id"].as_str().unwrap().to_string()),
+                    min_net_amount: Some("48500000".to_string()),
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(calldata["salt"], predict["salt"]);
+        assert_eq!(calldata["feeTerms"], predict["feeTerms"]);
     }
 }

@@ -116,7 +116,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   invoice: re-creating the same `(chainId, orderId)` returns the persisted
   snapshot unchanged, calldata built by `invoiceId` uses the persisted
   terms (not the current policy), and only a new order resolves the new
-  policy → `test_policy_change_never_alters_existing_invoice_terms`
+  policy → `test_policy_change_never_alters_existing_invoice_terms`,
+  `test_axum_invoice_policy_change_isolation_end_to_end`
 - **Failure/Rollback:** `C6.F2`: a stored policy that does not match the
   requested chain/operator/recipient, or a persisted invoice snapshot whose
   recomputed salt/deposit address does not match the stored salt/deposit
@@ -166,6 +167,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `platformFeeBps = 100`, `operatorFeeBps = 0`, `policyEpoch = 0`)
   → `test_stored_policy_is_consumed`,
   `test_shared_builder_and_axum_responses_byte_for_byte`,
+  `test_axum_invoice_policy_change_isolation_end_to_end`,
+  `test_axum_no_policy_default_predict_invoice_calldata`,
   `test_no_policy_default_predict_invoice_calldata_identical`,
   `test_fee_preview_uses_stored_policy_not_caller_fees`
 - **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted

@@ -23,6 +23,7 @@ INIT_CODE_HASH = "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7d
 binding = "DB"
 database_name = "sweeproute-cloud"
 database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
 
 # Active cron trigger running the scheduled watcher/reconciliation handler
 [triggers]

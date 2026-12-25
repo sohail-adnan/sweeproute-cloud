@@ -68,7 +68,7 @@ async fn main() {
     }
 
     let state = Arc::new(AppState {
-        db,
+        db: Arc::new(db),
         admin_token,
         api_token,
         allowed_origin: env::var("ALLOWED_ORIGIN")
