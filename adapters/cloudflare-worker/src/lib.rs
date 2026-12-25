@@ -270,6 +270,79 @@ pub async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response>
             }))
         }
 
+        (Method::Post, "/admin/policies/sign") => {
+            let expected = match env.secret("ADMIN_API_TOKEN").ok().map(|s| s.to_string()) {
+                Some(t) if !t.is_empty() => t,
+                _ => return err_json(503, "ADMIN_API_TOKEN secret not configured"),
+            };
+            let provided = req
+                .headers()
+                .get("authorization")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let token = provided.strip_prefix("Bearer ").unwrap_or("");
+            if token.len() != expected.len()
+                || token
+                    .bytes()
+                    .zip(expected.bytes())
+                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                    != 0
+            {
+                return err_json(401, "invalid admin bearer token");
+            }
+            let signer_key = match env.secret("POLICY_SIGNER_KEY").ok().map(|s| s.to_string()) {
+                Some(k) if !k.is_empty() => k,
+                _ => return err_json(503, "POLICY_SIGNER_KEY secret not configured"),
+            };
+            let signer = match sweeproute_evm::signer::LocalSecp256k1Signer::from_hex_key(&signer_key) {
+                Ok(s) => s,
+                Err(e) => return err_json(500, e),
+            };
+            let body: PolicyDigestReq = match req.json().await {
+                Ok(b) => b,
+                Err(e) => return err_json(400, format!("invalid JSON: {e}")),
+            };
+            if let Err(e) = body.policy.validate() {
+                return err_json(400, e.to_string());
+            }
+            let factory = match resolve_factory(&env, body.chain_id, body.factory.as_deref()) {
+                Ok(f) => f,
+                Err(e) => return err_json(400, e),
+            };
+            let op = match parse_address(&body.policy.operator_collector) {
+                Ok(a) => a,
+                Err(e) => return err_json(400, e),
+            };
+            let rec = match parse_address(&body.policy.recipient) {
+                Ok(a) => a,
+                Err(e) => return err_json(400, e),
+            };
+            let raw = FeePolicyRaw {
+                recipient: rec,
+                flat_fee_usd_micros: body.policy.flat_fee_usd_micros,
+                platform_fee_bps: body.policy.platform_fee_bps,
+                operator_fee_bps: body.policy.operator_fee_bps,
+                epoch: body.policy.epoch,
+                valid_until: body.policy.valid_until,
+                signature: Vec::new(),
+            };
+            let digest = hash_fee_policy_digest(body.chain_id, &factory, &op, &raw);
+            let sig = match signer.sign_prehash_recoverable(&digest) {
+                Ok(s) => s,
+                Err(e) => return err_json(500, e),
+            };
+            let sig_hex: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+            ok_json(&serde_json::json!({
+                "chainId": body.chain_id,
+                "factory": format_eip55(&factory),
+                "signerAddress": signer.address_eip55(),
+                "digest": format_bytes32(&digest),
+                "signature": format!("0x{sig_hex}"),
+                "policy": body.policy
+            }))
+        }
+
         (Method::Post, "/calldata/sweep") => {
             let body: SweepReq = match req.json().await {
                 Ok(b) => b,

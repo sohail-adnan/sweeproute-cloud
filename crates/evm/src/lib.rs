@@ -1,5 +1,7 @@
 //! EVM CREATE2, EIP-55, EIP-712 `FeePolicy`, and ABI encoding matching `SweepFactory.sol` byte-for-byte.
 
+pub mod signer;
+
 use serde::{Deserialize, Serialize};
 use tiny_keccak::{Hasher, Keccak};
 
