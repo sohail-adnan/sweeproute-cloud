@@ -1673,6 +1673,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sweeproute-sweep"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sweeproute-core",
+ "sweeproute-evm",
+ "tokio",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"

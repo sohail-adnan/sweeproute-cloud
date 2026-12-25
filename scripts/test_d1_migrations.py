@@ -152,6 +152,97 @@ def main() -> int:
         pass
 
     print("OK: D1 migrations verified against real SQLite (UNIQUE, CHECK, append-only audit, monotonic epoch, persisted invoice fee terms)")
+    # 5. P0-2 exactly-once sweep (migration 0003 + production SQL constants
+    #    extracted from crates/sweep/src/lib.rs, executed for real).
+    import re
+
+    mig_0003 = mig_dir / "0003_d1_sweep_exactly_once.sql"
+    if not mig_0003.exists():
+        print("FAIL: 0003_d1_sweep_exactly_once.sql missing (confirmed payments never swept)", file=sys.stderr)
+        return 1
+    conn.executescript(mig_0003.read_text(encoding="utf-8"))
+
+    sweep_rs = (root / "crates" / "sweep" / "src" / "lib.rs").read_text(encoding="utf-8")
+
+    def sql_const(name):
+        m = re.search(rf'pub const {name}: &str =\s*"((?:[^"\\]|\\.)*)"', sweep_rs, re.S)
+        assert m, f"{name} not found in crates/sweep/src/lib.rs"
+        # Undo Rust string line-continuations and escapes.
+        return re.sub(r"\\\n\s*", " ", m.group(1)).replace('\\"', '"')
+
+    def ex(sql, *params):
+        # ?N placeholders are named parameters for Python sqlite3.
+        return conn.execute(sql, {str(i + 1): v for i, v in enumerate(params)})
+
+    claim_sql = sql_const("CLAIM_CONFIRMED_SQL")
+    create_sql = sql_const("CREATE_BATCH_SQL")
+    pin_sql = sql_const("PIN_IDEMPOTENCY_KEY_SQL")
+
+    # inv-1 becomes confirmed; a second confirmed invoice joins it.
+    conn.execute(
+        """UPDATE invoices SET status = 'confirmed', received_amount = '50000000',
+           flat_fee_usd_micros = 1000000, platform_fee_bps = 100, operator_fee_bps = 200
+           WHERE id = 'inv-1'"""
+    )
+    conn.execute(
+        """INSERT INTO invoices
+           (id, chain_id, order_id, deposit_address, recipient, operator_collector,
+            token_address, token_decimals, expected_amount, received_amount, status)
+           VALUES ('inv-2', 84532, 'ord-2', '0xbbbb', '0xa001', '0x09e2',
+                   '0x036cbd53842c5426634e7929541ec2318f3dcf7e', 6, '50000000', '50000000', 'confirmed')"""
+    )
+
+    def new_batch():
+        cur = ex(create_sql, 84532, 1700000000)
+        row = cur.fetchone()
+        ex(pin_sql, row[0])
+        return row[0]
+
+    batch_a = new_batch()
+    claimed_a = ex(claim_sql, batch_a, 84532, 50).fetchall()
+    assert {r[0] for r in claimed_a} == {"inv-1", "inv-2"}, f"first claim: {claimed_a}"
+    assert claimed_a[0][9] == 1000000, "persisted flat fee returned for calldata"
+
+    # Concurrent/second claim wins nothing: exactly-once.
+    batch_b = new_batch()
+    claimed_b = ex(claim_sql, batch_b, 84532, 50).fetchall()
+    assert claimed_b == [], f"second claim must win nothing, got {claimed_b}"
+
+    # Idempotency key pinned to batch id and unique; tx hash unique.
+    key_a = conn.execute("SELECT idempotency_key FROM sweep_batches WHERE id = ?", (batch_a,)).fetchone()[0]
+    assert key_a == batch_a, f"idempotency key {key_a} != batch id {batch_a}"
+    tx = "0x" + "cd" * 32
+    conn.execute("UPDATE sweep_batches SET status = 'submitted', tx_hash = ? WHERE id = ?", (tx, batch_a))
+    for stmt, params in (
+        ("UPDATE sweep_batches SET idempotency_key = ? WHERE id = ?", (key_a, batch_b)),
+        ("UPDATE sweep_batches SET tx_hash = ? WHERE id = ?", (tx, batch_b)),
+        ("UPDATE sweep_batches SET status = 'bogus' WHERE id = ?", (batch_b,)),
+    ):
+        try:
+            conn.execute(stmt, params)
+            print(f"FAIL: sweep_batches accepted: {stmt}", file=sys.stderr)
+            return 1
+        except sqlite3.IntegrityError:
+            pass
+    # submission_unknown is a legal status (ambiguous relayer outcome).
+    conn.execute("UPDATE sweep_batches SET status = 'submission_unknown' WHERE id = ?", (batch_b,))
+
+    # Reverted sweep releases invoices for re-claim (production SQL).
+    ex(sql_const("REVERT_BATCH_SQL"), batch_a, "reverted", 1700000100)
+    ex(sql_const("RELEASE_INVOICES_SQL"), batch_a)
+    batch_c = new_batch()
+    claimed_c = ex(claim_sql, batch_c, 84532, 50).fetchall()
+    assert {r[0] for r in claimed_c} == {"inv-1", "inv-2"}, "reverted invoices re-claimable"
+
+    # Confirmed receipt marks only this batch's invoices swept.
+    conn.execute("UPDATE sweep_batches SET status = 'submitted', tx_hash = ? WHERE id = ?",
+                 ("0x" + "ef" * 32, batch_c))
+    ex(sql_const("CONFIRM_BATCH_SQL"), batch_c, 1700000200)
+    ex(sql_const("CONFIRM_INVOICES_SQL"), batch_c)
+    swept = conn.execute("SELECT COUNT(*) FROM invoices WHERE status = 'swept'").fetchone()[0]
+    assert swept == 2, f"expected 2 swept, got {swept}"
+
+    print("OK: D1 migrations verified against real SQLite (UNIQUE, CHECK, append-only audit, monotonic epoch, exactly-once sweep claim)")
     return 0
 
 
