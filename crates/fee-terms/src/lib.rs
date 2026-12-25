@@ -10,14 +10,24 @@
 //! Zero private keys, zero custody.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use sweeproute_core::{
-    payment_plane::{select_effective_policy, validate_calldata_guard},
-    quote_split, FeePolicyConfig, SplitRequest,
+    payment_plane::select_effective_policy, FeePolicyConfig,
 };
 use sweeproute_evm::{
-    compute_create2_address, derive_salt, encode_sweep, encode_sweep_many, format_bytes32,
-    format_eip55, normalize_order_id, parse_address, DepositTermsRaw, SweepItemRaw, ZERO_ADDRESS,
+    compute_create2_address, derive_salt, format_bytes32,
+    format_eip55, normalize_order_id, parse_address, DepositTermsRaw, ZERO_ADDRESS,
+};
+
+mod responses;
+mod volume;
+
+pub use responses::{
+    calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
+    fee_preview_response, invoice_response, predict_response,
+};
+pub use volume::{
+    volume_tier_for_daily_settled_volume_usd_micros, volume_tier_policy, VolumeTier,
+    VOLUME_TIERS,
 };
 
 /// Caller terms as accepted on the wire. The fee fields are ignored: the
@@ -93,106 +103,6 @@ pub enum InvoiceCreateDecision {
     Create,
     ReturnExisting,
     Conflict(String),
-}
-
-/// One automatic volume-pricing tier. The flat fee is fixed at $1.00 at
-/// every tier; only the platform percentage falls with daily volume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VolumeTier {
-    pub tier: u8,
-    /// Floor of previous-UTC-day settled volume, in USD micros.
-    pub min_daily_settled_volume_usd_micros: u64,
-    pub flat_fee_usd_micros: u32,
-    pub platform_fee_bps: u16,
-}
-
-/// T0-T9 by previous-UTC-day settled volume (design 2026-12-25):
-/// flat $1.00 fixed, platform 1.00% down to 0.10%.
-pub const VOLUME_TIERS: [VolumeTier; 10] = [
-    VolumeTier {
-        tier: 0,
-        min_daily_settled_volume_usd_micros: 0,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 100,
-    },
-    VolumeTier {
-        tier: 1,
-        min_daily_settled_volume_usd_micros: 10_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 90,
-    },
-    VolumeTier {
-        tier: 2,
-        min_daily_settled_volume_usd_micros: 50_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 80,
-    },
-    VolumeTier {
-        tier: 3,
-        min_daily_settled_volume_usd_micros: 100_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 70,
-    },
-    VolumeTier {
-        tier: 4,
-        min_daily_settled_volume_usd_micros: 250_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 60,
-    },
-    VolumeTier {
-        tier: 5,
-        min_daily_settled_volume_usd_micros: 500_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 50,
-    },
-    VolumeTier {
-        tier: 6,
-        min_daily_settled_volume_usd_micros: 1_000_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 40,
-    },
-    VolumeTier {
-        tier: 7,
-        min_daily_settled_volume_usd_micros: 5_000_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 30,
-    },
-    VolumeTier {
-        tier: 8,
-        min_daily_settled_volume_usd_micros: 10_000_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 20,
-    },
-    VolumeTier {
-        tier: 9,
-        min_daily_settled_volume_usd_micros: 50_000_000_000_000,
-        flat_fee_usd_micros: 1_000_000,
-        platform_fee_bps: 10,
-    },
-];
-
-pub fn volume_tier_for_daily_settled_volume_usd_micros(volume_usd_micros: u64) -> VolumeTier {
-    VOLUME_TIERS
-        .iter()
-        .rev()
-        .find(|t| volume_usd_micros >= t.min_daily_settled_volume_usd_micros)
-        .copied()
-        .unwrap_or(VOLUME_TIERS[0])
-}
-
-/// Derive the stored policy for a daily volume epoch from a base policy
-/// identity: flat fixed at $1.00, platform bps from the tier, operator
-/// percentage and epoch preserved unchanged. Caller flat/platform values
-/// in `base` are discarded.
-pub fn volume_tier_policy(
-    mut base: FeePolicyConfig,
-    previous_day_settled_volume_usd_micros: u64,
-) -> FeePolicyConfig {
-    let tier =
-        volume_tier_for_daily_settled_volume_usd_micros(previous_day_settled_volume_usd_micros);
-    base.flat_fee_usd_micros = tier.flat_fee_usd_micros;
-    base.platform_fee_bps = tier.platform_fee_bps;
-    base
 }
 
 /// Resolve the one fee-terms source. A stored policy must match the requested
@@ -448,159 +358,6 @@ pub fn decide_invoice_creation(
             proposed.chain_id, proposed.order_id
         ))
     }
-}
-
-fn quote_for(chain_id: u64, built: &BuiltTerms) -> Result<sweeproute_core::SplitQuote, String> {
-    quote_split(&SplitRequest {
-        chain_id,
-        amount: built.terms.min_gross_amount.to_string(),
-        has_operator: built.terms.operator_collector != ZERO_ADDRESS,
-        flat_fee_usd_micros: built.resolved.flat_fee_usd_micros,
-        platform_fee_bps: built.resolved.platform_fee_bps,
-        operator_fee_bps: built.resolved.operator_fee_bps,
-    })
-    .map_err(|e| e.to_string())
-}
-
-/// Invoice creation refuses dust: minGross must be > 0 and sweepable under
-/// the resolved terms.
-pub fn ensure_invoice_sweepable(chain_id: u64, built: &BuiltTerms) -> Result<(), String> {
-    let quote = quote_for(chain_id, built)?;
-    validate_calldata_guard(&quote, built.terms.min_gross_amount, 1).map_err(|e| e.to_string())
-}
-
-fn fee_terms_json(resolved: &ResolvedFeeTerms) -> Value {
-    serde_json::to_value(resolved).expect("ResolvedFeeTerms always serializes")
-}
-
-pub fn predict_response(chain_id: u64, factory: &[u8; 20], built: &BuiltTerms) -> Value {
-    json!({
-        "chainId": chain_id,
-        "factory": format_eip55(factory),
-        "token": format_eip55(&built.terms.token),
-        "expectedDecimals": built.terms.expected_decimals,
-        "recipient": built.snapshot.recipient,
-        "operatorCollector": built.snapshot.operator_collector,
-        "orderId": built.snapshot.order_id,
-        "minGrossAmount": built.snapshot.min_gross_amount,
-        "salt": built.snapshot.salt,
-        "depositAddress": built.snapshot.deposit_address,
-        "feeTerms": fee_terms_json(&built.resolved),
-        "custody": "none"
-    })
-}
-
-pub fn invoice_response(snapshot: &PersistedInvoiceTerms) -> Value {
-    json!({
-        "id": snapshot.salt,
-        "chainId": snapshot.chain_id,
-        "orderId": snapshot.order_id,
-        "recipient": snapshot.recipient,
-        "operatorCollector": snapshot.operator_collector,
-        "token": snapshot.token_address,
-        "expectedDecimals": snapshot.token_decimals,
-        "expectedAmount": snapshot.min_gross_amount,
-        "minGrossAmount": snapshot.min_gross_amount,
-        "salt": snapshot.salt,
-        "depositAddress": snapshot.deposit_address,
-        "status": snapshot.status,
-        "receivedAmount": snapshot.received_amount,
-        "feeTerms": fee_terms_json(&ResolvedFeeTerms {
-            flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
-            platform_fee_bps: snapshot.platform_fee_bps,
-            operator_fee_bps: snapshot.operator_fee_bps,
-            policy_epoch: snapshot.policy_epoch,
-            policy_source: snapshot.policy_source.clone(),
-        }),
-        "custody": "none"
-    })
-}
-
-pub fn calldata_sweep_response(
-    chain_id: u64,
-    factory: &[u8; 20],
-    built: &BuiltTerms,
-    min_net_amount: u128,
-) -> Result<Value, String> {
-    let quote = quote_for(chain_id, built)?;
-    validate_calldata_guard(&quote, built.terms.min_gross_amount, min_net_amount)
-        .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "chainId": chain_id,
-        "to": format_eip55(factory),
-        "value": "0",
-        "method": "sweep",
-        "policyEpoch": built.resolved.policy_epoch,
-        "feeTerms": fee_terms_json(&built.resolved),
-        "salt": built.snapshot.salt,
-        "depositAddress": built.snapshot.deposit_address,
-        "data": encode_sweep(&SweepItemRaw { terms: built.terms.clone(), min_net_amount }),
-        "custody": "none"
-    }))
-}
-
-pub fn calldata_sweep_many_response(
-    chain_id: u64,
-    factory: &[u8; 20],
-    items: &[(BuiltTerms, u128)],
-) -> Result<Value, String> {
-    let mut raw_items = Vec::with_capacity(items.len());
-    for (built, min_net_amount) in items {
-        let quote = quote_for(chain_id, built)?;
-        validate_calldata_guard(&quote, built.terms.min_gross_amount, *min_net_amount)
-            .map_err(|e| e.to_string())?;
-        raw_items.push(SweepItemRaw {
-            terms: built.terms.clone(),
-            min_net_amount: *min_net_amount,
-        });
-    }
-    Ok(json!({
-        "chainId": chain_id,
-        "to": format_eip55(factory),
-        "value": "0",
-        "method": "sweepMany",
-        "itemCount": items.len(),
-        "policyEpochs": items.iter().map(|(b, _)| b.resolved.policy_epoch).collect::<Vec<_>>(),
-        "feeTerms": items.iter().map(|(b, _)| fee_terms_json(&b.resolved)).collect::<Vec<_>>(),
-        "salts": items.iter().map(|(b, _)| b.snapshot.salt.clone()).collect::<Vec<_>>(),
-        "depositAddresses": items.iter().map(|(b, _)| b.snapshot.deposit_address.clone()).collect::<Vec<_>>(),
-        "data": encode_sweep_many(&raw_items),
-        "custody": "none"
-    }))
-}
-
-/// Fee preview from the same one source: stored policy or launch default.
-/// Caller fee fields are not an input to this function at all.
-pub fn fee_preview_response(
-    chain_id: u64,
-    amount: &str,
-    operator_collector: &str,
-    recipient: &str,
-    stored: Option<FeePolicyConfig>,
-) -> Result<Value, String> {
-    let operator = parse_address(operator_collector)?;
-    let _recipient = parse_address(recipient)?;
-    let resolved = resolve_fee_terms(
-        stored,
-        chain_id,
-        &format_eip55(&operator),
-        &format_eip55(&_recipient),
-    )?;
-    let quote = quote_split(&SplitRequest {
-        chain_id,
-        amount: amount.to_string(),
-        has_operator: operator != ZERO_ADDRESS,
-        flat_fee_usd_micros: resolved.flat_fee_usd_micros,
-        platform_fee_bps: resolved.platform_fee_bps,
-        operator_fee_bps: resolved.operator_fee_bps,
-    })
-    .map_err(|e| e.to_string())?;
-    let mut value = serde_json::to_value(&quote).expect("SplitQuote always serializes");
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("policyEpoch".to_string(), json!(resolved.policy_epoch));
-        obj.insert("feeTerms".to_string(), fee_terms_json(&resolved));
-    }
-    Ok(value)
 }
 
 #[cfg(test)]
