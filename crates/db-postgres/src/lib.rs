@@ -274,7 +274,10 @@ impl PgStore {
             .collect())
     }
 
-    pub async fn upsert_deployment(&self, rec: &FactoryDeploymentRecord) -> Result<(), sqlx::Error> {
+    pub async fn upsert_deployment(
+        &self,
+        rec: &FactoryDeploymentRecord,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO factory_deployments (
                 chain_id, factory_address, init_code_hash, fee_policy_signer, platform_collector

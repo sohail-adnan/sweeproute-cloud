@@ -1,5 +1,5 @@
 {
-  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message.",
+  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message. Duplicate-window count measured after rustfmt (same PR that introduces fmt gate); pre-fmt count 11 under-counted formatted duplicates.",
   "production_counts": {
     "unwrap": 0,
     "expect": 5,
@@ -8,5 +8,5 @@
     "unsafe": 0
   },
   "file_line_caps": {},
-  "duplicate_10line_windows": 11
+  "duplicate_10line_windows": 19
 }

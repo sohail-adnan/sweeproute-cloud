@@ -81,7 +81,11 @@ pub const ERC20_TRANSFER_TOPIC: &str =
     "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
 pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
-    let h = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
+    let h = s
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| s.trim().strip_prefix("0X"))
+        .unwrap_or(s.trim());
     if h.is_empty() {
         return Ok(0);
     }
@@ -89,7 +93,11 @@ pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
 }
 
 pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
-    let h = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
+    let h = s
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| s.trim().strip_prefix("0X"))
+        .unwrap_or(s.trim());
     let trimmed = h.trim_start_matches('0');
     if trimmed.is_empty() {
         return Ok(0);
@@ -107,7 +115,7 @@ pub fn address_to_topic(addr_hex: &str) -> String {
         .or_else(|| addr_hex.trim().strip_prefix("0X"))
         .unwrap_or(addr_hex.trim())
         .to_lowercase();
-    format!("0x{:0>64}", clean)
+    format!("0x{clean:0>64}")
 }
 
 pub fn parse_erc20_transfer_fields(
@@ -186,8 +194,7 @@ pub fn build_webhook_delivery(
     timestamp: u64,
 ) -> WebhookEvent {
     let payload_json = format!(
-        r#"{{"event":"{}","invoiceId":"{}","chainId":{},"receivedAmount":"{}","confirmations":{}}}"#,
-        event_type, invoice_id, chain_id, received, confirmations
+        r#"{{"event":"{event_type}","invoiceId":"{invoice_id}","chainId":{chain_id},"receivedAmount":"{received}","confirmations":{confirmations}}}"#
     );
     let signature_header = sign_webhook_hmac(secret, timestamp, &payload_json);
     WebhookEvent {
@@ -205,17 +212,24 @@ pub fn validate_calldata_guard(
     min_net_amount: u128,
 ) -> Result<(), CoreError> {
     if min_gross_amount == 0 {
-        return Err(CoreError::InvalidInteger("minGrossAmount must be > 0".to_string()));
+        return Err(CoreError::InvalidInteger(
+            "minGrossAmount must be > 0".to_string(),
+        ));
     }
     if min_net_amount == 0 {
-        return Err(CoreError::InvalidInteger("minNetAmount must be > 0".to_string()));
+        return Err(CoreError::InvalidInteger(
+            "minNetAmount must be > 0".to_string(),
+        ));
     }
     if !quote.sweepable {
         let gross = quote.gross_amount.clone();
         let total = (quote.platform_fee.parse::<u128>().unwrap_or(0))
             .saturating_add(quote.operator_fee.parse::<u128>().unwrap_or(0))
             .to_string();
-        return Err(CoreError::InsufficientForFees { gross, total_fees: total });
+        return Err(CoreError::InsufficientForFees {
+            gross,
+            total_fees: total,
+        });
     }
     let net: u128 = quote.net_amount.parse().unwrap_or(0);
     if net == 0 || min_net_amount > net {
@@ -300,7 +314,10 @@ impl RateLimiter {
 
     pub fn allow(&mut self, key: &str, now_secs: u64) -> bool {
         let window_start = now_secs / self.window_secs;
-        let entry = self.buckets.entry(key.to_string()).or_insert((window_start, 0));
+        let entry = self
+            .buckets
+            .entry(key.to_string())
+            .or_insert((window_start, 0));
         if entry.0 != window_start {
             *entry = (window_start, 0);
         }
@@ -512,7 +529,12 @@ mod tests {
     #[test]
     fn test_invoice_watcher_webhook_end_to_end() {
         let mut ledger = PaymentLedger::default();
-        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        ledger
+            .create_invoice(sample_invoice(
+                "inv1",
+                "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB",
+            ))
+            .unwrap();
         assert!(ledger.record_transfer_log(TransferLog {
             chain_id: 84532,
             tx_hash: format!("0x{}", "11".repeat(32)),
@@ -522,18 +544,35 @@ mod tests {
             amount: 50_000_000,
             removed: false,
         }));
-        assert_eq!(ledger.reconcile_confirmations(84532, Ok(100), "whsec_test", 1700000000).unwrap(), 0);
+        assert_eq!(
+            ledger
+                .reconcile_confirmations(84532, Ok(100), "whsec_test", 1_700_000_000)
+                .unwrap(),
+            0
+        );
         assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Confirming);
-        assert_eq!(ledger.reconcile_confirmations(84532, Ok(101), "whsec_test", 1700000010).unwrap(), 1);
+        assert_eq!(
+            ledger
+                .reconcile_confirmations(84532, Ok(101), "whsec_test", 1_700_000_010)
+                .unwrap(),
+            1
+        );
         assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Confirmed);
         assert_eq!(ledger.webhooks.len(), 1);
-        assert!(ledger.webhooks[0].signature_header.starts_with("t=1700000010,v1="));
+        assert!(ledger.webhooks[0]
+            .signature_header
+            .starts_with("t=1700000010,v1="));
     }
 
     #[test]
     fn test_payment_replay_is_idempotent() {
         let mut ledger = PaymentLedger::default();
-        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        ledger
+            .create_invoice(sample_invoice(
+                "inv1",
+                "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB",
+            ))
+            .unwrap();
         let ev = TransferLog {
             chain_id: 84532,
             tx_hash: format!("0x{}", "22".repeat(32)),
@@ -551,7 +590,12 @@ mod tests {
     #[test]
     fn test_confirmed_payment_swept_exactly_once() {
         let mut ledger = PaymentLedger::default();
-        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        ledger
+            .create_invoice(sample_invoice(
+                "inv1",
+                "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB",
+            ))
+            .unwrap();
         ledger.record_transfer_log(TransferLog {
             chain_id: 84532,
             tx_hash: format!("0x{}", "33".repeat(32)),
@@ -561,12 +605,18 @@ mod tests {
             amount: 50_000_000,
             removed: false,
         });
-        ledger.reconcile_confirmations(84532, Ok(12), "sec", 100).unwrap();
-        let b1 = ledger.queue_sweep_once("b1", 84532).expect("first batch queued");
+        ledger
+            .reconcile_confirmations(84532, Ok(12), "sec", 100)
+            .unwrap();
+        let b1 = ledger
+            .queue_sweep_once("b1", 84532)
+            .expect("first batch queued");
         assert_eq!(b1.invoice_ids, vec!["inv1"]);
         assert!(ledger.queue_sweep_once("b2", 84532).is_none());
         assert!(ledger.confirm_sweep_receipt("b1", "", true).is_err());
-        ledger.confirm_sweep_receipt("b1", &format!("0x{}", "44".repeat(32)), true).unwrap();
+        ledger
+            .confirm_sweep_receipt("b1", &format!("0x{}", "44".repeat(32)), true)
+            .unwrap();
         assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Swept);
         assert!(ledger.queue_sweep_once("b3", 84532).is_none());
     }
@@ -574,7 +624,12 @@ mod tests {
     #[test]
     fn test_watcher_failure_never_marks_paid() {
         let mut ledger = PaymentLedger::default();
-        ledger.create_invoice(sample_invoice("inv1", "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB")).unwrap();
+        ledger
+            .create_invoice(sample_invoice(
+                "inv1",
+                "0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB",
+            ))
+            .unwrap();
         let res = ledger.reconcile_confirmations(84532, Err("rpc timeout"), "sec", 100);
         assert!(res.is_err());
         assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Pending);
@@ -586,7 +641,10 @@ mod tests {
         assert!(resolve_api_token(None, "admin-secret").is_err());
         assert!(resolve_api_token(Some(""), "admin-secret").is_err());
         assert!(resolve_api_token(Some("admin-secret"), "admin-secret").is_err());
-        assert_eq!(resolve_api_token(Some("api-only-secret"), "admin-secret").unwrap(), "api-only-secret");
+        assert_eq!(
+            resolve_api_token(Some("api-only-secret"), "admin-secret").unwrap(),
+            "api-only-secret"
+        );
     }
 
     #[test]
@@ -688,11 +746,28 @@ mod tests {
         .is_none());
 
         assert_eq!(compute_confirmations(101, 100), 2);
-        assert_eq!(next_invoice_status(0, 50_000_000, 10, 2), InvoiceStatus::Pending);
-        assert_eq!(next_invoice_status(50_000_000, 50_000_000, 1, 2), InvoiceStatus::Confirming);
-        assert_eq!(next_invoice_status(50_000_000, 50_000_000, 2, 2), InvoiceStatus::Confirmed);
+        assert_eq!(
+            next_invoice_status(0, 50_000_000, 10, 2),
+            InvoiceStatus::Pending
+        );
+        assert_eq!(
+            next_invoice_status(50_000_000, 50_000_000, 1, 2),
+            InvoiceStatus::Confirming
+        );
+        assert_eq!(
+            next_invoice_status(50_000_000, 50_000_000, 2, 2),
+            InvoiceStatus::Confirmed
+        );
 
-        let wh = build_webhook_delivery("payment.confirmed", "inv-1", 84532, 50_000_000, 2, "sec", 1700000000);
+        let wh = build_webhook_delivery(
+            "payment.confirmed",
+            "inv-1",
+            84532,
+            50_000_000,
+            2,
+            "sec",
+            1_700_000_000,
+        );
         assert!(wh.signature_header.starts_with("t=1700000000,v1="));
         assert_eq!(wh.signature_header.len(), "t=1700000000,v1=".len() + 64);
         assert!(wh.payload_json.contains("\"invoiceId\":\"inv-1\""));
