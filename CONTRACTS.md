@@ -67,3 +67,69 @@
 ## External / Out-of-Scope Pre-Production Gates (Not Claimed Done)
 - Cloudflare D1/Cron live provisioning & full invoice/watcher control-plane deployment (awaiting `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`).
 - Rate limiting and live testnet E2E verification.
+
+
+---
+
+## Owner Amendment 2026-12-25 (Sohail, via Muse re-audit) — binding
+
+This amendment is owner-approved contract text. It supersedes any earlier clause or
+"External Gate" that conflicts with it. Rules:
+
+1. **No weakening by omission.** A known blocker without a clause is a contract
+   defect. Every blocker below is now a clause. Moving a clause to External
+   Gates, deleting it, or rewording it to match current defective behaviour
+   requires explicit owner approval in the commit message.
+2. **OPEN clauses block Done.** Each clause below is marked `[OPEN]` until its
+   named test/probe exists, asserts the clause (not merely exists by name),
+   and passes in CI at the exact commit. Issue #1 cannot close while any
+   `[OPEN]` clause remains in this file.
+3. **Verifier honesty.** `scripts/verify_contracts.py` must count only real
+   tests (`#[test]` in Rust, `function test` in Solidity, named CI steps that
+   execute a probe), must fail on an `[OPEN]` clause whose test is missing,
+   and must number/map Failure/Rollback lines like every other clause.
+   Name-existence alone is not proof.
+4. **Contract before code.** For each clause: write/keep the clause first,
+   then the failing test, then the fix. Do not edit the clause to fit the fix.
+
+### C6. Payment control plane exists `[OPEN]`
+- **Ensures:** `C6.E1`: invoice creation, chain watcher (`eth_getLogs`),
+  block confirmations, HMAC webhook and unsigned `sweepMany` builder exist
+  end-to-end → `test_invoice_watcher_webhook_end_to_end`
+- **Invariants:** `C6.I1`: payment recording is idempotent on
+  `(chain_id, tx_hash, log_index)`; replay never double-counts
+  → `test_payment_replay_is_idempotent`
+- **Ensures:** `C6.E2`: a confirmed payment is swept exactly once and the
+  sweep reaches the chain (submitted + receipt-verified by the submitting
+  component) → `test_confirmed_payment_swept_exactly_once`
+- **Forbidden:** "control plane" claimed while routes are only
+  health/predict/fee/calldata → `test_invoice_watcher_webhook_end_to_end`
+- **Failure/Rollback:** `C6.F1`: watcher/RPC failure leaves invoices pending,
+  never falsely paid → `test_watcher_failure_never_marks_paid`
+
+### C7. Cloudflare persistence is real `[OPEN]`
+- **Ensures:** `C7.E1`: D1 (or Hyperdrive) binding is active in
+  `wrangler.toml` (not commented), Worker code reads/writes it, cron trigger
+  runs the watcher → `ci_wrangler_binding_probe`
+- **Forbidden:** commented template presented as persistence
+  → `ci_wrangler_binding_probe`
+
+### C8. Auth separation and rate limiting `[OPEN]`
+- **Requires:** `C8.R1`: `API_AUTH_TOKEN` never defaults to the admin token;
+  unset means fail-closed → `test_api_token_never_defaults_to_admin`
+- **Ensures:** `C8.E1`: rate limiting on auth and calldata routes
+  → `test_rate_limit_enforced`
+- **Forbidden:** API-token holder silently holding admin
+  → `test_api_token_never_defaults_to_admin`
+
+### C9. Dust, epoch, policy honesty `[OPEN]`
+- **Forbidden:** `C9.E1`: calldata builders refuse dust / `minNetAmount = 0`
+  sweeps the quote marks unsweepable → `test_calldata_refuses_dust`
+- **Invariants:** `C9.I1`: policy epoch is monotonic; audit log is
+  append-only in fact, not only in a doc comment
+  → `test_epoch_monotonic_and_audit_append_only`
+- **Ensures:** `C9.E2`: stored policies are actually consumed by
+  predict/fee/calldata, or the policy store is removed
+  → `test_stored_policy_is_consumed`
+- **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted
+  signer/EIP-712 surface advertised) → `ci_docs_match_code_probe`
