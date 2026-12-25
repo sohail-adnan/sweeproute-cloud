@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use sweeproute_core::{
+    cors::{CorsAllowlist, CorsDecision},
     find_chain, quote_split, SplitRequest, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS,
     MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
 };
@@ -65,31 +66,37 @@ struct SweepManyReq {
     items: Vec<SweepItemInput>,
 }
 
-fn with_cors(env: &Env, mut resp: Response) -> Result<Response> {
-    if let Ok(origin) = env.var("ALLOWED_ORIGIN") {
-        let o = origin.to_string();
-        if !o.trim().is_empty() {
-            let h = resp.headers_mut();
-            h.set("Access-Control-Allow-Origin", o.trim())?;
-            h.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")?;
-            h.set(
-                "Access-Control-Allow-Headers",
-                "Content-Type, Authorization",
-            )?;
+// Strict CORS (CONTRACTS.md C4.R4/C4.E3) is applied once, in the fetch
+// wrapper below, from the shared core decision. Handlers return plain
+// responses; they never set CORS headers themselves.
+fn apply_cors_headers(resp: &mut Response, decision: &CorsDecision) -> Result<()> {
+    for (name, value) in decision.response_headers() {
+        if name.eq_ignore_ascii_case("vary") {
+            let merged = match resp.headers().get("Vary")? {
+                Some(existing)
+                    if !existing
+                        .split(',')
+                        .any(|part| part.trim().eq_ignore_ascii_case("origin")) =>
+                {
+                    format!("{existing}, {value}")
+                }
+                Some(existing) => existing,
+                None => value,
+            };
+            resp.headers_mut().set("Vary", &merged)?;
+        } else {
+            resp.headers_mut().set(name, &value)?;
         }
     }
-    Ok(resp)
+    Ok(())
 }
 
-fn ok_json<T: serde::Serialize>(env: &Env, v: &T) -> Result<Response> {
-    with_cors(env, Response::from_json(v)?)
+fn ok_json<T: serde::Serialize>(_env: &Env, v: &T) -> Result<Response> {
+    Response::from_json(v)
 }
 
-fn err_json(env: &Env, status: u16, msg: impl Into<String>) -> Result<Response> {
-    with_cors(
-        env,
-        Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status),
-    )
+fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response> {
+    Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
 }
 
 fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
@@ -194,11 +201,45 @@ fn parse_terms(
 }
 
 #[event(fetch)]
-pub async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    if req.method() == Method::Options {
-        return with_cors(&env, Response::empty()?.with_status(204));
+pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    // Decide CORS before auth/handlers: a listed preflight gets the exact
+    // grant, an unlisted preflight is refused with no grant, and actual
+    // responses gain the exact listed origin or none, plus `Vary: Origin`.
+    let origin = req.headers().get("Origin")?;
+    let preflight_method = if req.method() == Method::Options {
+        req.headers().get("Access-Control-Request-Method")?
+    } else {
+        None
+    };
+    let preflight_headers = req.headers().get("Access-Control-Request-Headers")?;
+    let configured = env.var("ALLOWED_ORIGIN").ok().map(|v| v.to_string());
+    let decision = CorsAllowlist::parse(configured.as_deref()).decide(
+        origin.as_deref(),
+        preflight_method.as_deref(),
+        preflight_headers.as_deref(),
+    );
+    match decision {
+        CorsDecision::PreflightAllowed { .. } => {
+            let mut resp = Response::empty()?.with_status(204);
+            apply_cors_headers(&mut resp, &decision)?;
+            Ok(resp)
+        }
+        CorsDecision::PreflightRefused => {
+            let mut resp =
+                Response::from_json(&serde_json::json!({ "error": "origin not allowed" }))?
+                    .with_status(403);
+            apply_cors_headers(&mut resp, &decision)?;
+            Ok(resp)
+        }
+        CorsDecision::Actual { .. } | CorsDecision::NotCors => {
+            let mut resp = handle_request(req, env, ctx).await?;
+            apply_cors_headers(&mut resp, &decision)?;
+            Ok(resp)
+        }
     }
+}
 
+async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
