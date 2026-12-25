@@ -124,6 +124,19 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   address, fails closed with an error instead of silently substituting
   other fee terms → `test_mismatched_stored_policy_fails_closed`,
   `test_snapshot_salt_mismatch_fails_closed`
+- **Ensures:** `C6.E4`: automatic volume pricing is part of the same
+  fee-terms source: the platform flat fee is fixed at
+  `flatFeeUsdMicros = 1_000_000` ($1.00) at every tier and only the
+  platform percentage falls, by previous-UTC-day settled volume, across
+  T0-T9 (`100, 90, 80, 70, 60, 50, 40, 30, 20, 10` bps at daily settled
+  volume floors `$0, $10k, $50k, $100k, $250k, $500k, $1M, $5M, $10M,
+  $50M`); a volume-derived policy written through the admin policy route
+  ignores caller-supplied flat/platform fees, preserves the operator
+  percentage unchanged, and predict/invoice/calldata then commit to those
+  tier terms. Ledger measurement of settled volume, seven-day downgrade
+  hysteresis and signed epoch policies are not claimed by this clause
+  → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`,
+  `test_axum_volume_policy_upsert_then_predict_invoice_calldata`
 - **Invariants:** `C6.I1`: payment recording is idempotent on
   `(chain_id, tx_hash, log_index)`; replay never double-counts
   → `test_payment_replay_is_idempotent`
