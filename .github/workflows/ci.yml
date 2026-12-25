@@ -67,6 +67,9 @@ jobs:
           grep -rq 'sweeproute_fee_terms' crates/api-http/src/
           grep -q 'flat_fee_usd_micros' adapters/cloudflare-worker/migrations/0003_d1_invoice_fee_terms.sql
           grep -q 'flat_fee_usd_micros' migrations/0003_invoice_fee_terms.sql
+          test -f adapters/cloudflare-worker/migrations/0003_d1_sweep_exactly_once.sql
+          grep -q 'run_sweep_cycle' adapters/cloudflare-worker/src/lib.rs
+          grep -q 'submission_unknown' adapters/cloudflare-worker/migrations/0003_d1_sweep_exactly_once.sql
 
       - name: ci_d1_migration_integrity_probe
         run: |

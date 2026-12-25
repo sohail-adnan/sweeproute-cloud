@@ -1614,6 +1614,7 @@ dependencies = [
  "sweeproute-core",
  "sweeproute-evm",
  "sweeproute-fee-terms",
+ "sweeproute-sweep",
  "worker",
 ]
 
