@@ -1,0 +1,11 @@
+[package]
+name = "sweeproute-evm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+tiny-keccak.workspace = true
