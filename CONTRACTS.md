@@ -97,7 +97,32 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 ### C6. Payment control plane exists `[OPEN]`
 - **Ensures:** `C6.E1`: invoice creation, chain watcher (`eth_getLogs`),
   block confirmations, HMAC webhook and unsigned `sweepMany` builder exist
-  end-to-end → `test_invoice_watcher_webhook_end_to_end`
+  end-to-end; invoice creation resolves the fee terms exactly once from the
+  stored policy (or the launch default when no policy is stored), persists
+  those terms and the policy epoch on the invoice row, and predict, invoice
+  creation and sweep calldata for the same order all commit to that one
+  resolved fee-terms source in the CREATE2 salt and the ABI calldata
+  → `test_invoice_watcher_webhook_end_to_end`,
+  `test_predict_invoice_calldata_use_stored_policy_not_caller_fees`,
+  `test_no_policy_default_predict_invoice_calldata_identical`
+- **Ensures:** `C6.E3`: caller-supplied fee fields (`flatFeeUsdMicros`,
+  `platformFeeBps`, `operatorFeeBps`) never influence predict, fee-preview,
+  invoice or calldata output on either adapter; the resolved terms and
+  policy epoch are returned in every such response so the caller can verify
+  the one source that was used
+  → `test_predict_invoice_calldata_use_stored_policy_not_caller_fees`,
+  `test_fee_preview_uses_stored_policy_not_caller_fees`
+- **Invariants:** `C6.I2`: a later policy change never alters an existing
+  invoice: re-creating the same `(chainId, orderId)` returns the persisted
+  snapshot unchanged, calldata built by `invoiceId` uses the persisted
+  terms (not the current policy), and only a new order resolves the new
+  policy → `test_policy_change_never_alters_existing_invoice_terms`
+- **Failure/Rollback:** `C6.F2`: a stored policy that does not match the
+  requested chain/operator/recipient, or a persisted invoice snapshot whose
+  recomputed salt/deposit address does not match the stored salt/deposit
+  address, fails closed with an error instead of silently substituting
+  other fee terms → `test_mismatched_stored_policy_fails_closed`,
+  `test_snapshot_salt_mismatch_fails_closed`
 - **Invariants:** `C6.I1`: payment recording is idempotent on
   `(chain_id, tx_hash, log_index)`; replay never double-counts
   → `test_payment_replay_is_idempotent`
@@ -131,8 +156,18 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   append-only in fact, not only in a doc comment
   → `test_epoch_monotonic_and_audit_append_only`
 - **Ensures:** `C9.E2`: stored policies are actually consumed by
-  predict/fee/calldata, or the policy store is removed
-  → `test_stored_policy_is_consumed`
+  predict/fee-preview/invoice/calldata on BOTH the Cloudflare Worker
+  (D1 `fee_policies`) and the Axum server (PostgreSQL `fee_policies`), or
+  the policy store is removed; both adapters resolve terms through the
+  same shared builder so the same order, factory and stored policy yield
+  byte-for-byte identical salt, deposit address, invoice terms and sweep
+  calldata on either adapter, and with no stored policy both fall back to
+  the same launch default (`flatFeeUsdMicros = 1_000_000`,
+  `platformFeeBps = 100`, `operatorFeeBps = 0`, `policyEpoch = 0`)
+  → `test_stored_policy_is_consumed`,
+  `test_shared_builder_and_axum_responses_byte_for_byte`,
+  `test_no_policy_default_predict_invoice_calldata_identical`,
+  `test_fee_preview_uses_stored_policy_not_caller_fees`
 - **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted
   signer/EIP-712 surface advertised) → `ci_docs_match_code_probe`
 
