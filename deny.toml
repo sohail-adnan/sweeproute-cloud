@@ -27,3 +27,6 @@ unknown-git = "deny"
 
 [advisories]
 version = 2
+# Direct chrono removed (time crate instead). Remaining chrono is transitive
+# via worker 0.10 only; revisit when workers-rs drops it.
+ignore = [{ id = "RUSTSEC-2026-0543", reason = "unmaintained chrono transitive via worker 0.10; direct use removed" }]

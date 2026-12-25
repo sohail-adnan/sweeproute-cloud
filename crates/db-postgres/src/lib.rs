@@ -1,10 +1,10 @@
 //! PostgreSQL `sqlx` store for `sweeproute-cloud` control plane.
 //! Stores zero custody keys — only operators, bounded fee policies, audit logs, and deployments.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use sweeproute_core::{CoreError, FeePolicyConfig};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -20,7 +20,7 @@ pub struct OperatorRecord {
     pub operator_collector: String,
     pub status: String,
     pub policy_epoch: i64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub struct AuditLogRecord {
     pub new_operator_bps: i16,
     pub actor: String,
     pub reason: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,7 +49,7 @@ pub struct FactoryDeploymentRecord {
     pub init_code_hash: String,
     pub fee_policy_signer: String,
     pub platform_collector: String,
-    pub deployed_at: DateTime<Utc>,
+    pub deployed_at: OffsetDateTime,
 }
 
 impl PgStore {

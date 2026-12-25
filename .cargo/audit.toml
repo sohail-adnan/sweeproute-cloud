@@ -1,0 +1,3 @@
+[advisories]
+# Same as deny.toml: chrono unmaintained, transitive via worker 0.10 only.
+ignore = ["RUSTSEC-2026-0543"]
