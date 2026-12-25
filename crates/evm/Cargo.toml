@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 hex.workspace = true
 tiny-keccak.workspace = true
+
+[lints]
+workspace = true

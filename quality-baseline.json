@@ -1,0 +1,12 @@
+{
+  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message.",
+  "production_counts": {
+    "unwrap": 0,
+    "expect": 5,
+    "panic": 1,
+    "todo": 0,
+    "unsafe": 0
+  },
+  "file_line_caps": {},
+  "duplicate_10line_windows": 11
+}

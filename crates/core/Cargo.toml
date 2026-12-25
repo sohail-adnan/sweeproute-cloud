@@ -11,3 +11,6 @@ hmac = "0.12"
 serde.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
+
+[lints]
+workspace = true

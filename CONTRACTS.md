@@ -153,3 +153,9 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - Gates are machine-enforced in CI (formatting, Clippy, cargo deny/audit,
   quality ratchet, contract checker). A red gate blocks Done; claimed fixed
   is not fixed.
+
+### C10. Rust baseline is machine-enforced, not advisory
+- **Ensures:** `C10.E1`: rustfmt, clippy pedantic-selected with warnings denied, cargo-deny (licences/advisories/bans/sources), cargo-audit, locked dependencies and pinned toolchain/MSRV run in CI on every PR → `ci_rust_quality_gate`
+- **Forbidden:** `C10.E2`: new production `unsafe`, `unwrap`, `expect`, `panic!`, `todo!`, oversized modules or duplicated blocks beyond the frozen ratchet baseline → `ci_rust_quality_gate`
+- **Invariants:** `C10.I1`: quality baseline counts and file-line caps only ratchet down; raising them requires explicit owner approval in the commit message → `ci_rust_quality_gate`
+- **Failure/Rollback:** `C10.F1`: a quality-gate failure blocks merge; fix code or split modules, never weaken the gate to fit the change → `ci_rust_quality_gate`
