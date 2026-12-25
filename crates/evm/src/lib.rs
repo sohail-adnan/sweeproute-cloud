@@ -241,4 +241,41 @@ mod tests {
             "0xde7b466200000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000a00100000000000000000000000000000000000000000000000000000000000009e2f6abcee61f40318133e4923c1b9779e013fcc05f3b827ed187b2989b744ec146000000000000000000000000a0cb889707d426a7a386870a03bc70d1b0697598000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000000000000000000000f4240000000000000000000000000000000000000000000000000000000000000006400000000000000000000000000000000000000000000000000000000000000c80000000000000000000000000000000000000000000000000000000002faf0800000000000000000000000000000000000000000000000000000000000000000"
         );
     }
+
+    #[test]
+    fn salt_binds_chain_factory_recipient_operator_fee_and_min_gross() {
+        let factory = parse_address("0x1d1499e622D69689cdf9004d05Ec547d650Ff211").unwrap();
+        let base = DepositTermsRaw {
+            recipient: parse_address("0x000000000000000000000000000000000000A001").unwrap(),
+            operator_collector: parse_address("0x00000000000000000000000000000000000009E2").unwrap(),
+            order_id: normalize_order_id("ord-1").unwrap(),
+            token: parse_address("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913").unwrap(),
+            expected_decimals: 6,
+            flat_fee_usd_micros: 1_000_000,
+            platform_fee_bps: 100,
+            operator_fee_bps: 200,
+            min_gross_amount: 50_000_000,
+        };
+        let s0 = derive_salt(8453, &factory, &base);
+        assert_ne!(s0, derive_salt(84532, &factory, &base));
+
+        let mut t = base.clone();
+        t.recipient = parse_address("0x000000000000000000000000000000000000B002").unwrap();
+        assert_ne!(s0, derive_salt(8453, &factory, &t));
+
+        let mut t2 = base.clone();
+        t2.operator_fee_bps = 0;
+        assert_ne!(s0, derive_salt(8453, &factory, &t2));
+
+        let mut t3 = base;
+        t3.min_gross_amount = 10_000_000;
+        assert_ne!(s0, derive_salt(8453, &factory, &t3));
+    }
+
+    #[test]
+    fn rejects_invalid_addresses_and_bytes32() {
+        assert!(parse_address("0x1234").is_err());
+        assert!(parse_bytes32("0xabcd").is_err());
+        assert!(normalize_order_id("   ").is_err());
+    }
 }

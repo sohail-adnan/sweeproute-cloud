@@ -329,4 +329,66 @@ mod tests {
             CoreError::OperatorFeeWithoutCollector
         );
     }
+
+    #[test]
+    fn fee_caps_reject_excess_flat_platform_and_operator_fees() {
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 8453,
+                amount: "50000000".to_string(),
+                has_operator: true,
+                flat_fee_usd_micros: 1_000_001,
+                platform_fee_bps: 100,
+                operator_fee_bps: 0,
+            })
+            .unwrap_err(),
+            CoreError::FlatFeeExceedsCap { provided: 1_000_001, max_cap: 1_000_000 }
+        );
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 8453,
+                amount: "50000000".to_string(),
+                has_operator: true,
+                flat_fee_usd_micros: 1_000_000,
+                platform_fee_bps: 101,
+                operator_fee_bps: 0,
+            })
+            .unwrap_err(),
+            CoreError::PlatformBpsExceedsCap { provided: 101, max_cap: 100 }
+        );
+        assert_eq!(
+            quote_split(&SplitRequest {
+                chain_id: 56,
+                amount: "50000000000000000000".to_string(),
+                has_operator: true,
+                flat_fee_usd_micros: 1_000_000,
+                platform_fee_bps: 100,
+                operator_fee_bps: 1_501,
+            })
+            .unwrap_err(),
+            CoreError::OperatorBpsExceedsCap { provided: 1_501, max_cap: 1_500 }
+        );
+    }
+
+    #[test]
+    fn pinned_v1_chains_only_base_and_bsc() {
+        let ids: Vec<u64> = SUPPORTED_CHAINS.iter().map(|c| c.chain_id).collect();
+        assert_eq!(ids, vec![8453, 84532, 56, 97]);
+        assert!(find_chain(1).is_none());
+        assert_eq!(find_chain(8453).unwrap().token_decimals, 6);
+        assert_eq!(find_chain(56).unwrap().token_decimals, 18);
+        assert_eq!(MAX_BATCH_SIZE, 50);
+    }
+
+    #[test]
+    fn policy_validate_rejects_zero_operator_with_bps_and_caps() {
+        let mut p = FeePolicyConfig::default_launch(8453);
+        assert!(p.validate().is_ok());
+        p.operator_fee_bps = 100;
+        assert_eq!(p.validate().unwrap_err(), CoreError::OperatorFeeWithoutCollector);
+        p.operator_collector = "0x00000000000000000000000000000000000009E2".to_string();
+        assert!(p.validate().is_ok());
+        p.flat_fee_usd_micros = 2_000_000;
+        assert!(matches!(p.validate().unwrap_err(), CoreError::FlatFeeExceedsCap { .. }));
+    }
 }

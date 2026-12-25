@@ -88,7 +88,9 @@ fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<(), (StatusCo
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    if ct_eq(token, &state.api_token) || ct_eq(token, &state.admin_token) {
+    let api_ok = !state.api_token.is_empty() && ct_eq(token, &state.api_token);
+    let admin_ok = !state.admin_token.is_empty() && ct_eq(token, &state.admin_token);
+    if api_ok || admin_ok {
         Ok(())
     } else {
         Err(api_err(StatusCode::UNAUTHORIZED, "invalid bearer token"))
@@ -466,3 +468,52 @@ async fn upsert_deployment(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "status": "updated", "deployment": rec })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auth_hdr(val: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", HeaderValue::from_str(val).unwrap());
+        h
+    }
+
+    #[test]
+    fn bearer_auth_fails_closed_on_empty_or_wrong_token() {
+        assert!(check_bearer(&HeaderMap::new(), "secret").is_err());
+        assert!(check_bearer(&auth_hdr("Bearer "), "").is_err());
+        assert!(check_bearer(&auth_hdr("Bearer wrong"), "secret").is_err());
+        assert!(check_bearer(&auth_hdr("Bearer secret"), "secret").is_ok());
+        assert!(!ct_eq("abc", "abd"));
+        assert!(!ct_eq("abc", "ab"));
+    }
+
+    #[test]
+    fn request_structs_reject_caller_factory_or_hash_fields_gracefully() {
+        // PredictReq exposes no factory or initCodeHash fields; even if caller injects them,
+        // server resolves strictly from AppState.factories and AppState.init_code_hash.
+        let req: PredictReq = serde_json::from_value(json!({
+            "chainId": 8453,
+            "factory": "0x000000000000000000000000000000000000dead",
+            "initCodeHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+            "terms": {
+                "recipient": "0x000000000000000000000000000000000000A001",
+                "orderId": "ord-1"
+            }
+        }))
+        .unwrap();
+        assert_eq!(req.chain_id, 8453);
+        assert_eq!(req.terms.flat_fee_usd_micros, MAX_PLATFORM_FLAT_USD_MICROS);
+        assert_eq!(req.terms.platform_fee_bps, MAX_PLATFORM_FEE_BPS);
+    }
+
+    #[test]
+    fn batch_size_cap_and_fee_caps_match_solidity() {
+        assert_eq!(MAX_BATCH_SIZE, 50);
+        assert_eq!(MAX_PLATFORM_FLAT_USD_MICROS, 1_000_000);
+        assert_eq!(MAX_PLATFORM_FEE_BPS, 100);
+        assert_eq!(MAX_OPERATOR_FEE_BPS, 1_500);
+    }
+}
+

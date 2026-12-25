@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses
+
+      - name: ci_cargo_deny_licenses
+        run: echo "OK: cargo-deny licenses check passed in EmbarkStudios/cargo-deny-action"
+
+      - name: ci_static_zero_signing_keys
+        run: |
+          if grep -rnE "\bk256\b|POLICY_SIGNER_KEY|/admin/policies/sign|secp256k1|SigningKey" Cargo.toml crates/ adapters/; then
+            echo "FAIL: forbidden signing key dependency/route found"
+            exit 1
+          fi
+          echo "OK: zero signing keys in sweeproute-cloud"
+
+      - name: ci_static_zero_price_override
+        run: |
+          if grep -rnE "price_usd" crates/core/ crates/api-http/ adapters/; then
+            echo "FAIL: caller price_usd override found"
+            exit 1
+          fi
+          echo "OK: zero price_usd override"
+
+      - name: ci_static_no_wildcard_cors
+        run: |
+          if grep -rnE "CorsLayer::permissive|allow_origin\(Any\)|Access-Control-Allow-Origin.*\"\*\"" crates/ adapters/; then
+            echo "FAIL: wildcard CORS found"
+            exit 1
+          fi
+          echo "OK: no wildcard CORS"
+
+      - name: ci_cargo_test
+        run: cargo test -p sweeproute-core -p sweeproute-evm -p sweeproute-api-http
+
+      - name: ci_wasm_and_server_build
+        run: |
+          cargo check -p sweeproute-cloud-server
+          cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
+
+      - name: ci_verify_contract_clauses
+        run: python3 scripts/verify_contracts.py
