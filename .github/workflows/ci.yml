@@ -20,8 +20,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-        with:
-          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - name: ci_cargo_deny_licenses
