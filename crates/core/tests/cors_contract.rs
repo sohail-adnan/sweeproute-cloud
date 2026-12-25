@@ -82,7 +82,7 @@ fn test_cors_preflight_unlisted_refused_listed_exact_with_vary() {
     let allowed = list.decide(
         Some("https://admin.example.com:8443"),
         Some("PUT"),
-        Some("Authorization, Content-Type"),
+        Some("Authorization, Content-Type, Idempotency-Key"),
     );
     assert_eq!(
         allowed,
@@ -101,7 +101,7 @@ fn test_cors_preflight_unlisted_refused_listed_exact_with_vary() {
     );
     assert_eq!(
         header(&headers, "access-control-allow-headers"),
-        Some("Authorization, Content-Type")
+        Some("Authorization, Content-Type, Idempotency-Key")
     );
     assert_eq!(header(&headers, "access-control-allow-credentials"), None);
     let vary = header(&headers, "vary").unwrap();

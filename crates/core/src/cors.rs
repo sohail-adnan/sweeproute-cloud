@@ -18,7 +18,7 @@
 /// Methods the authenticated API actually serves.
 pub const CORS_ALLOWED_METHODS: &str = "GET, POST, PUT, OPTIONS";
 /// Request headers the authenticated API actually accepts cross-origin.
-pub const CORS_ALLOWED_HEADERS: &str = "Authorization, Content-Type";
+pub const CORS_ALLOWED_HEADERS: &str = "Authorization, Content-Type, Idempotency-Key";
 /// Preflight cache lifetime, seconds.
 pub const CORS_MAX_AGE_SECS: &str = "600";
 
