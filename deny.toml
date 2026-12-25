@@ -27,7 +27,3 @@ unknown-git = "deny"
 
 [advisories]
 version = 2
-vulnerability = "deny"
-unmaintained = "warn"
-unsound = "deny"
-notice = "warn"
