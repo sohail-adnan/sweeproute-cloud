@@ -70,7 +70,7 @@ jobs:
           grep -q "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072" crates/core/src/lib.rs
 
       - name: ci_cargo_test
-        run: cargo test -p sweeproute-core -p sweeproute-evm -p sweeproute-api-http
+        run: cargo test -p sweeproute-core -p sweeproute-evm -p sweeproute-api-http -p sweeproute-cloud-server
 
       - name: ci_wasm_and_server_build
         run: |
