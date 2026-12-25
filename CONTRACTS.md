@@ -207,6 +207,28 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   quality ratchet, contract checker). A red gate blocks Done; claimed fixed
   is not fixed.
 
+### C10. Invoice creation is idempotent by merchant key `[OPEN]`
+- **Path:** `crates/core/src/invoice_idempotency.rs`, `adapters/cloudflare-worker/src/lib.rs` (`POST /v1/invoices`), D1/PostgreSQL invoice migrations
+- **Requires:** `C10.R1`: a merchant may send an `Idempotency-Key` header
+  (1-128 printable ASCII characters, no whitespace) on invoice creation; the
+  key is scoped to the authenticated merchant credential (the current
+  single-token deployment therefore stores it under a global unique index),
+  and an invalid key is rejected `400` before any invoice row is written
+  → `test_invoice_idempotency_key_validation`
+- **Ensures:** `C10.E1`: retrying invoice creation with the same key and the
+  same payload returns the original invoice `id` and `depositAddress` and
+  creates no second invoice row
+  → `test_invoice_create_idempotent_by_merchant_key`
+- **Ensures:** `C10.E2`: reusing the same key with a different payload
+  (chain, order, recipient, operator, token, amount or fee terms) conflicts
+  with `409` and leaves the original invoice unchanged
+  → `test_invoice_create_same_key_different_payload_conflicts_409`
+- **Failure/Rollback:** `C10.F1`: a concurrent duplicate that loses the
+  unique-index race resolves through the same replay/conflict decision
+  instead of a `500` or a second row; requests without a key keep the
+  previous behaviour
+  → `test_invoice_create_race_resolves_to_replay_or_conflict`
+
 ### C11. Rust baseline is machine-enforced, not advisory
 - **Ensures:** `C11.E1`: rustfmt, clippy pedantic-selected with warnings denied, cargo-deny (licences/advisories/bans/sources), cargo-audit, locked dependencies and pinned toolchain/MSRV run in CI on every PR → `ci_rust_quality_gate`
 - **Forbidden:** `C11.E2`: new production `unsafe`, `unwrap`, `expect`, `panic!`, `todo!`, oversized modules or duplicated blocks beyond the frozen ratchet baseline → `ci_rust_quality_gate`
