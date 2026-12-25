@@ -354,6 +354,10 @@ pub fn build_sweep_calldata(
     }
     let mut sorted: Vec<&ClaimedInvoice> = invoices.iter().collect();
     sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    // Duplicate items in one batch are rejected, never double-swept (issue #13).
+    if sorted.windows(2).any(|w| w[0].id == w[1].id) {
+        return Err("duplicate invoice in sweep batch".to_string());
+    }
     let mut items = Vec::with_capacity(sorted.len());
     for inv in sorted {
         if inv.chain_id != chain_id {

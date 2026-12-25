@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use sweeproute_sweep::{
-    classify_relayer_http, run_sweep_cycle, BatchStatus, ClaimedInvoice, ReceiptOutcome,
+    build_sweep_calldata, classify_relayer_http, run_sweep_cycle, BatchStatus, ClaimedInvoice, ReceiptOutcome,
     ReceiptSource, Relayer, RelayerOutcome, RelayerRequest, SweepBatchRecord, SweepCycleConfig,
     SweepStore,
 };
@@ -473,4 +473,11 @@ async fn test_stuck_sweep_batch_is_visible() {
     // 4th attempt succeeds (script exhausted) and confirms.
     assert_eq!(r.confirmed, 1);
     assert!(r.stuck_batch_ids.is_empty());
+}
+
+#[test]
+fn test_duplicate_items_in_sweep_batch_rejected() {
+    let inv = invoice("inv-dup");
+    let err = build_sweep_calldata(CHAIN, &[inv.clone(), inv]).unwrap_err();
+    assert!(err.contains("duplicate invoice"), "got: {err}");
 }
