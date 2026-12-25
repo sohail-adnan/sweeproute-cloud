@@ -142,7 +142,29 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `test_payment_replay_is_idempotent`
 - **Ensures:** `C6.E2`: a confirmed payment is swept exactly once and the
   sweep reaches the chain (submitted + receipt-verified by the submitting
-  component) → `test_confirmed_payment_swept_exactly_once`
+  component); the production scheduled path (not only an in-memory ledger)
+  claims confirmed invoices, submits `sweepMany` calldata to the configured
+  relayer, polls the receipt, and only then marks invoices `swept`
+  → `test_confirmed_payment_swept_exactly_once`, `test_cloud_confirmed_payment_swept_exactly_once_production_cycle`
+- **Ensures:** `C6.E4`: exactly-once claim and submission — concurrent
+  scheduled runs claim a confirmed invoice for at most one batch (one atomic
+  claim wins), a batch is submitted under one stable idempotency key with
+  relayer bearer auth, a retry of the same batch returns the same tx hash,
+  and a restart after confirmation (or after claim) still sweeps once and
+  never creates a second batch for the same invoice
+  → `test_concurrent_sweep_claim_one_winner`, `test_sweep_retry_same_idempotency_key_returns_same_tx`, `test_restart_after_confirmation_still_sweeps_once`
+- **Invariants:** `C6.I3`: batch idempotency key and tx hash are unique in
+  persistence; an invoice already claimed by an open batch is never
+  re-claimed, and a known tx hash is never resubmitted (receipt polling only)
+  → `test_sweep_retry_same_idempotency_key_returns_same_tx`, `ci_d1_migration_integrity_probe`
+- **Failure/Rollback:** `C6.F3`: an ambiguous relayer outcome (timeout,
+  network error, 5xx, malformed success) moves the batch to
+  `submission_unknown`, never back to the payable/confirmed queue, and any
+  retry reuses the same idempotency key and calldata; a reverted receipt
+  releases the invoices to `confirmed` so they are re-claimable in a new
+  batch; a receipt for a different `to`/factory never confirms a batch;
+  stuck open batches are visible with status, attempts and last error
+  → `test_ambiguous_relayer_timeout_goes_submission_unknown_never_requeued`, `test_reverted_sweep_is_reclaimable`, `test_receipt_for_wrong_factory_never_confirms`, `test_stuck_sweep_batch_is_visible`
 - **Forbidden:** "control plane" claimed while routes are only
   health/predict/fee/calldata → `test_invoice_watcher_webhook_end_to_end`
 - **Failure/Rollback:** `C6.F1`: watcher/RPC failure leaves invoices pending,
