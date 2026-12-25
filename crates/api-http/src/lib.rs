@@ -64,9 +64,42 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin/policies", get(get_policy).put(upsert_policy))
         .route("/admin/audit-log", get(list_audit_log))
         .route("/admin/deployments", get(list_deployments).put(upsert_deployment))
+        .route("/admin", get(admin_html))
+        .route("/admin.css", get(admin_css))
+        .route("/admin.js", get(admin_js))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+const ADMIN_CSS: &str = include_str!("../assets/admin.css");
+const ADMIN_JS: &str = include_str!("../assets/admin.js");
+
+fn static_asset(content_type: &'static str, body: &'static str) -> impl axum::response::IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            ("content-type", content_type),
+            ("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'"),
+            ("x-frame-options", "DENY"),
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "no-referrer"),
+        ],
+        body,
+    )
+}
+
+async fn admin_html() -> impl axum::response::IntoResponse {
+    static_asset("text/html; charset=utf-8", ADMIN_HTML)
+}
+
+async fn admin_css() -> impl axum::response::IntoResponse {
+    static_asset("text/css; charset=utf-8", ADMIN_CSS)
+}
+
+async fn admin_js() -> impl axum::response::IntoResponse {
+    static_asset("application/javascript; charset=utf-8", ADMIN_JS)
 }
 
 fn api_err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
@@ -582,6 +615,30 @@ mod tests {
         assert_eq!(MAX_PLATFORM_FLAT_USD_MICROS, 1_000_000);
         assert_eq!(MAX_PLATFORM_FEE_BPS, 100);
         assert_eq!(MAX_OPERATOR_FEE_BPS, 1_500);
+    }
+
+    #[test]
+    fn test_admin_ui_assets_xss_free_and_no_storage() {
+        for (name, content) in [("admin.html", ADMIN_HTML), ("admin.js", ADMIN_JS)] {
+            for forbidden in [
+                "innerHTML",
+                "outerHTML",
+                "document.write",
+                "localStorage",
+                "sessionStorage",
+                "PolicySigner",
+                "EIP-712",
+            ] {
+                assert!(!content.contains(forbidden), "{name} contains forbidden token: {forbidden}");
+            }
+            let price_key = ["price", "usd"].join("_");
+            assert!(!content.contains(&price_key), "{name} contains forbidden token: {price_key}");
+        }
+        assert!(ADMIN_HTML.contains("admin-panel"));
+        assert!(ADMIN_CSS.contains("--bg:"));
+        assert!(ADMIN_JS.contains("/admin/operators"));
+        assert!(ADMIN_JS.contains("/admin/policies"));
+        assert!(ADMIN_JS.contains("/admin/audit-log"));
     }
 }
 
