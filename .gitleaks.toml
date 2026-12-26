@@ -1,0 +1,15 @@
+title = "SweepRoute secret scan (STD secrets standard)"
+[extend]
+useDefault = true
+[[allowlists]]
+description = "Documented false positive: public Anvil default dev account key in the local relayer e2e test only; never real funds, never a real secret (see docs/SECRETS.md)."
+regexTarget = "line"
+regexes = ['''ANVIL_KEY_0\s*=\s*"0x[0-9a-fA-F]{64}"''']
+[[allowlists]]
+description = "Documented false positive: public EVM token contract addresses (40 hex chars) assigned to token_address/tokenAddress/token; addresses are public, not keys."
+regexTarget = "line"
+regexes = ['''(?i)("?token_address"?|tokenAddress|"token")\s*[:=]\s*"0x[0-9a-fA-F]{40}"''']
+[[allowlists]]
+description = "Documented false positive: prose comment about blocking userinfo credentials in webhook URLs (cloud history); contains no credential value."
+regexTarget = "line"
+regexes = ['''Blocks HTTPS bypasses: trailing-dot hosts, userinfo credentials''']
