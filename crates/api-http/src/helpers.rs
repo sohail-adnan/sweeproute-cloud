@@ -7,8 +7,8 @@ use axum::{
     Json,
 };
 use serde_json::json;
-use sweeproute_core::find_chain;
 use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32};
+use sweeproute_core::find_chain;
 use sweeproute_fee_terms::{build_terms, parse_caller_addresses, BuiltTerms, CallerTerms};
 
 use crate::{ApiError, AppState};
@@ -99,13 +99,14 @@ pub(crate) fn resolve_pinned_token(
             format!("pinned token missing for chainId {chain_id}"),
         )
     })?;
-    let addr =
-        parse_address(addr_str).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let addr = parse_address(addr_str)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((addr, *dec))
 }
 
 pub(crate) fn init_hash(state: &AppState) -> Result<[u8; 32], ApiError> {
-    parse_bytes32(&state.init_code_hash).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    parse_bytes32(&state.init_code_hash)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// Resolve caller identity fields against the one fee-terms source: look up
@@ -118,8 +119,8 @@ pub(crate) async fn build_from_caller(
 ) -> Result<([u8; 20], BuiltTerms), ApiError> {
     let factory = resolve_factory(state, chain_id)?;
     let (token, decimals) = resolve_pinned_token(state, chain_id)?;
-    let (recipient, operator_collector) =
-        parse_caller_addresses(caller).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let (recipient, operator_collector) = parse_caller_addresses(caller)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     let stored = state
         .db
         .get_policy(

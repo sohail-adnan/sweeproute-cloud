@@ -19,14 +19,17 @@ const FACTORY: [u8; 20] = [0x1d; 20];
 
 fn invoice(id: &str) -> ClaimedInvoice {
     let terms = sweeproute_core::evm::DepositTerms {
-        recipient: sweeproute_core::evm::parse_address("0x000000000000000000000000000000000000A001")
-            .unwrap(),
+        recipient: sweeproute_core::evm::parse_address(
+            "0x000000000000000000000000000000000000A001",
+        )
+        .unwrap(),
         operator_collector: sweeproute_core::evm::parse_address(
             "0x00000000000000000000000000000000000009E2",
         )
         .unwrap(),
         order_id: sweeproute_core::evm::normalize_order_id(&format!("ord-{id}")).unwrap(),
-        token: sweeproute_core::evm::parse_address("0x036CbD53842c5426634e7929541eC2318f3dCF7e").unwrap(),
+        token: sweeproute_core::evm::parse_address("0x036CbD53842c5426634e7929541eC2318f3dCF7e")
+            .unwrap(),
         expected_decimals: 6,
         flat_fee_usd_micros: 1_000_000,
         platform_fee_bps: 100,
@@ -34,7 +37,8 @@ fn invoice(id: &str) -> ClaimedInvoice {
         min_gross_amount: 50_000_000,
     };
     let salt = sweeproute_core::evm::derive_salt(CHAIN, &FACTORY, &terms);
-    let init = sweeproute_core::evm::parse_bytes32(sweeproute_core::VERIFIED_INIT_CODE_HASH).unwrap();
+    let init =
+        sweeproute_core::evm::parse_bytes32(sweeproute_core::VERIFIED_INIT_CODE_HASH).unwrap();
     let deposit = sweeproute_core::evm::compute_create2_address(&FACTORY, &salt, &init);
     ClaimedInvoice {
         deposit_address: sweeproute_core::evm::format_eip55(&deposit),

@@ -1,3 +1,7 @@
+//! Volume tiers remain cloud-owned: shared core has no volume-tier or
+//! fee-terms resolution API at the pinned revision (CONTRACTS.md
+//! C12.F1). Tier values are unchanged by core consumption.
+
 use sweeproute_core::FeePolicyConfig;
 
 /// One automatic volume-pricing tier. The flat fee is fixed at $1.00 at

@@ -12,11 +12,11 @@
 //! D1; calldata by `invoiceId` rebuilds from that snapshot, so a later
 //! policy change never alters an existing invoice.
 
+use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
 use sweeproute_core::{
     cors::{CorsAllowlist, CorsDecision},
     find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
 };
-use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
     ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint,
@@ -131,7 +131,8 @@ async fn build_sweep_item(
                     ),
                 ));
             }
-            let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e.to_string()))?;
+            let init_hash =
+                parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e.to_string()))?;
             let built =
                 terms_from_snapshot(&factory, &init_hash, &snapshot).map_err(|e| (400, e))?;
             Ok((factory, built, min_net_amount))

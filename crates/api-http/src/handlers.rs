@@ -8,12 +8,12 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_core::invoice_idempotency::validate_idempotency_key;
 use sweeproute_core::{
     find_chain, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
     MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
 };
-use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
@@ -115,8 +115,8 @@ pub(crate) async fn create_invoice(
     check_api_auth(&headers, &state)?;
     // Merchant-key idempotency (C10): invalid key rejected before any row.
     let raw_key = headers.get("idempotency-key").and_then(|v| v.to_str().ok());
-    let idempotency_key =
-        validate_idempotency_key(raw_key).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let idempotency_key = validate_idempotency_key(raw_key)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
     ensure_invoice_sweepable(body.chain_id, &built)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;

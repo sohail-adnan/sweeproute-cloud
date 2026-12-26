@@ -8,15 +8,22 @@
 //! terms as a [`PersistedInvoiceTerms`] snapshot; calldata for an existing
 //! invoice is rebuilt from that snapshot, never from the current policy.
 //! Zero private keys, zero custody.
+//!
+//! Shared-core gap (CONTRACTS.md C12.F1): at the pinned shared-core
+//! revision there is no fee-terms resolution API — no `FeePolicyConfig`,
+//! stored-policy/default selection, persisted-snapshot rebuild, or
+//! volume-tier table — so this crate remains cloud-owned on top of the
+//! consumed primitives (quote, EVM, caps, registry). Moving it needs a
+//! core API first; do not duplicate it into core from here.
 
 use serde::{Deserialize, Serialize};
-use sweeproute_core::{
-    invoice_idempotency::InvoiceCreatePayload, payment_plane::select_effective_policy,
-    FeePolicyConfig,
-};
 use sweeproute_core::evm::{
     compute_create2_address, derive_salt, format_bytes32, format_eip55, normalize_order_id,
     parse_address, DepositTerms, ZERO_ADDRESS,
+};
+use sweeproute_core::{
+    invoice_idempotency::InvoiceCreatePayload, payment_plane::select_effective_policy,
+    FeePolicyConfig,
 };
 
 mod requests;
@@ -270,7 +277,8 @@ pub fn terms_from_snapshot(
     if recipient == ZERO_ADDRESS {
         return Err("persisted invoice recipient cannot be zero".to_string());
     }
-    let operator_collector = parse_address(&snapshot.operator_collector).map_err(|e| e.to_string())?;
+    let operator_collector =
+        parse_address(&snapshot.operator_collector).map_err(|e| e.to_string())?;
     let token = parse_address(&snapshot.token_address).map_err(|e| e.to_string())?;
     // Caps and operator/collector consistency, exactly as for a stored policy.
     FeePolicyConfig {

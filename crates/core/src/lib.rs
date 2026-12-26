@@ -232,8 +232,8 @@ pub fn quote_split(req: &SplitRequest) -> Result<SplitQuote, CoreError> {
         .trim()
         .parse()
         .map_err(|_| CoreError::InvalidInteger(req.amount.clone()))?;
-    let quote = sweeproute_shared_core::fees::quote_split(
-        &sweeproute_shared_core::fees::SplitRequest {
+    let quote =
+        sweeproute_shared_core::fees::quote_split(&sweeproute_shared_core::fees::SplitRequest {
             amount,
             token_decimals: chain.token_decimals,
             flat_fee_usd_micros: req.flat_fee_usd_micros,
@@ -241,8 +241,7 @@ pub fn quote_split(req: &SplitRequest) -> Result<SplitQuote, CoreError> {
             operator_fee_bps: req.operator_fee_bps,
             has_operator: req.has_operator,
             customer_pays: false,
-        },
-    )?;
+        })?;
     Ok(SplitQuote {
         chain_id: chain.chain_id,
         token_symbol: chain.token_symbol,

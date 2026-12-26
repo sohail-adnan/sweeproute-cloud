@@ -9,9 +9,9 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_core::FeePolicyConfig;
 use sweeproute_db_postgres::FactoryDeploymentRecord;
-use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_fee_terms::volume_tier_policy;
 
 use crate::{api_err, check_bearer, ApiError, AppState};
@@ -65,8 +65,8 @@ pub(crate) async fn create_operator(
     Json(body): Json<CreateOperatorReq>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     check_bearer(&headers, &state.admin_token)?;
-    let addr =
-        parse_address(&body.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let addr = parse_address(&body.operator_collector)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     if addr == ZERO_ADDRESS {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -110,12 +110,13 @@ pub(crate) async fn get_policy(
 ) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let op = format_eip55(
-        &parse_address(&q.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+        &parse_address(&q.operator_collector)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
     );
     let rec = match q.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => {
-            format_eip55(&parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?)
-        }
+        Some(s) => format_eip55(
+            &parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+        ),
         None => format_eip55(&ZERO_ADDRESS),
     };
     let found = state
@@ -157,7 +158,8 @@ pub(crate) async fn upsert_policy(
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
     );
     normalized.recipient = format_eip55(
-        &parse_address(&normalized.recipient).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+        &parse_address(&normalized.recipient)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
     );
 
     // Server-assigned actor (never trust self-claimed actor from request body).

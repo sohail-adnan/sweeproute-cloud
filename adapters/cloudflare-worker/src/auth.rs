@@ -1,7 +1,7 @@
 //! Bearer auth and pinned factory/token resolution for the Worker.
 
-use sweeproute_core::find_chain;
 use sweeproute_core::evm::parse_address;
+use sweeproute_core::find_chain;
 use worker::*;
 
 pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
