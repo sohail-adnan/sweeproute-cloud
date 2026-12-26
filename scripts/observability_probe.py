@@ -21,7 +21,7 @@ def need(path, *tokens):
 def main():
     subprocess.run(["bash", "-n", str(ROOT / "scripts/d1_export.sh")], check=True)
     need("scripts/d1_export.sh", "wrangler d1 export", "--remote", "chmod 600",
-         "sha256sum", '"event":"d1_export"', "treat it as a secret")
+         "sha256sum", "umask 077", '"event":"d1_export"', "treat it as a secret")
     export = (ROOT / "scripts/d1_export.sh").read_text()
     for banned in ("CLOUDFLARE_API_TOKEN=", "--api-token", "echo $"):
         assert banned not in export, f"d1_export.sh leaks via {banned!r}"

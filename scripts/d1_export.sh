@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077  # export is a secret: never world-readable, even before chmod
 
 # C18: free D1 export for backup/restore drill (testnet default).
 # Credentials come only from the environment/vault (CLOUDFLARE_API_TOKEN,
