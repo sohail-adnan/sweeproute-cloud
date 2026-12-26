@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use sweeproute_core::FeePolicyConfig;
-use sweeproute_fee_terms::PersistedInvoiceTerms;
+use sweeproute_fee_terms::{fee_policy_from_storage, PersistedInvoiceTerms};
 use worker::Env;
 
 #[derive(Deserialize)]
@@ -45,15 +45,19 @@ pub(crate) async fn load_policy(
         .first::<PolicyRow>(None)
         .await
         .map_err(|e| (500, e.to_string()))?;
-    Ok(row.map(|r| FeePolicyConfig {
-        chain_id: r.chain_id as u64,
-        operator_collector: r.operator_collector,
-        recipient: r.recipient,
-        flat_fee_usd_micros: r.flat_fee_usd_micros as u32,
-        platform_fee_bps: r.platform_fee_bps as u16,
-        operator_fee_bps: r.operator_fee_bps as u16,
-        epoch: r.epoch as u64,
-    }))
+    row.map(|r| {
+        fee_policy_from_storage(
+            r.chain_id,
+            r.operator_collector,
+            r.recipient,
+            r.flat_fee_usd_micros,
+            r.platform_fee_bps,
+            r.operator_fee_bps,
+            r.epoch,
+        )
+        .map_err(|e| (500, e))
+    })
+    .transpose()
 }
 
 #[derive(Deserialize)]

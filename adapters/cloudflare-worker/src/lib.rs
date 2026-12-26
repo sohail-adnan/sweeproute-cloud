@@ -200,17 +200,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
-        return ok_json(
-            &env,
-            &serde_json::json!({
-                "status": "ok",
-                "service": "sweeproute-cloud-worker",
-                "custody": "none",
-                "signingKeysHeld": 0,
-                "maxBatchSize": MAX_BATCH_SIZE,
-                "chains": SUPPORTED_CHAINS.iter().map(|c| c.chain_id).collect::<Vec<_>>()
-            }),
-        );
+        return ok_json(&env, &serde_json::json!({ "status": "ok" }));
     }
 
     if let Err((code, msg)) = check_auth(&req, &env) {
