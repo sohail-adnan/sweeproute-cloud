@@ -24,7 +24,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::Value;
-use sweeproute_core::{cors::CorsAllowlist, payment_plane::RateLimiter};
+use sweeproute_core::{cors::CorsAllowlist, payment_plane::RateLimiter, secret_util::SecretString};
 use tower_http::trace::TraceLayer;
 
 mod cors_middleware;
@@ -55,8 +55,8 @@ pub use store::{BoxFuture, CloudStore, InvoiceCreateResult};
 
 pub struct AppState {
     pub db: Arc<dyn CloudStore>,
-    pub admin_token: String,
-    pub api_token: String,
+    pub admin_token: SecretString,
+    pub api_token: SecretString,
     pub allowed_origin: Option<String>,
     pub init_code_hash: String,
     pub factories: HashMap<u64, String>,
