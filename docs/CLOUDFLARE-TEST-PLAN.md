@@ -2,12 +2,14 @@
 
 Status: **plan only. Nothing has been deployed.** Testnet only, no mainnet,
 no live money. Issue #1 and the `[OPEN]` markers stay open until the proof
-in section 4 exists. This plan is based on `main` plus open PR #59
-(`fix/cloud-5-wrangler-config-probe`, refs #5): the RPC variables, the
+in section 4 exists. PR #59 (`fix/cloud-5-wrangler-config-probe`, refs
+#5) merged to `main` on 2026-12-26 (`294528c`): the RPC variables, the
 `scripts/verify_wrangler_config.py` deploy-profile gate and
-`scripts/deploy_worker.sh` exist only in #59, so **#59 must merge before
-any deploy step below can run**. The workflow in
-`.github/workflows/cloudflare-deploy.yml` fails closed until then.
+`scripts/deploy_worker.sh` are now on `main`. The gate still rejects the
+committed placeholder config, so no deploy can pass until section 4 is
+done. Note: `main` CI was already red at `ci_verify_contract_clauses`
+before this plan (run 51910157535 on `8261f5b`); that is pre-existing and
+separate from this plan.
 
 Plain rule for every name below: **values never go in this repo, in a
 prompt, in chat, or in a log.** Only names are written down. Sohail enters
@@ -48,7 +50,7 @@ list`, names only), which is what the #59 gate checks.
 |---|---|---|---|
 | `API_AUTH_TOKEN` | **Secret** | Yes | Worker `adapters/cloudflare-worker/src/auth.rs` — bearer token on every route except `/health` and `/`. Missing = 503 fail-closed. |
 | `RELAYER_AUTH_TOKEN` | **Secret** | Yes | Worker `src/sweep_phase.rs` — bearer token to the external gas-only relayer. The #59 deploy-profile gate refuses deploy without it attested, and without a non-empty `RELAYER_URL`. |
-| `BASE_SEPOLIA_RPC_URL` | **Secret if the URL contains an API key**, else plain var | Yes, one of the two forms | Worker `src/watcher.rs`. On `main` today it is read with `env.var` only, so a key-bearing URL would have to sit in `wrangler.toml` — do not do that. PR #59 makes it secret-first. Public keyless HTTPS URL may stay a plain `[vars]` entry. |
+| `BASE_SEPOLIA_RPC_URL` | **Secret if the URL contains an API key**, else plain var | Yes, one of the two forms | Worker `src/watcher.rs`, secret-first since #59 merged. Public keyless HTTPS URL may stay a plain `[vars]` entry; a key-bearing URL must be a secret, never in `wrangler.toml`. |
 | `BSC_TESTNET_RPC_URL` | **Secret if key-bearing**, else plain var | Only if the BSC testnet factory is activated | Same as above. |
 | `BASE_RPC_URL` | **Secret if key-bearing**, else plain var | No — mainnet, later | Same pattern. Leave unset/empty for the testnet phase. |
 | `BSC_RPC_URL` | **Secret if key-bearing**, else plain var | No — mainnet, later | Same pattern. Leave unset/empty for the testnet phase. |
@@ -81,7 +83,7 @@ Sohail supplies the values because only he can create the resources.
 | `BASE_FACTORY`, `BSC_FACTORY` | zero address (disabled) | Stay zero for the whole testnet phase. |
 | `BSC_TESTNET_USDT` | `""` | Pinned testnet USDT token address, only with the BSC testnet factory. |
 | `RELAYER_URL` | `""` | Public HTTPS relayer endpoint (no credentials in the URL). Empty = sweep phase skipped and deploy gate fails. |
-| `BASE_RPC_URL`, `BASE_SEPOLIA_RPC_URL`, `BSC_RPC_URL`, `BSC_TESTNET_RPC_URL` | Not declared on `main`; declared empty by #59 | Public keyless HTTPS URL here, **or** leave empty and set the same name as a Worker secret (section 1b). Never a key-bearing URL here. |
+| `BASE_RPC_URL`, `BASE_SEPOLIA_RPC_URL`, `BSC_RPC_URL`, `BSC_TESTNET_RPC_URL` | Declared empty in `[vars]` (since #59) | Public keyless HTTPS URL here, **or** leave empty and set the same name as a Worker secret (section 1b). Never a key-bearing URL here. |
 | D1 `database_id` (binding `DB`, name `sweeproute-cloud`) | `00000000-0000-0000-0000-000000000000` placeholder | Real UUID from `wrangler d1 create sweeproute-cloud`. An identifier, not a secret; committed. |
 | Cron trigger | `*/5 * * * *` | Already set; the scheduled watcher/sweep handler. |
 | `INIT_CODE_HASH` | Absent on purpose | Never add it: single-sourced from shared `sweeproute-core` (C12.R1); the #59 gate rejects a mirrored literal. |
@@ -121,8 +123,8 @@ environment secrets from section 1a.
 
 ## 3. Test plan (in order; each step names its pass evidence)
 
-0. **Merge order.** PR #59 merges first (its own review/approval), then
-   this workflow/plan PR. Pass: `scripts/verify_wrangler_config.py
+0. **Gate on main.** PR #59 has merged (`294528c`); this workflow/plan
+   PR merges after its own review. Pass: `scripts/verify_wrangler_config.py
    --self-test` green in CI on `main`; the placeholder template is
    rejected by `--deploy-profile` and accepted structurally.
 1. **Local dev, no Cloudflare account needed.** In
@@ -236,7 +238,7 @@ Sohail puts it himself.
       password manager for the step-7 test client. It must differ from
       any `ADMIN_API_TOKEN` used by the server adapter.
 - [ ] Decide `ALLOWED_ORIGIN` (exact origins or stay empty).
-- [ ] Approve, in order: PR #59 merge, this PR merge, then each manual
+- [ ] Approve, in order: this PR merge, then each manual
       workflow dispatch + environment approval. No merge and no deploy
       happens without that approval.
 - [ ] For Antigravity runs: authorise dispatching this workflow / using
