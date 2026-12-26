@@ -48,7 +48,7 @@ pub struct AuditLogRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FactoryDeploymentRecord {
     pub chain_id: i64,
     pub factory_address: String,
