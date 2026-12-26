@@ -170,6 +170,7 @@ pub(crate) async fn create_invoice(
                             idempotency_key
                                 .as_deref()
                                 .map(|key| (key, fingerprint.as_str())),
+                            webhook.as_ref(),
                         )
                         .await
                         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
