@@ -15,6 +15,12 @@ BSC_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_USDT = ""
 
+# RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`)
+BASE_RPC_URL = ""
+BASE_SEPOLIA_RPC_URL = ""
+BSC_RPC_URL = ""
+BSC_TESTNET_RPC_URL = ""
+
 # Verified from `forge test -vv --match-test test_GoldenVector_HardcodedRustParity` (Solc 0.8.24, paris, opt 200)
 INIT_CODE_HASH = "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072"
 
