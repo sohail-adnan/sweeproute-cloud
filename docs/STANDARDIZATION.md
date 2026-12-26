@@ -1,0 +1,86 @@
+# SweepRoute Standardization — cloud record (CONTRACTS.md C13)
+
+Owner standard (2026-12-26): money/security logic exists exactly once in
+`sweeproute-core`, consumed by node and cloud at the same pinned
+revision, golden-vector tests in both CIs, duplication gate fails any
+reimplementation outside core. Platform adapters may differ; adapters
+never contain money rules. One vocabulary, native-library matrix
+matched or WASM-waived, standardized across all SweepRoute repos
+including contracts constants/vectors. A new duplicate is a red build,
+same as clause weakening.
+
+## Pinned revision (C13.R1)
+
+- Shared core pin: `fc7c0a4524d05f302f45ca3f08acc2d9f83d07ad`
+  (`sweeproute-shared-core` alias in workspace `Cargo.toml`, exact rev).
+- Node must pin the identical revision. Core `main` moving ahead does
+  not move the pin: bumps happen in one coordinated node+cloud train
+  after core review passes, with golden vectors green in both CIs.
+- Contracts constants/vectors are the source core pins from
+  (init-code hash, caps, golden salt/calldata/deposit).
+
+## Clause alignment (C12 ↔ core CORE-*)
+
+| Cloud | Core | Subject |
+|---|---|---|
+| C12.E4 | CORE-1 | fee quote, ceiling rounding, zero-fee unsweepable |
+| C12.E2/E3 | CORE-2 | salt/CREATE2/EIP-55/ABI, strict checksum |
+| C12.E1 | CORE-3 | SSRF blocked-IP/host policy |
+| C12.E5 (deferred #62) | CORE-4 | webhook HMAC sign/verify |
+| C9/C6 state names | CORE-5 | invoice/batch/sweep-item state vocabulary |
+| facade `CoreError` map | CORE-6 | one error vocabulary |
+| C12.E2/E4 | CORE-7 | single hash pin, caps, chain/token registry |
+| C12.E5 (deferred #63) | CORE-8 | rate-limit policy math |
+| C13.E4 | CORE-9 | pure/WASM-safe, aligned quality gates |
+| C12.F1 | — (gap) | fee-terms resolution + volume tiers: no core API yet |
+
+## One vocabulary (C13.E3)
+
+- **merchant** — receives net. Cloud wire/storage name: `recipient`
+  (unchanged on the wire; new prose and core-facing code say merchant).
+- **invoice** — one payment obligation / deposit address. Never
+  tenant/project/payment as the entity name in new code or docs.
+- **operator** — optional fee collector (`operatorCollector` on wire).
+- Stored wire strings, DB columns and JSON fields do not change for
+  vocabulary alone.
+
+## Native-library matrix (C13.E2)
+
+Shared core (both sides, via the pin): `thiserror`, `subtle`,
+`sha2`/`hmac`, `tiny-keccak`, `hex`, `serde` (optional), `url`
+(`std` feature). Cloud facade additionally: `serde`/`serde_json`,
+`thiserror` — same families as core, no divergence.
+
+| Library | Node | Cloud | Status |
+|---|---|---|---|
+| alloy | EVM types/RPC | none | **WASM waiver:** cloud EVM primitives come from core (`tiny-keccak` + hand-packed ABI, golden-vector proven); alloy is not pulled into the Worker WASM bundle. Parity is by golden vectors, not library identity. |
+| tokio | async runtime | Axum server only | **Platform waiver:** Worker uses the Workers runtime; no tokio in WASM. Server adapter only, no money rules. |
+| sqlx (PostgreSQL) | — | Axum server only | **Platform waiver:** Worker persistence is D1 (`worker` crate); sqlx never enters WASM. Same fee-terms builder above both stores. |
+| tower-governor / tower-http | — | pending #63 (Axum) | **WASM waiver:** tower middleware cannot run on Worker; rate-limit policy is core's (CORE-8), Axum gets the governor adapter, Worker gets a storage adapter over the same policy. Until #63 lands cloud keeps its local limiter (C12.E5) — recorded divergence, not silent. |
+| axum | — | server adapter | Platform adapter; handlers contain no money rules (fee-terms crate + core decide). |
+| worker (workers-rs) | — | Worker adapter | Platform adapter; D1/cron/fetch only, no money rules. |
+| tracing | — | server only | Platform waiver: Worker uses platform logging. |
+
+Any new native dependency that diverges from node needs a row here
+with parity or an explicit waiver in the same PR, or it is a defect.
+
+## Duplication gate (C13.E1)
+
+`scripts/check_core_duplication.py` runs in CI
+(`ci_shared_core_consumption_probe`) and is ratchet-zero: there is no
+baseline file to raise. It fails on core-symbol definitions outside
+the facade re-export files (`crates/core/src/{lib,evm,webhook_url}.rs`),
+stale/intermediate hash literals, re-declared cap/hash constants, fee
+arithmetic outside the facade, a missing/mismatched rev pin between
+`Cargo.toml`, this file and `CONTRACTS.md`, and missing waiver rows.
+Deferred copies (HMAC, `ct_eq`, rate limiter) are asserted present
+until #62/#63 migrate them, so they cannot half-migrate silently;
+those assertions are removed by those lanes, not weakened here.
+
+## Quality gates (C13.E4)
+
+Aligned with the other repos: rustfmt check, clippy pedantic with
+warnings denied, cargo-deny (licences/advisories/bans/sources),
+cargo-audit, contract verifier, quality ratchet, duplication gate,
+native tests, server build, and `wasm32-unknown-unknown` checks for
+both the Worker and the cloud facade crate.

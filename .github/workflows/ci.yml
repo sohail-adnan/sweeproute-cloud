@@ -86,32 +86,7 @@ jobs:
           grep -q "pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH" crates/core/src/lib.rs
 
       - name: ci_shared_core_consumption_probe
-        run: |
-          grep -q 'sweeproute-shared-core = { package = "sweeproute-core"' Cargo.toml
-          grep -q 'rev = "fc7c0a4524d05f302f45ca3f08acc2d9f83d07ad"' Cargo.toml
-          test ! -d crates/evm
-          if grep -rnE "676b5e0c|767bdd18" crates/ adapters/ README.md; then
-            echo "FAIL: stale/intermediate init-code hash literal in cloud"
-            exit 1
-          fi
-          if grep -rnE "fn (is_safe_ipv4|derive_salt|compute_create2_address|encode_sweep|mul_div_bps)|VERIFIED_INIT_CODE_HASH: &str =|MAX_PLATFORM_FEE_BPS: u16 =" crates/ adapters/; then
-            echo "FAIL: local duplicate of shared-core logic/constants"
-            exit 1
-          fi
-          if grep -rn "sweeproute-evm" Cargo.toml crates/*/Cargo.toml adapters/*/Cargo.toml README.md; then
-            echo "FAIL: deleted local evm crate still referenced"
-            exit 1
-          fi
-          grep -q "sweeproute_shared_core::ssrf" crates/core/src/webhook_url.rs
-          grep -q "sweeproute_shared_core::evm" crates/core/src/evm.rs
-          grep -q "sweeproute_shared_core::fees::quote_split" crates/core/src/lib.rs
-          # Deferred, not migrated (C12.E5): HMAC/ct_eq await #62, rate
-          # limiter awaits #63. Presence asserted so this change cannot
-          # silently half-migrate them; remove with those lanes.
-          grep -q "pub fn sign_webhook_hmac" crates/core/src/payment_plane.rs
-          grep -q "pub struct RateLimiter" crates/core/src/payment_plane.rs
-          grep -q "fn ct_eq" crates/api-http/src/helpers.rs
-          echo "OK: shared core consumed, no local duplicates"
+        run: python3 scripts/check_core_duplication.py
 
       - name: ci_cargo_test
         run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
@@ -120,6 +95,7 @@ jobs:
         run: |
           cargo check -p sweeproute-cloud-server
           cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
+          cargo check --target wasm32-unknown-unknown -p sweeproute-cloud-core
 
 
       - name: ci_rust_quality_gate

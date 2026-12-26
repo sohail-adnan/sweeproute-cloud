@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Ratchet-zero duplication gate for shared-core consumption (C13.E1).
+
+Fails if money/security logic that lives in sweeproute-core is
+reimplemented in cloud outside the facade re-export files, if the
+pinned core revision disagrees between Cargo.toml, CONTRACTS.md and
+docs/STANDARDIZATION.md, or if a documented WASM/platform waiver row
+disappears. There is deliberately no baseline to raise: zero means
+zero. Deferred copies (HMAC, ct_eq, RateLimiter; C12.E5) are asserted
+present until #62/#63 migrate them.
+"""
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FACADE = {
+    "crates/core/src/lib.rs",
+    "crates/core/src/evm.rs",
+    "crates/core/src/webhook_url.rs",
+}
+# Core symbols that must never be defined in cloud outside the facade.
+CORE_SYMBOLS = [
+    "is_safe_ip", "is_safe_ipv4", "validate_webhook_url",
+    "validate_resolved_ips", "normalize_webhook_host",
+    "derive_salt", "compute_create2_address", "derive_deposit_address",
+    "encode_sweep_calldata", "encode_sweep_many_calldata",
+    "keccak256", "parse_address", "parse_bytes32", "format_eip55",
+    "format_bytes32", "normalize_order_id", "derive_invoice_order_id",
+    "ceil_bps_fee", "compute_flat_fee", "mul_div_bps",
+    "sign_webhook", "verify_webhook", "next_retry_delay_secs",
+    "classify_delivery_outcome", "validate_sweep_batch",
+]
+errors = []
+
+def read(rel):
+    p = ROOT / rel
+    return p.read_text() if p.is_file() else ""
+
+# 1. Same pinned rev in Cargo.toml, CONTRACTS.md, STANDARDIZATION.md.
+cargo = read("Cargo.toml")
+m = re.search(r'sweeproute-shared-core = \{ package = "sweeproute-core".*?rev = "([0-9a-f]{40})"', cargo)
+if not m:
+    errors.append("workspace Cargo.toml: sweeproute-shared-core alias with exact rev pin missing")
+    rev = None
+else:
+    rev = m.group(1)
+    for rel in ["CONTRACTS.md", "docs/STANDARDIZATION.md"]:
+        if rev not in read(rel):
+            errors.append(f"{rel}: pinned core rev {rev} not recorded (C13.R1 same-rev record)")
+
+# 2. Deleted local evm crate stays deleted and unreferenced.
+if (ROOT / "crates/evm").exists():
+    errors.append("crates/evm exists again: EVM primitives live in shared core (C12.E2)")
+for rel in ["Cargo.toml", "README.md"]:
+    if "sweeproute-evm" in read(rel):
+        errors.append(f"{rel}: references deleted sweeproute-evm crate")
+for toml in list(ROOT.glob("crates/*/Cargo.toml")) + list(ROOT.glob("adapters/*/Cargo.toml")):
+    if "sweeproute-evm" in toml.read_text():
+        errors.append(f"{toml.relative_to(ROOT)}: references deleted sweeproute-evm crate")
+
+# 3. No stale/intermediate hash literals, no re-declared constants.
+for base in ["crates", "adapters"]:
+    for f in (ROOT / base).rglob("*.rs"):
+        rel = str(f.relative_to(ROOT))
+        text = f.read_text()
+        if re.search(r"676b5e0c|767bdd18", text):
+            errors.append(f"{rel}: stale/intermediate init-code hash literal (core pin only)")
+        if re.search(r"const (VERIFIED_INIT_CODE_HASH|MAX_PLATFORM_FLAT_USD_MICROS|MAX_PLATFORM_FEE_BPS|MAX_OPERATOR_FEE_BPS|MAX_BATCH_SIZE)\s*:", text):
+            errors.append(f"{rel}: re-declares a shared-core constant (C12.R1)")
+        # 4. Core symbol definitions outside facade re-export files.
+        if rel not in FACADE:
+            for sym in CORE_SYMBOLS:
+                if re.search(rf"\bfn {sym}\s*\(", text):
+                    errors.append(f"{rel}: defines core symbol {sym} outside facade (ratchet-zero, C13.E1)")
+            # Fee arithmetic outside facade/tests is a money rule in an adapter.
+            if "tests" not in f.parts and re.search(r"/\s*(10_000|BPS_DENOMINATOR)\b", text):
+                errors.append(f"{rel}: bps fee arithmetic outside facade/core (C13.E1)")
+
+# 5. Facade actually re-exports core (not a local copy in disguise).
+for rel, needle in [
+    ("crates/core/src/webhook_url.rs", "sweeproute_shared_core::ssrf"),
+    ("crates/core/src/evm.rs", "sweeproute_shared_core::evm"),
+    ("crates/core/src/lib.rs", "sweeproute_shared_core::fees::quote_split"),
+    ("crates/core/src/lib.rs", "pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH"),
+]:
+    if needle not in read(rel):
+        errors.append(f"{rel}: facade re-export missing: {needle}")
+
+# 6. Waiver rows + vocabulary record present.
+std_doc = read("docs/STANDARDIZATION.md")
+for needle in ["alloy", "tokio", "sqlx", "tower-governor", "WASM waiver",
+               "merchant", "invoice", "operator", "CORE-1", "CORE-9"]:
+    if needle not in std_doc:
+        errors.append(f"docs/STANDARDIZATION.md: missing standardization record: {needle}")
+
+# 7. Deferred copies present until #62/#63 (no silent half-migration).
+for rel, needle in [
+    ("crates/core/src/payment_plane.rs", "pub fn sign_webhook_hmac"),
+    ("crates/core/src/payment_plane.rs", "pub struct RateLimiter"),
+    ("crates/api-http/src/helpers.rs", "fn ct_eq"),
+]:
+    if needle not in read(rel):
+        errors.append(f"{rel}: deferred copy {needle!r} vanished without its lane (#62/#63)")
+
+if errors:
+    print("CORE DUPLICATION GATE FAILED (ratchet-zero):")
+    for e in errors:
+        print(" -", e)
+    sys.exit(1)
+print(f"CORE DUPLICATION GATE OK (pinned core rev {rev}, zero duplicates outside facade)")
