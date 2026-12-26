@@ -297,6 +297,12 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   Cloudflare Workers' managed `Fetch` controls DNS resolution and does not
   expose socket-level IP pinning (DNS-rebinding IP pin enforced in
   `sweeproute-node` PR #119) → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
+- **Deployed proof (2026-12-26):** the same environment-gated proof
+  run 52011658815 at main e08e14128c406811892d8c76ebc0c8d2510da027
+  passed its migration uniqueness and trigger proof step, after gated
+  deploy run 52011195032 succeeded at that main commit, so C9 is
+  closed on that deployed evidence plus the named tests, with no
+  clause text weakened or removed
 
 ## Factory Amendment 2026-12-25 (Sohail) — binding on Muse and Antigravity
 
@@ -372,12 +378,6 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   forms wrapping a public IPv4, behaves byte-for-byte as before and the
   local `webhook_url.rs` implementation is deleted
   → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
-- **Deployed proof (2026-12-26):** the same environment-gated proof
-  run 52011658815 at main e08e14128c406811892d8c76ebc0c8d2510da027
-  passed its migration uniqueness and trigger proof step, after gated
-  deploy run 52011195032 succeeded at that main commit, so C9 is
-  closed on that deployed evidence plus the named tests, with no
-  clause text weakened or removed
 - **Ensures:** `C12.E2`: EVM primitives (address/bytes32 parsing, salt,
   CREATE2, EIP-55, sweep/sweepMany ABI encoding) come from shared core
   and local `crates/evm` is deleted; salt and calldata golden bytes are
