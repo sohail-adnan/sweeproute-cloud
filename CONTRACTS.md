@@ -226,7 +226,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   cron run created no duplicate sweep or webhook
   → `ci_wrangler_binding_probe`
 
-### C8. Auth separation and rate limiting `[OPEN]`
+### C8. Auth separation and rate limiting
 - **Requires:** `C8.R1`: `API_AUTH_TOKEN` never defaults to the admin token;
   unset means fail-closed → `test_api_token_never_defaults_to_admin`
 - **Ensures:** `C8.E1`: rate limiting on auth and calldata routes
@@ -252,8 +252,17 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `200`, admin token on `/chains` is `401`, no token is `401`, the two
   vault tokens differ); token values are masked and never printed, and
   the job never runs on pull requests → `ci_c8c9_proof_probe`
+- **Deployed proof (2026-12-26):** gated deploy run 52011195032
+  succeeded at main e08e14128c406811892d8c76ebc0c8d2510da027, and
+  environment-gated proof run 52011658815 then succeeded at the same
+  main commit with all seven status cases exact (health 200, no-token
+  admin and chains 401 and 401, API token admin 401 and chains 200,
+  admin token chains 401 and admin 200, vault tokens present and
+  distinct, status codes only, no secret values shown), so C8 is
+  closed on that deployed evidence plus the named tests
+  → `ci_c8c9_proof_probe`
 
-### C9. Dust, epoch, policy honesty `[OPEN]`
+### C9. Dust, epoch, policy honesty
 - **Forbidden:** `C9.E1`: calldata builders refuse dust / `minNetAmount = 0`
   sweeps the quote marks unsweepable → `test_calldata_refuses_dust`
 - **Invariants:** `C9.I1`: policy epoch is monotonic; audit log is
@@ -289,6 +298,12 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   Cloudflare Workers' managed `Fetch` controls DNS resolution and does not
   expose socket-level IP pinning (DNS-rebinding IP pin enforced in
   `sweeproute-node` PR #119) → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
+- **Deployed proof (2026-12-26):** the same environment-gated proof
+  run 52011658815 at main e08e14128c406811892d8c76ebc0c8d2510da027
+  passed its migration uniqueness and trigger proof step, after gated
+  deploy run 52011195032 succeeded at that main commit, so C9 is
+  closed on that deployed evidence plus the named tests, with no
+  clause text weakened or removed → `ci_c8c9_proof_probe`
 
 ## Factory Amendment 2026-12-25 (Sohail) — binding on Muse and Antigravity
 
