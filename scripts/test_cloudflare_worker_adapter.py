@@ -65,7 +65,7 @@ def probe_outbound_rpc_and_hmac() -> None:
     )[0]
     require("RequestRedirect::Manual" in rpc, "RPC redirects must not be followed")
     require(
-        rpc.index("status_code()") < rpc.index("resp.json().await"),
+        "".join(rpc.split()).index("status_code()") < "".join(rpc.split()).index("resp.json().await"),
         "RPC status must be checked before accepting a JSON result",
     )
     require("!(200..300).contains(&status)" in rpc, "non-2xx RPC response must fail")
