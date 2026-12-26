@@ -1,5 +1,16 @@
-//! Platform-agnostic domain types, immutable v1 token registry, and non-seizing fee math.
+//! Cloud facade over the shared pure core, plus cloud-only domain types.
+//!
+//! Shared logic (SSRF, EVM, fee math, constants) lives in the
+//! `sweeproute-core` repo and is consumed through the
+//! `sweeproute-shared-core` alias (see CONTRACTS.md C12.R1 for the
+//! package-rename + alias decision). This crate
+//! re-exports it under the paths downstream cloud crates already use and
+//! keeps only cloud wire shapes and cloud-only policy types.
 //! Zero cloud SDK dependencies, zero private keys, zero custody.
+
+/// The shared pure core, for callers that need a module this facade does
+/// not re-export under a legacy path.
+pub use sweeproute_shared_core as shared;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

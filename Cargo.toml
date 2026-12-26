@@ -19,6 +19,12 @@ publish = false
 license = "LicenseRef-Proprietary"
 
 [workspace.dependencies]
+# Shared pure core (sweeproute-core repo), consumed ONLY through this
+# alias (CONTRACTS.md C12.R1): cloud's facade crate keeps the library
+# name `sweeproute_core` for import stability, so the shared crate
+# needs a distinct extern name inside it. Exact rev pin, never a
+# floating branch: bump deliberately.
+sweeproute-shared-core = { package = "sweeproute-core", git = "https://github.com/sohail-adnan/sweeproute-core", rev = "fc7c0a4524d05f302f45ca3f08acc2d9f83d07ad" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"

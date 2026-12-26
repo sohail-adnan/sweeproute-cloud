@@ -22,7 +22,7 @@ Multi-cloud non-custodial payment control plane for **SweepRoute** (Cloudflare W
 
 ## Verify Locally
 ```bash
-cargo test -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
+cargo test -p sweeproute-cloud-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
 cargo check -p sweeproute-cloud-server
 cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
 cargo deny check licenses

@@ -10,7 +10,7 @@ time.workspace = true
 serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
-sweeproute-core = { path = "../core" }
+sweeproute-core = { package = "sweeproute-cloud-core", path = "../core" }
 sweeproute-fee-terms = { path = "../fee-terms" }
 
 [lints]

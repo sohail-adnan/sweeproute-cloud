@@ -273,11 +273,17 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 ### C12. Shared pure core is consumed, not duplicated
 - **Path:** `crates/core` facade over the aliased shared-core dependency;
   `crates/fee-terms` (cloud-only remainder, C12.F1)
-- **Requires:** `C12.R1`: cloud's internal crate keeps the name
-  `sweeproute-core` and depends on the shared crate of the same package
-  name only through the alias `sweeproute-shared-core`
+- **Requires:** `C12.R1`: the name collision is resolved both ways, each
+  where it bites: cloud's internal package is renamed
+  `sweeproute-core` → `sweeproute-cloud-core` (an alias alone leaves
+  `cargo -p sweeproute-core` ambiguous between the two packages), while
+  its library name stays `sweeproute_core` and downstream crates alias
+  the renamed package back to `sweeproute-core`, so no downstream import
+  churns against the open #59/#62/#63 train; the shared crate is
+  depended on only through the alias `sweeproute-shared-core`
   (`package = "sweeproute-core"`, git, exact `rev` pin, never a floating
-  branch); the facade re-exports shared constants/types so downstream
+  branch) because the facade's own library name would otherwise shadow
+  it. The facade re-exports shared constants/types so downstream
   crates keep one import path, and no cloud source re-declares the
   init-code hash, fee caps, chain registry values, SSRF policy, EVM
   derivation/encoding, or fee-split arithmetic
