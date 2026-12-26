@@ -204,7 +204,7 @@ def main() -> int:
     retry_sql = raw_sql_const(watcher_rs, "RETRY_WEBHOOK_DELIVERY_SQL", "const")
     delivered_sql = raw_sql_const(watcher_rs, "MARK_WEBHOOK_DELIVERY_SENT_SQL", "const")
     reconcile_sql = raw_sql_const(
-        worker_rs, "UPDATE_INVOICE_RECONCILIATION_SQL", "const"
+        watcher_rs, "UPDATE_INVOICE_RECONCILIATION_SQL", "const"
     )
     conn.execute(
         """INSERT INTO invoices
@@ -226,7 +226,7 @@ def main() -> int:
                 "t=1700000000,v1=" + "00" * 32,
                 1700000000,
             )
-            bind_sql(reconcile_sql, "50000000", 6, "invalid-status", "inv-wh-1")
+            bind_sql(reconcile_sql, "50000000", 6, "invalid-status", "inv-wh-1", "pending")
         raise AssertionError("failed invoice transition must roll back webhook enqueue")
     except sqlite3.IntegrityError:
         pass
@@ -253,7 +253,7 @@ def main() -> int:
             signature,
             1700000000,
         )
-        bind_sql(reconcile_sql, "50000000", 6, "confirmed", "inv-wh-1")
+        bind_sql(reconcile_sql, "50000000", 6, "confirmed", "inv-wh-1", "pending")
     outbox = conn.execute(
         """SELECT id, status, attempts, payload_json, signature_header
            FROM webhook_deliveries WHERE id = ?""",

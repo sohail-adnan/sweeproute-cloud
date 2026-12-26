@@ -36,6 +36,10 @@ const RETRY_WEBHOOK_DELIVERY_SQL: &str = r#"
         lease_until_unix = NULL, next_attempt_at_unix = ?2
     WHERE id = ?1 AND status = 'sending'
 "#;
+const UPDATE_INVOICE_RECONCILIATION_SQL: &str = r#"
+    UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3
+    WHERE id = ?4 AND status = ?5
+"#;
 
 const INVOICE_PAGE_SIZE: usize = 100;
 const LOG_ADDRESS_BATCH_SIZE: usize = 100;
@@ -594,11 +598,39 @@ async fn process_chain(
     }
 
     for (invoice, total, confirmations, status) in reconciliations {
-        let result = db
-            .prepare(
-                "UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3 \
-                 WHERE id = ?4 AND status = ?5",
-            )
+        // Durable outbox: on the transition to confirmed, enqueue the signed
+        // delivery and update the invoice in one D1 batch (transaction), so
+        // a crash or failed send can never lose the webhook. The enqueue
+        // SELECT guards on the pre-transition status, so it must run first
+        // in the batch. dispatch_webhook_outbox delivers it at least once.
+        let delivery = if status == "confirmed" && invoice.status != "confirmed" {
+            match (
+                invoice.webhook_url.as_deref(),
+                invoice.webhook_secret.as_deref(),
+            ) {
+                (Some(webhook_url), Some(webhook_secret))
+                    if !webhook_url.trim().is_empty() && !webhook_secret.trim().is_empty() =>
+                {
+                    Some((
+                        webhook_url.to_string(),
+                        payment_plane::build_webhook_delivery(
+                            "payment.confirmed",
+                            &invoice.id,
+                            chain_id,
+                            total,
+                            confirmations,
+                            webhook_secret,
+                            now_ts,
+                        ),
+                    ))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let update_stmt = db
+            .prepare(UPDATE_INVOICE_RECONCILIATION_SQL)
             .bind(&[
                 total.to_string().into(),
                 (confirmations as f64).into(),
@@ -606,35 +638,44 @@ async fn process_chain(
                 invoice.id.clone().into(),
                 invoice.status.clone().into(),
             ])
-            .map_err(|e| format!("D1 invoice update bind failed: {e}"))?
-            .run()
-            .await
-            .map_err(|e| format!("D1 invoice update failed: {e}"))?;
+            .map_err(|e| format!("D1 invoice update bind failed: {e}"))?;
+        let result = if let Some((webhook_url, delivery)) = delivery {
+            let enqueue_stmt = db
+                .prepare(ENQUEUE_WEBHOOK_DELIVERY_SQL)
+                .bind(&[
+                    delivery.event_id.clone().into(),
+                    invoice.id.clone().into(),
+                    webhook_url.into(),
+                    delivery.event_type.clone().into(),
+                    delivery.payload_json.clone().into(),
+                    delivery.signature_header.clone().into(),
+                    (now_ts as f64).into(),
+                ])
+                .map_err(|e| format!("D1 webhook enqueue bind failed: {e}"))?;
+            let mut results = db
+                .batch(vec![enqueue_stmt, update_stmt])
+                .await
+                .map_err(|e| format!("D1 invoice update failed: {e}"))?;
+            if results.len() != 2 {
+                return Err("D1 invoice update batch omitted results".to_string());
+            }
+            results.remove(1)
+        } else {
+            update_stmt
+                .run()
+                .await
+                .map_err(|e| format!("D1 invoice update failed: {e}"))?
+        };
         let changed = result
             .meta()
             .map_err(|e| format!("D1 invoice update metadata failed: {e}"))?
             .and_then(|meta| meta.changes)
             .ok_or_else(|| "D1 invoice update omitted change count".to_string())?;
-        if changed > 0 && status == "confirmed" && invoice.status != "confirmed" {
-            if let (Some(webhook_url), Some(webhook_secret)) = (
-                invoice.webhook_url.as_deref(),
-                invoice.webhook_secret.as_deref(),
-            ) {
-                if !webhook_url.trim().is_empty() && !webhook_secret.trim().is_empty() {
-                    let delivery = payment_plane::build_webhook_delivery(
-                        "payment.confirmed",
-                        &invoice.id,
-                        chain_id,
-                        total,
-                        confirmations,
-                        webhook_secret,
-                        now_ts,
-                    );
-                    if post_hmac_webhook(webhook_url, &delivery).await.is_err() {
-                        console_log!("confirmation webhook failed for invoice {}", invoice.id);
-                    }
-                }
-            }
+        if changed == 0 && status == "confirmed" && invoice.status != "confirmed" {
+            console_log!(
+                "confirmation transition raced for invoice {}; outbox row deduplicated by event id",
+                invoice.id
+            );
         }
     }
 
