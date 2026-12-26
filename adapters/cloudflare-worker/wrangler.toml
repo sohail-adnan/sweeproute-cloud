@@ -14,6 +14,11 @@ BASE_SEPOLIA_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_USDT = ""
+# Exactly-once sweep relayer (external gas-only submitter, testnet).
+# Set RELAYER_URL to the relayer HTTPS endpoint and the bearer token via
+# `wrangler secret put RELAYER_AUTH_TOKEN`. Empty = sweep phase skipped,
+# confirmed invoices stay visible unswept (never falsely swept).
+RELAYER_URL = ""
 
 # Verified from `forge test -vv --match-test test_GoldenVector_HardcodedRustParity` (Solc 0.8.24, paris, opt 200)
 INIT_CODE_HASH = "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8"
