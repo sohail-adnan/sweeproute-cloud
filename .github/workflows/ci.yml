@@ -70,6 +70,11 @@ jobs:
           test -f adapters/cloudflare-worker/migrations/0005_d1_sweep_exactly_once.sql
           grep -rq 'run_sweep_cycle' adapters/cloudflare-worker/src/
           grep -q 'submission_unknown' adapters/cloudflare-worker/migrations/0005_d1_sweep_exactly_once.sql
+          python3 scripts/verify_wrangler_config.py --self-test
+          python3 scripts/verify_wrangler_config.py
+          grep -q 'verify_wrangler_config.py" --deploy-profile' scripts/deploy_worker.sh
+          grep -q -- '--env' scripts/deploy_worker.sh
+          grep -q 'SWEEPROUTE_ATTESTED_SECRETS' scripts/deploy_worker.sh
 
       - name: ci_d1_migration_integrity_probe
         run: |

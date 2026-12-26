@@ -20,6 +20,12 @@ BSC_TESTNET_USDT = ""
 # confirmed invoices stay visible unswept (never falsely swept).
 RELAYER_URL = ""
 
+# RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`)
+BASE_RPC_URL = ""
+BASE_SEPOLIA_RPC_URL = ""
+BSC_RPC_URL = ""
+BSC_TESTNET_RPC_URL = ""
+
 # No INIT_CODE_HASH var: the init-code hash is single-sourced from shared
 # sweeproute-core (VERIFIED_INIT_CODE_HASH, CONTRACTS.md C12.R1/E2). Worker
 # code reads that constant; a mirrored literal here would be a second source.
