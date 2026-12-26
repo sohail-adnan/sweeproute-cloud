@@ -15,12 +15,14 @@ Multi-cloud non-custodial payment control plane for **SweepRoute** (Cloudflare W
 - `crates/fee-terms` — Shared one-fee-terms-source builder used by both adapters: stored-policy/default resolution, predict/invoice/calldata responses, persisted invoice snapshots and policy-change isolation.
 - `crates/db-postgres` & `migrations/` — PostgreSQL store with payment-plane tables (`invoices`, `deposit_events`, `sweep_batches`), append-only audit triggers, and monotonic epoch triggers.
 - `crates/api-http` & `adapters/server` — Portable `axum` server adapter exposing `/health`, `/chains`, `/predict`, `/fee-preview`, `/calldata/sweep`, `/calldata/sweep-many`, `/v1/invoices`, and `/admin/*`.
-- `adapters/cloudflare-worker` — `worker = "0.10"` adapter with active D1 binding (`DB`) and `[triggers] crons = ["*/5 * * * *"]` scheduled watcher handler.
+- `crates/sweep` — Exactly-once sweep engine (P0-2): atomic claim of confirmed invoices, one batch idempotency key, relayer submission, receipt verification. Ambiguous relayer outcomes go to `submission_unknown` (retry reuses the same key, never requeued); reverted sweeps release invoices for re-claim.
+- `crates/db-postgres` & `migrations/` — PostgreSQL store with payment-plane tables (`invoices`, `deposit_events`, `sweep_batches`), append-only audit triggers, and monotonic epoch triggers.
+- `adapters/cloudflare-worker` — `worker = "0.10"` adapter with active D1 binding (`DB`) and `[triggers] crons = ["*/5 * * * *"]` scheduled watcher + exactly-once sweep handler. Sweep needs `RELAYER_URL` (var) + `RELAYER_AUTH_TOKEN` (secret) pointing at an external gas-only relayer that dedupes on `Idempotency-Key` and returns the same `txHash` on retry; without it the sweep phase is skipped and confirmed invoices stay visible unswept. `GET /v1/sweeps` lists batches with a `stuck` flag.
 - `CONTRACTS.md` & `scripts/verify_contracts.py` — Rattle contract specification and strict verifier.
 
 ## Verify Locally
 ```bash
-cargo test -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-api-http -p sweeproute-cloud-server
+cargo test -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
 cargo check -p sweeproute-cloud-server
 cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
 cargo deny check licenses

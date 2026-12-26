@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/evm",
+    "crates/sweep",
     "crates/db-postgres",
     "crates/api-http",
     "crates/fee-terms",
@@ -27,6 +28,7 @@ zeroize = "1"
 hex = "0.4"
 tiny-keccak = { version = "2.0", features = ["keccak"] }
 thiserror = "2"
+url = "2.5.9"
 uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }

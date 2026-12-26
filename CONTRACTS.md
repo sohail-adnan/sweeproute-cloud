@@ -142,7 +142,29 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `test_payment_replay_is_idempotent`
 - **Ensures:** `C6.E2`: a confirmed payment is swept exactly once and the
   sweep reaches the chain (submitted + receipt-verified by the submitting
-  component) → `test_confirmed_payment_swept_exactly_once`
+  component); the production scheduled path (not only an in-memory ledger)
+  claims confirmed invoices, submits `sweepMany` calldata to the configured
+  relayer, polls the receipt, and only then marks invoices `swept`
+  → `test_confirmed_payment_swept_exactly_once`, `test_cloud_confirmed_payment_swept_exactly_once_production_cycle`
+- **Ensures:** `C6.E5`: exactly-once claim and submission — concurrent
+  scheduled runs claim a confirmed invoice for at most one batch (one atomic
+  claim wins), a batch is submitted under one stable idempotency key with
+  relayer bearer auth, a retry of the same batch returns the same tx hash,
+  and a restart after confirmation (or after claim) still sweeps once and
+  never creates a second batch for the same invoice
+  → `test_concurrent_sweep_claim_one_winner`, `test_sweep_retry_same_idempotency_key_returns_same_tx`, `test_restart_after_confirmation_still_sweeps_once`
+- **Invariants:** `C6.I3`: batch idempotency key and tx hash are unique in
+  persistence; an invoice already claimed by an open batch is never
+  re-claimed, and a known tx hash is never resubmitted (receipt polling only)
+  → `test_sweep_retry_same_idempotency_key_returns_same_tx`, `ci_d1_migration_integrity_probe`
+- **Failure/Rollback:** `C6.F3`: an ambiguous relayer outcome (timeout,
+  network error, 5xx, malformed success) moves the batch to
+  `submission_unknown`, never back to the payable/confirmed queue, and any
+  retry reuses the same idempotency key and calldata; a reverted receipt
+  releases the invoices to `confirmed` so they are re-claimable in a new
+  batch; a receipt for a different `to`/factory never confirms a batch;
+  stuck open batches are visible with status, attempts and last error
+  → `test_ambiguous_relayer_timeout_goes_submission_unknown_never_requeued`, `test_reverted_sweep_is_reclaimable`, `test_receipt_for_wrong_factory_never_confirms`, `test_stuck_sweep_batch_is_visible`
 - **Forbidden:** "control plane" claimed while routes are only
   health/predict/fee/calldata → `test_invoice_watcher_webhook_end_to_end`
 - **Failure/Rollback:** `C6.F1`: watcher/RPC failure leaves invoices pending,
@@ -186,6 +208,17 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `test_fee_preview_uses_stored_policy_not_caller_fees`
 - **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted
   signer/EIP-712 surface advertised) → `ci_docs_match_code_probe`
+- **Forbidden:** `C9.E4`: outbound webhook senders reject non-HTTPS URLs,
+  userinfo credentials, trailing-dot internal hosts (including trailing-dot
+  IPv4 quads), single-label and reserved-TLD internal names,
+  shorthand/hex/octal IPv4 obfuscations, and
+  private/loopback/link-local/CGNAT/NAT64/6to4/Teredo/IETF-special
+  (2001::/23) addresses, with IPv4-mapped/IPv4-compatible embedding forms
+  rejected outright even for a public embedded IPv4, using the `url` crate
+  with manual redirect handling. Residual:
+  Cloudflare Workers' managed `Fetch` controls DNS resolution and does not
+  expose socket-level IP pinning (DNS-rebinding IP pin enforced in
+  `sweeproute-node` PR #119) → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
 
 ## Factory Amendment 2026-12-25 (Sohail) — binding on Muse and Antigravity
 
@@ -236,7 +269,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Forbidden:** `C11.E2`: new production `unsafe`, `unwrap`, `expect`, `panic!`, `todo!`, oversized modules or duplicated blocks beyond the frozen ratchet baseline → `ci_rust_quality_gate`
 - **Invariants:** `C11.I1`: quality baseline counts and file-line caps only ratchet down; raising them requires explicit owner approval in the commit message → `ci_rust_quality_gate`
 - **Failure/Rollback:** `C11.F1`: a quality-gate failure blocks merge; fix code or split modules, never weaken the gate to fit the change → `ci_rust_quality_gate`
-### C12. Native `subtle`, `secrecy`, and `zeroize` secret handling `[OPEN]`
+### C12. Native `subtle`, `secrecy`, and `zeroize` secret handling
 - **Ensures:** `C12.E1`: bearer auth (Axum `api-http` and the Cloudflare
   Worker) and webhook HMAC sign/verify use `subtle::ConstantTimeEq` through
   the one `secret_util` module (hand-rolled `ct_eq` and the duplicate
