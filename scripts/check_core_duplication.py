@@ -6,8 +6,8 @@ reimplemented in cloud outside the facade re-export files, if the
 pinned core revision disagrees between Cargo.toml, CONTRACTS.md and
 docs/STANDARDIZATION.md, or if a documented WASM/platform waiver row
 disappears. There is deliberately no baseline to raise: zero means
-zero. Deferred copies (HMAC, ct_eq, RateLimiter; C12.E5) are asserted
-present until #62/#63 migrate them.
+zero. Deferred copy (RateLimiter; C12.E5) is asserted present until #63
+migrates it; HMAC/ct_eq migrated in #62 (C14).
 """
 import pathlib
 import re
@@ -125,11 +125,11 @@ for needle in ["alloy", "tokio", "sqlx", "tower-governor", "WASM waiver",
     if needle not in std_doc:
         errors.append(f"docs/STANDARDIZATION.md: missing standardization record: {needle}")
 
-# 7. Deferred copies present until #62/#63 (no silent half-migration).
+# 7. Deferred copies present until their lane (no silent half-migration).
+# #62 migrated HMAC/ct_eq to shared core via secret_util (C14); only the
+# rate limiter remains deferred to the #63 governor lane.
 for rel, needle in [
-    ("crates/core/src/payment_plane.rs", "pub fn sign_webhook_hmac"),
     ("crates/core/src/payment_plane.rs", "pub struct RateLimiter"),
-    ("crates/api-http/src/helpers.rs", "fn ct_eq"),
 ]:
     if needle not in read(rel):
         errors.append(f"{rel}: deferred copy {needle!r} vanished without its lane (#62/#63)")

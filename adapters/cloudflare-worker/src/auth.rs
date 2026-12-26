@@ -2,6 +2,7 @@
 
 use sweeproute_core::evm::parse_address;
 use sweeproute_core::find_chain;
+use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
 use worker::*;
 
 pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
@@ -10,6 +11,7 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
         .ok()
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty())
+        .map(SecretString::from)
         .ok_or_else(|| (503, "API_AUTH_TOKEN secret not configured".to_string()))?;
     let header = req
         .headers()
@@ -18,13 +20,7 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
         .flatten()
         .unwrap_or_default();
     let token = header.strip_prefix("Bearer ").unwrap_or("");
-    if token.len() != expected.len()
-        || token
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            != 0
-    {
+    if !constant_time_eq_secret(token, &expected) {
         return Err((401, "invalid bearer token".to_string()));
     }
     Ok(())

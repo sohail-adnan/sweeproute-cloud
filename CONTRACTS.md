@@ -353,10 +353,12 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   moving them needs a core API first, and until then this clause claims
   only that the tier table and resolution behaviour are unchanged
   → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`
-- **Forbidden:** `C12.E5`: webhook HMAC signing, `ct_eq` copies and the
-  rate limiter are not migrated in this change (they conflict with the
-  open #62 SecretString and #63 governor lanes); no second copy of any
-  of them is introduced here → `ci_shared_core_consumption_probe`
+- **Forbidden:** `C12.E5`: webhook HMAC signing and `ct_eq` are consumed
+  from shared core through `secret_util` (C14, #62 lane: strict header
+  parsing and `SecretString`/`Zeroizing` wrapping stay cloud-side, the
+  HMAC/constant-time primitives do not); the rate limiter migrates in
+  the #63 governor lane; no second copy of any of them is introduced
+  here → `ci_shared_core_consumption_probe`
 
 ### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
 - **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
@@ -391,3 +393,15 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   verifier, duplication gate) including `wasm32-unknown-unknown`
   checks for the Worker and the cloud facade crate
   → `ci_wasm_and_server_build`, `ci_rust_quality_gate`
+
+### C14. Native `subtle`, `secrecy`, and `zeroize` secret handling
+- **Ensures:** `C14.E1`: bearer auth (Axum `api-http` and the Cloudflare
+  Worker) and webhook HMAC sign/verify use shared core's
+  `webhook::ct_eq`/`sign_webhook` (`subtle::ConstantTimeEq`, CORE-4)
+  through the one `secret_util` module (hand-rolled `ct_eq`, the duplicate
+  Worker/payment-plane comparisons and the local HMAC implementation
+  deleted; `AppState` tokens are `secrecy::SecretString`, empty configured
+  secrets fail closed, HMAC key buffers are `zeroize::Zeroizing`,
+  `Debug` never leaks plaintext,
+  and duplicate/unknown/re-spelled signature header fields are rejected)
+  → `test_cloud_subtle_secrecy_and_hmac_verify`

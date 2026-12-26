@@ -29,10 +29,12 @@ fn auth_hdr(val: &str) -> HeaderMap {
 
 #[test]
 fn bearer_auth_fails_closed_on_empty_or_wrong_token() {
-    assert!(check_bearer(&HeaderMap::new(), "secret").is_err());
-    assert!(check_bearer(&auth_hdr("Bearer "), "").is_err());
-    assert!(check_bearer(&auth_hdr("Bearer wrong"), "secret").is_err());
-    assert!(check_bearer(&auth_hdr("Bearer secret"), "secret").is_ok());
+    let secret = SecretString::from("secret".to_string());
+    assert!(check_bearer(&HeaderMap::new(), &secret).is_err());
+    assert!(check_bearer(&auth_hdr("Bearer "), &SecretString::from(String::new())).is_err());
+    assert!(check_bearer(&auth_hdr("Bearer wrong"), &secret).is_err());
+    assert!(check_bearer(&auth_hdr("Bearer secret"), &secret).is_ok());
+    assert!(!format!("{secret:?}").contains("secret"));
     assert!(!ct_eq("abc", "abd"));
     assert!(!ct_eq("abc", "ab"));
 }
@@ -266,8 +268,8 @@ fn stored_policy() -> FeePolicyConfig {
 fn test_state(store: Arc<FakeStore>) -> Arc<AppState> {
     Arc::new(AppState {
         db: store,
-        admin_token: "admin-secret".to_string(),
-        api_token: "api-secret".to_string(),
+        admin_token: SecretString::from("admin-secret".to_string()),
+        api_token: SecretString::from("api-secret".to_string()),
         allowed_origin: None,
         init_code_hash: sweeproute_core::VERIFIED_INIT_CODE_HASH.to_string(),
         factories: HashMap::from([(CHAIN, FACTORY.to_string())]),
@@ -608,7 +610,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let state = test_state(store.clone());
     let mut policy = stored_policy();
     policy.epoch = 9;
-    let admin_auth = auth_hdr(&format!("Bearer {}", state.admin_token));
+    let admin_auth = auth_hdr("Bearer admin-secret");
     let written = upsert_policy(
         State(state.clone()),
         admin_auth,

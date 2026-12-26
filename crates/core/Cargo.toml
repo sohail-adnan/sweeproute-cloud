@@ -13,10 +13,11 @@ path = "src/lib.rs"
 
 [dependencies]
 hex.workspace = true
-hmac = "0.12"
+secrecy.workspace = true
 serde.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
+zeroize.workspace = true
 sweeproute-shared-core.workspace = true
 
 [lints]
