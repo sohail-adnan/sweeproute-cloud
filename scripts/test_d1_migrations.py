@@ -511,7 +511,50 @@ def main() -> int:
         "SELECT watcher_lookback_next_block FROM invoices WHERE id = 'inv-1'"
     ).fetchone()[0] == 200
 
-    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
+    # C22.E7: admin deployments table + operator policy_epoch (0012).
+    mig_0012 = mig_dir / "0012_d1_admin_deployments.sql"
+    assert mig_0012.exists(), "0012 admin deployments migration missing"
+    conn.executescript(mig_0012.read_text(encoding="utf-8"))
+    op_cols = [r[1] for r in conn.execute("PRAGMA table_info(operators)").fetchall()]
+    assert "policy_epoch" in op_cols, op_cols
+    conn.execute(
+        "INSERT INTO operators (id, name, operator_collector) VALUES ('op-1', 'Acme', '0x09E2')"
+    )
+    assert conn.execute(
+        "SELECT policy_epoch FROM operators WHERE id = 'op-1'"
+    ).fetchone()[0] == 0
+    try:
+        conn.execute(
+            "INSERT INTO operators (id, name, operator_collector) VALUES ('op-2', 'Dup', '0x09E2')"
+        )
+        raise AssertionError("operators accepted duplicate collector")
+    except sqlite3.IntegrityError:
+        pass
+    conn.execute(
+        """INSERT INTO factory_deployments
+           (chain_id, factory_address, init_code_hash, fee_policy_signer, platform_collector)
+           VALUES (84532, '0x1b09', '0xab', '0x09e2', '0x0a01')"""
+    )
+    conn.execute(
+        """INSERT INTO factory_deployments
+           (chain_id, factory_address, init_code_hash, fee_policy_signer, platform_collector)
+           VALUES (84532, '0x2222', '0xcd', '0x09e2', '0x0a01')
+           ON CONFLICT (chain_id) DO UPDATE SET factory_address = excluded.factory_address"""
+    )
+    assert conn.execute(
+        "SELECT factory_address FROM factory_deployments WHERE chain_id = 84532"
+    ).fetchone()[0] == "0x2222"
+    try:
+        conn.execute(
+            """INSERT INTO factory_deployments
+               (chain_id, factory_address, init_code_hash, fee_policy_signer, platform_collector)
+               VALUES (1, '0x1', '0xab', '0x2', '0x3')"""
+        )
+        raise AssertionError("factory_deployments accepted unsupported chain_id=1")
+    except sqlite3.IntegrityError:
+        pass
+
+    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback, admin deployments)")
     return 0
 
 

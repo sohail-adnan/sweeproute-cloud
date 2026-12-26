@@ -105,6 +105,7 @@ fn idempotency_response(
     }
 }
 
+mod admin;
 mod auth;
 mod validation;
 
@@ -266,6 +267,21 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
         return ok_json(&env, &health_body());
+    }
+
+    // Static admin UI shell (ported from Axum): carries no data and no
+    // token; every /admin/* API below still requires ADMIN_AUTH_TOKEN.
+    match (req.method(), req.path().as_str()) {
+        (Method::Get, "/admin") => {
+            return admin::static_asset("text/html; charset=utf-8", admin::ADMIN_HTML)
+        }
+        (Method::Get, "/admin.css") => {
+            return admin::static_asset("text/css; charset=utf-8", admin::ADMIN_CSS)
+        }
+        (Method::Get, "/admin.js") => {
+            return admin::static_asset("application/javascript; charset=utf-8", admin::ADMIN_JS)
+        }
+        _ => {}
     }
 
     // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
@@ -488,6 +504,16 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Err((code, msg)) => err_json(&env, code, msg),
             }
         }
+
+        (Method::Get, "/admin/operators") => admin::list_operators(&env).await,
+
+        (Method::Post, "/admin/operators") => admin::create_operator(&mut req, &env).await,
+
+        (Method::Get, "/admin/audit-log") => admin::list_audit_log(&req, &env).await,
+
+        (Method::Get, "/admin/deployments") => admin::list_deployments(&env).await,
+
+        (Method::Post, "/admin/deployments") => admin::upsert_deployment(&mut req, &env).await,
 
         (Method::Get, "/v1/sweeps") => match sweep_phase::list_sweeps(&env).await {
             Ok(v) => ok_json(&env, &v),
