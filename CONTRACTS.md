@@ -178,6 +178,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   duplicate; C6 is closed on that deployed evidence plus the named
   tests passing in CI at the exact head, and C8/C9 below stay open
   until their own deployed proof exists
+  → `test_invoice_watcher_webhook_end_to_end`,
+  `test_cloud_confirmed_payment_swept_exactly_once_production_cycle`
 
 ### C7. Cloudflare persistence is real
 - **Ensures:** `C7.E1`: D1 (or Hyperdrive) binding is active in
