@@ -51,7 +51,8 @@ pub(crate) use handlers::{
 #[cfg(test)]
 pub(crate) use helpers::ct_eq;
 pub(crate) use helpers::{
-    api_err, build_from_caller, check_api_auth, check_bearer, resolve_factory,
+    api_err, api_field_err, build_from_caller, check_api_auth, check_bearer,
+    policy_core_error_to_api, resolve_factory, ValidatedJson,
 };
 pub use store::{BoxFuture, CloudStore, InvoiceCreateResult};
 
