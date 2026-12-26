@@ -51,6 +51,10 @@ fn apply_cors_headers(resp: &mut Response, decision: &CorsDecision) -> Result<()
     Ok(())
 }
 
+fn worker_cache_control_header(method: &str, path: &str) -> Option<&'static str> {
+    sweeproute_core::cache_control::no_store_header_for(method, path)
+}
+
 fn ok_json<T: serde::Serialize>(_env: &Env, v: &T) -> Result<Response> {
     Response::from_json(v)
 }
@@ -176,7 +180,16 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
             Ok(resp)
         }
         CorsDecision::Actual { .. } | CorsDecision::NotCors => {
+            let method_str = if req.method() == Method::Get {
+                "GET"
+            } else {
+                ""
+            };
+            let path = req.path();
             let mut resp = handle_request(req, env, ctx).await?;
+            if let Some(value) = worker_cache_control_header(method_str, &path) {
+                resp.headers_mut().set("Cache-Control", value)?;
+            }
             apply_cors_headers(&mut resp, &decision)?;
             Ok(resp)
         }
@@ -771,3 +784,6 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
