@@ -121,6 +121,25 @@ fn looks_like_obfuscated_ipv4(host: &str) -> bool {
     all_numeric_ish
 }
 
+const BLOCKED_TLDS: [&str; 16] = [
+    "localhost",
+    "local",
+    "localdomain",
+    "internal",
+    "intranet",
+    "corp",
+    "home",
+    "lan",
+    "private",
+    "arpa",
+    "onion",
+    "invalid",
+    "test",
+    "example",
+    "alt",
+    "home.arpa",
+];
+
 /// Validates an outbound webhook URL using the `url` crate (no hand-rolled URL parser).
 pub fn validate_webhook_url(raw: &str) -> Result<Url, String> {
     let parsed = Url::parse(raw.trim()).map_err(|e| format!("invalid webhook URL: {e}"))?;
@@ -151,24 +170,6 @@ pub fn validate_webhook_url(raw: &str) -> Result<Url, String> {
             // Single-label hosts (metadata, intranet, instance-data) resolve
             // only via search domains / internal DNS: never a public webhook.
             // Reserved/internal TLDs likewise never name a public host.
-            const BLOCKED_TLDS: [&str; 16] = [
-                "localhost",
-                "local",
-                "localdomain",
-                "internal",
-                "intranet",
-                "corp",
-                "home",
-                "lan",
-                "private",
-                "arpa",
-                "onion",
-                "invalid",
-                "test",
-                "example",
-                "alt",
-                "home.arpa",
-            ];
             if !host.contains('.')
                 || BLOCKED_TLDS.contains(&tld)
                 || host.ends_with(".home.arpa")
