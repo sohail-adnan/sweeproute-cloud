@@ -7,9 +7,24 @@ use worker::*;
 
 use crate::webhook_outbox::ENQUEUE_WEBHOOK_DELIVERY_SQL;
 
+#[path = "watcher_plan.rs"]
+mod plan;
+use plan::{plan_scan_segments, scan_ranges};
+#[cfg(test)]
+use plan::{scan_start, scan_start_with_creation};
+
 const UPDATE_INVOICE_RECONCILIATION_SQL: &str = r#"
     UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3
     WHERE id = ?4 AND status = ?5
+"#;
+
+const LOOKBACK_PROGRESS_SQL: &str = r#"
+    UPDATE invoices SET watcher_lookback_next_block =
+      MAX(COALESCE(watcher_lookback_next_block, 0), ?1)
+    WHERE chain_id = ?2 AND status IN ('pending', 'confirming')
+      AND watcher_lookback_done = 0 AND created_block IS NOT NULL
+      AND COALESCE(watcher_lookback_next_block, MAX(created_block - 5000, 0)) >= ?3
+      AND COALESCE(watcher_lookback_next_block, MAX(created_block - 5000, 0)) <= ?1
 "#;
 
 const INVOICE_PAGE_SIZE: usize = 100;
@@ -20,9 +35,11 @@ const REORG_OVERLAP_BLOCKS: u64 = 200;
 /// to a predicted deposit shortly before invoice creation must still be
 /// found. 5,000 blocks is ~2.8 hours on Base (2s blocks).
 const CREATION_LOOKBACK_BLOCKS: u64 = 5_000;
-/// Bounded scan per cron run; the persisted cursor carries progress to
-/// the next run, so a deep lookback never becomes an unbounded scan.
-const MAX_SCAN_BLOCKS_PER_RUN: u64 = 10_000;
+/// Bounded scan per segment per cron run (C22.E6): 2,000 blocks is ten
+/// 200-block eth_getLogs ranges, so recent plus lookback segments stay
+/// well inside the Worker subrequest budget. The persisted cursor and
+/// per-invoice lookback progress carry progress to the next run.
+const MAX_SCAN_BLOCKS_PER_RUN: u64 = 2_000;
 
 pub(crate) fn rpc_url_for_chain(env: &Env, chain_id: u64) -> Option<String> {
     let key = match chain_id {
@@ -156,77 +173,6 @@ fn valid_evm_address(value: &str) -> bool {
         })
 }
 
-struct BlockRanges {
-    next_start: Option<u64>,
-    latest: u64,
-}
-
-impl Iterator for BlockRanges {
-    type Item = (u64, u64);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let start = self.next_start?;
-        if start > self.latest {
-            self.next_start = None;
-            return None;
-        }
-        let end = start.saturating_add(MAX_LOG_BLOCKS - 1).min(self.latest);
-        self.next_start = if end < self.latest {
-            Some(end + 1)
-        } else {
-            None
-        };
-        Some((start, end))
-    }
-}
-
-fn scan_ranges(from: u64, to: u64) -> BlockRanges {
-    BlockRanges {
-        next_start: (from <= to).then_some(from),
-        latest: to,
-    }
-}
-
-fn scan_start(next_block: Option<u64>, latest_block: u64) -> u64 {
-    let recent_start = latest_block.saturating_sub(REORG_OVERLAP_BLOCKS);
-    next_block
-        .map(|next| next.saturating_sub(REORG_OVERLAP_BLOCKS).min(recent_start))
-        .unwrap_or(recent_start)
-}
-
-/// Scan start honouring invoice creation lookback (C22.E3). Lookback is
-/// per pending invoice: any pending invoice whose creation block the
-/// cursor has not yet passed (allowing cursor == created + 1, landed
-/// before the row was inserted), or that was created within the last
-/// lookback window of blocks, contributes `created - lookback`, and
-/// the scan starts at the minimum contribution. An old pending invoice
-/// therefore never disables lookback for a new one. A stale cursor far
-/// behind the minimum contribution jumps straight to it instead of
-/// rescanning the whole stale gap at the bounded per-run rate; safe
-/// because contributions only come from pending invoices.
-fn scan_start_with_creation(
-    next_block: Option<u64>,
-    latest_block: u64,
-    pending_created_blocks: &[u64],
-) -> u64 {
-    let base = scan_start(next_block, latest_block);
-    // Caller passes only pending invoices whose one-time lookback has
-    // not yet run (watcher_lookback_done = 0), so age never expires it
-    // and a completed lookback never traps the watcher rescanning.
-    let candidate = pending_created_blocks
-        .iter()
-        .map(|created| created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
-        .min();
-    match candidate {
-        None => base,
-        Some(candidate) => match next_block {
-            None => base.min(candidate),
-            Some(next) if next <= candidate => candidate,
-            Some(_) => base.min(candidate),
-        },
-    }
-}
-
 fn parse_watcher_log(
     raw: &serde_json::Value,
     chain_id: u64,
@@ -338,14 +284,14 @@ async fn load_pending_invoices(
         let mut statement = if last_id.is_some() {
             db.prepare(
                 "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                        confirmations_required, status, webhook_url, webhook_secret, created_block, watcher_lookback_done \
+                        confirmations_required, status, webhook_url, webhook_secret, created_block, watcher_lookback_done, watcher_lookback_next_block \
                  FROM invoices WHERE status IN ('pending', 'confirming') AND id > ?1 \
                  ORDER BY id LIMIT ?2",
             )
         } else {
             db.prepare(
                 "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                        confirmations_required, status, webhook_url, webhook_secret, created_block, watcher_lookback_done \
+                        confirmations_required, status, webhook_url, webhook_secret, created_block, watcher_lookback_done, watcher_lookback_next_block \
                  FROM invoices WHERE status IN ('pending', 'confirming') \
                  ORDER BY id LIMIT ?1",
             )
@@ -460,19 +406,22 @@ async fn process_chain(
         .as_str()
         .ok_or_else(|| "RPC eth_blockNumber result is not a string".to_string())?;
     let latest_block = parse_rpc_hex_u64(latest_hex, "blockNumber")?;
-    let pending_created: Vec<u64> = invoices
+    let pending_lookback: Vec<(u64, Option<u64>)> = invoices
         .iter()
         .filter(|invoice| invoice.watcher_lookback_done == 0)
-        .filter_map(|invoice| invoice.created_block)
-        .filter_map(|block| u64::try_from(block).ok())
+        .filter_map(|invoice| {
+            let created = u64::try_from(invoice.created_block?).ok()?;
+            let next = invoice
+                .watcher_lookback_next_block
+                .and_then(|block| u64::try_from(block).ok());
+            Some((created, next))
+        })
         .collect();
-    let from_block = scan_start_with_creation(
+    let segments = plan_scan_segments(
         load_next_block(db, chain_id).await?,
         latest_block,
-        &pending_created,
+        &pending_lookback,
     );
-    // Bounded per run (C22.E3); cursor progress persists per range.
-    let scan_to = latest_block.min(from_block.saturating_add(MAX_SCAN_BLOCKS_PER_RUN - 1));
     let address_topics = invoices
         .iter()
         .scan(BTreeSet::new(), |seen, invoice| {
@@ -503,80 +452,133 @@ async fn process_chain(
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
-    for (start, end) in scan_ranges(from_block, scan_to) {
-        for (invoice_batch, topic_batch) in invoices
-            .chunks(LOG_ADDRESS_BATCH_SIZE)
-            .zip(address_topics.chunks(LOG_ADDRESS_BATCH_SIZE))
-        {
-            let filter = serde_json::json!([{
-                "fromBlock": format!("0x{start:x}"),
-                "toBlock": format!("0x{end:x}"),
-                "topics": [payment_plane::ERC20_TRANSFER_TOPIC, serde_json::Value::Null, topic_batch]
-            }]);
-            let logs = worker_rpc_call(rpc_url, "eth_getLogs", filter)
-                .await
-                .map_err(|e| format!("eth_getLogs failed for blocks {start}-{end}: {e}"))?;
-            let logs = rpc_logs(&logs).map_err(|e| format!("{e} for blocks {start}-{end}"))?;
-            for raw in logs {
-                let (parsed, token_address) = parse_watcher_log(raw, chain_id)
-                    .map_err(|e| format!("malformed eth_getLogs entry: {e}"))?;
-                if !(start..=end).contains(&parsed.block_number) {
-                    return Err(format!(
-                        "eth_getLogs returned block {} outside requested range {start}-{end}",
-                        parsed.block_number
-                    ));
-                }
-                let mut matching = invoice_batch.iter().filter(|invoice| {
-                    invoice
-                        .deposit_address
-                        .eq_ignore_ascii_case(&parsed.to_address)
-                        && invoice.token_address.eq_ignore_ascii_case(&token_address)
-                });
-                let Some(invoice) = matching.next() else {
-                    continue;
+    // C22.E6: recorded events confirm before scanning, and again after
+    // a partial scan failure, so RPC trouble can never trap them.
+    reconcile_invoices(db, chain_id, invoices, latest_block, now_ts).await?;
+    let scan_result =
+        scan_segments(db, rpc_url, chain_id, invoices, &address_topics, &segments).await;
+    let reconcile_result = reconcile_invoices(db, chain_id, invoices, latest_block, now_ts).await;
+    scan_result?;
+    return reconcile_result;
+}
+
+async fn scan_segments(
+    db: &D1Database,
+    rpc_url: &str,
+    chain_id: u64,
+    invoices: &[ScheduledInvoiceRow],
+    address_topics: &[String],
+    segments: &[(u64, u64)],
+) -> std::result::Result<(), String> {
+    for &(segment_start, segment_end) in segments {
+        for (start, end) in scan_ranges(segment_start, segment_end) {
+            for (invoice_batch, topic_batch) in invoices
+                .chunks(LOG_ADDRESS_BATCH_SIZE)
+                .zip(address_topics.chunks(LOG_ADDRESS_BATCH_SIZE))
+            {
+                let token_batch: Vec<String> = invoice_batch
+                    .iter()
+                    .map(|invoice| invoice.token_address.to_ascii_lowercase())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let filter = serde_json::json!([{
+                    "fromBlock": format!("0x{start:x}"),
+                    "toBlock": format!("0x{end:x}"),
+                    "address": token_batch,
+                    "topics": [payment_plane::ERC20_TRANSFER_TOPIC, serde_json::Value::Null, topic_batch]
+                }]);
+                // One bounded retry per range (C22.E6): public RPCs drop
+                // connections and rate-limit transiently.
+                let logs = match worker_rpc_call(rpc_url, "eth_getLogs", filter.clone()).await {
+                    Ok(logs) => logs,
+                    Err(_) => worker_rpc_call(rpc_url, "eth_getLogs", filter)
+                        .await
+                        .map_err(|e| format!("eth_getLogs failed for blocks {start}-{end}: {e}"))?,
                 };
-                if matching.next().is_some() {
-                    return Err("Transfer log matches multiple invoices".to_string());
-                }
-                let event_id = format!(
-                    "{}-{}-{}",
-                    parsed.chain_id, parsed.tx_hash, parsed.log_index
-                );
-                db.prepare(
-                    "INSERT INTO deposit_events \
+                let logs = rpc_logs(&logs).map_err(|e| format!("{e} for blocks {start}-{end}"))?;
+                for raw in logs {
+                    let (parsed, token_address) = parse_watcher_log(raw, chain_id)
+                        .map_err(|e| format!("malformed eth_getLogs entry: {e}"))?;
+                    if !(start..=end).contains(&parsed.block_number) {
+                        return Err(format!(
+                            "eth_getLogs returned block {} outside requested range {start}-{end}",
+                            parsed.block_number
+                        ));
+                    }
+                    let mut matching = invoice_batch.iter().filter(|invoice| {
+                        invoice
+                            .deposit_address
+                            .eq_ignore_ascii_case(&parsed.to_address)
+                            && invoice.token_address.eq_ignore_ascii_case(&token_address)
+                    });
+                    let Some(invoice) = matching.next() else {
+                        continue;
+                    };
+                    if matching.next().is_some() {
+                        return Err("Transfer log matches multiple invoices".to_string());
+                    }
+                    let event_id = format!(
+                        "{}-{}-{}",
+                        parsed.chain_id, parsed.tx_hash, parsed.log_index
+                    );
+                    db.prepare(
+                        "INSERT INTO deposit_events \
                      (id, invoice_id, chain_id, tx_hash, log_index, block_number, amount, removed) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                      ON CONFLICT (chain_id, tx_hash, log_index) DO UPDATE SET \
                        block_number = excluded.block_number, removed = excluded.removed",
-                )
+                    )
+                    .bind(&[
+                        event_id.into(),
+                        invoice.id.clone().into(),
+                        (parsed.chain_id as f64).into(),
+                        parsed.tx_hash.into(),
+                        (parsed.log_index as f64).into(),
+                        (parsed.block_number as f64).into(),
+                        parsed.amount.to_string().into(),
+                        (if parsed.removed { 1 } else { 0 }).into(),
+                    ])
+                    .map_err(|e| format!("D1 deposit event bind failed: {e}"))?
+                    .run()
+                    .await
+                    .map_err(|e| format!("D1 deposit event write failed: {e}"))?;
+                }
+            }
+            save_next_block(db, chain_id, end.saturating_add(1)).await?;
+            // Persist lookback progress per finished range (C22.E6) so the
+            // next run resumes instead of restarting the lookback window.
+            db.prepare(LOOKBACK_PROGRESS_SQL)
                 .bind(&[
-                    event_id.into(),
-                    invoice.id.clone().into(),
-                    (parsed.chain_id as f64).into(),
-                    parsed.tx_hash.into(),
-                    (parsed.log_index as f64).into(),
-                    (parsed.block_number as f64).into(),
-                    parsed.amount.to_string().into(),
-                    (if parsed.removed { 1 } else { 0 }).into(),
+                    (end.saturating_add(1) as f64).into(),
+                    (chain_id as f64).into(),
+                    (segment_start as f64).into(),
                 ])
-                .map_err(|e| format!("D1 deposit event bind failed: {e}"))?
+                .map_err(|e| format!("D1 lookback progress bind failed: {e}"))?
                 .run()
                 .await
-                .map_err(|e| format!("D1 deposit event write failed: {e}"))?;
-            }
+                .map_err(|e| format!("D1 lookback progress update failed: {e}"))?;
         }
-        save_next_block(db, chain_id, end.saturating_add(1)).await?;
     }
+    Ok(())
+}
 
-    // One-time lookback completion: every pending invoice whose
-    // creation block this scan covered is marked done.
+async fn reconcile_invoices(
+    db: &D1Database,
+    chain_id: u64,
+    invoices: &[ScheduledInvoiceRow],
+    latest_block: u64,
+    now_ts: u64,
+) -> std::result::Result<(), String> {
+    // One-time lookback completion once progress passed creation.
     db.prepare(
         "UPDATE invoices SET watcher_lookback_done = 1 \
          WHERE chain_id = ?1 AND status IN ('pending', 'confirming') \
            AND watcher_lookback_done = 0 AND created_block IS NOT NULL \
-           AND created_block <= ?2",
+           AND watcher_lookback_next_block IS NOT NULL \
+           AND watcher_lookback_next_block > created_block",
     )
-    .bind(&[(chain_id as f64).into(), (scan_to as f64).into()])
+    .bind(&[(chain_id as f64).into()])
     .map_err(|e| format!("D1 lookback-done bind failed: {e}"))?
     .run()
     .await
@@ -773,6 +775,7 @@ pub(crate) struct ScheduledInvoiceRow {
     pub(crate) webhook_secret: Option<String>,
     pub(crate) created_block: Option<i64>,
     pub(crate) watcher_lookback_done: i64,
+    pub(crate) watcher_lookback_next_block: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]

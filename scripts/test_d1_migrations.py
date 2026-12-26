@@ -493,6 +493,24 @@ def main() -> int:
     cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
     assert "watcher_lookback_done" in cols
 
+    mig_0011 = mig_dir / "0011_d1_watcher_lookback_progress.sql"
+    assert mig_0011.exists(), "0011 watcher lookback progress migration missing"
+    conn.executescript(mig_0011.read_text(encoding="utf-8"))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
+    assert "watcher_lookback_next_block" in cols
+    # C22.E6: progress advances even when created_block < 5000
+    # (candidate saturates at block 0, never negative).
+    progress_sql = raw_sql_const(watcher_rs, "LOOKBACK_PROGRESS_SQL", "const")
+    conn.execute(
+        "UPDATE invoices SET status = 'pending', chain_id = 84532, "
+        "created_block = 500, watcher_lookback_done = 0, "
+        "watcher_lookback_next_block = NULL WHERE id = 'inv-1'"
+    )
+    bind_sql(progress_sql, 200, 84532, 0)
+    assert conn.execute(
+        "SELECT watcher_lookback_next_block FROM invoices WHERE id = 'inv-1'"
+    ).fetchone()[0] == 200
+
     print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 
