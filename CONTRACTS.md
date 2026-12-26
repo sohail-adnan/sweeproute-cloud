@@ -338,3 +338,37 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   rate limiter are not migrated in this change (they conflict with the
   open #62 SecretString and #63 governor lanes); no second copy of any
   of them is introduced here → `ci_shared_core_consumption_probe`
+
+### C13. SweepRoute standardization: one core, one vocabulary, zero duplication
+- **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
+  `.github/workflows/ci.yml`
+- **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
+  exact pinned revision as `sweeproute-node`
+  (`fc7c0a4524d05f302f45ca3f08acc2d9f83d07ad` at adoption; core `main`
+  may move ahead, the pin moves only in a coordinated node+cloud bump
+  after core review passes, never one side alone and never a floating
+  branch) → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E1`: money/security logic exists exactly once in
+  shared core (fee math CORE-1, salt/CREATE2/hash pin CORE-2/CORE-7,
+  SSRF CORE-3, webhook signing CORE-4, state vocabulary CORE-5, errors
+  CORE-6, rate-limit policy CORE-8, purity/WASM CORE-9); cloud adapters
+  (Axum/PostgreSQL, Worker/D1) contain no money rules, and the
+  duplication gate is ratchet-zero: any reimplementation of a core
+  symbol outside the facade re-export files fails CI, with no baseline
+  to raise → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E2`: the native-library matrix is recorded in
+  `docs/STANDARDIZATION.md` and matches node or carries an explicit
+  WASM/platform waiver per divergence (alloy, tokio, sqlx-PostgreSQL,
+  tower-governor on Worker); an undocumented divergence is a defect
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E3`: one vocabulary everywhere — merchant (receives
+  net; cloud wire name `recipient`), invoice (one payment obligation;
+  never tenant/project), operator (optional fee collector) — with the
+  mapping and the C12↔CORE-* clause alignment recorded in
+  `docs/STANDARDIZATION.md`; stored wire strings do not change
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E4`: quality gates stay aligned across repos
+  (rustfmt, clippy pedantic denied, cargo-deny, cargo-audit, contract
+  verifier, duplication gate) including `wasm32-unknown-unknown`
+  checks for the Worker and the cloud facade crate
+  → `ci_wasm_and_server_build`, `ci_rust_quality_gate`
