@@ -154,6 +154,18 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   runs the watcher → `ci_wrangler_binding_probe`
 - **Forbidden:** commented template presented as persistence
   → `ci_wrangler_binding_probe`
+- **Ensures:** `C7.E2`: `wrangler.toml` is validated section-aware
+  (`tomllib`, never substring grep): required name/main/compatibility_date/
+  build command, exactly one active D1 `DB` binding with a UUID
+  `database_id`, non-empty syntactically valid cron triggers, `[vars]`
+  `INIT_CODE_HASH` equal to the verified core hash, and every factory
+  either explicitly disabled (zero address) or a valid non-zero address
+  with a valid HTTPS RPC URL; `scripts/deploy_worker.sh` runs the
+  `--deploy-profile` gate before `wrangler deploy` and refuses
+  `--env`/`--var`/`--config` overrides that would bypass it, and the gate
+  rejects placeholder D1 ids and all-zero factories. Live deploy proof
+  still needs Sohail's Cloudflare credentials, real D1 id and deployed
+  testnet factories, so C7 stays `[OPEN]` → `ci_wrangler_binding_probe`
 
 ### C8. Auth separation and rate limiting `[OPEN]`
 - **Requires:** `C8.R1`: `API_AUTH_TOKEN` never defaults to the admin token;
