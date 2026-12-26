@@ -176,7 +176,6 @@ def main() -> int:
 
     claim_sql = sql_const("CLAIM_CONFIRMED_SQL")
     create_sql = sql_const("CREATE_BATCH_SQL")
-    pin_sql = sql_const("PIN_IDEMPOTENCY_KEY_SQL")
 
     # inv-1 becomes confirmed; a second confirmed invoice joins it.
     conn.execute(
@@ -195,7 +194,10 @@ def main() -> int:
     def new_batch():
         cur = ex(create_sql, 84532, 1700000000)
         row = cur.fetchone()
-        ex(pin_sql, row[0])
+        key = conn.execute(
+            "SELECT idempotency_key FROM sweep_batches WHERE id = ?", (row[0],)
+        ).fetchone()[0]
+        assert key == row[0], f"batch creation must persist its idempotency key: {key}"
         return row[0]
 
     batch_a = new_batch()
