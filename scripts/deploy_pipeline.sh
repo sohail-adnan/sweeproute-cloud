@@ -115,6 +115,21 @@ sys.exit(0 if valid else 1)
   exit 1
 fi
 
+# --- 2b. Optional Worker secret sync from the vault (C22.E5). -----------
+# When the GitHub Environment vault holds API_AUTH_TOKEN / ADMIN_AUTH_TOKEN,
+# sync them into the Worker secret store so authenticated/admin proof never
+# depends on a token known to nobody. Names only in logs; values via stdin.
+if [ "$MODE" = "deploy" ]; then
+  for name in API_AUTH_TOKEN ADMIN_AUTH_TOKEN; do
+    if [ -n "${!name:-}" ]; then
+      printf '%s' "${!name}" | (cd "$WORKER_DIR" && wrangler secret put "$name" >/dev/null)
+      echo "OK: synced Worker secret NAME $name from vault (value not shown)"
+    else
+      echo "NOTE: $name not in vault; existing Worker secret left unchanged"
+    fi
+  done
+fi
+
 # --- 3. Deploy-profile gate incl. Worker secret-name attestation. --------
 # deploy_worker.sh re-runs this at deploy time; running it here fails a
 # dry-run/check dispatch early, before D1 is touched.
@@ -217,7 +232,8 @@ health_ok() {
 import json, sys
 try:
     health = json.load(sys.stdin)
-    valid = health.get("status") == "ok" and type(health.get("signingKeysHeld")) is int and health["signingKeysHeld"] == 0
+    # C20: unauthenticated /health is exactly the minimal body.
+    valid = health == {"status": "ok"}
 except Exception:
     valid = False
 sys.exit(0 if valid else 1)

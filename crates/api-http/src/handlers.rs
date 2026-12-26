@@ -14,8 +14,8 @@ use sweeproute_core::{find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
-    terms_from_snapshot, BuiltTerms, FeePreviewReq, PredictReq, SweepItemInput, SweepManyReq,
-    SweepReq,
+    terms_from_snapshot, validate_webhook_input, BuiltTerms, CreateInvoiceReq, FeePreviewReq,
+    PredictReq, SweepItemInput, SweepManyReq, SweepReq,
 };
 
 use crate::helpers::init_hash;
@@ -100,9 +100,13 @@ pub(crate) async fn fee_preview(
 pub(crate) async fn create_invoice(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    ValidatedJson(body): ValidatedJson<PredictReq>,
+    ValidatedJson(body): ValidatedJson<CreateInvoiceReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
+    // Webhook destination validated before any row is written (C22.E1).
+    let webhook =
+        validate_webhook_input(body.webhook_url.as_deref(), body.webhook_secret.as_deref())
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     // Merchant-key idempotency (C10): invalid key rejected before any row.
     let mut key_values = headers.get_all("idempotency-key").iter();
     let raw_key = match (key_values.next(), key_values.next()) {
@@ -166,6 +170,7 @@ pub(crate) async fn create_invoice(
                             idempotency_key
                                 .as_deref()
                                 .map(|key| (key, fingerprint.as_str())),
+                            webhook.as_ref(),
                         )
                         .await
                         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
@@ -198,6 +203,7 @@ pub(crate) async fn create_invoice(
             idempotency_key
                 .as_deref()
                 .map(|key| (key, fingerprint.as_str())),
+            webhook.as_ref(),
         )
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?

@@ -445,6 +445,7 @@ impl PgStore {
         &self,
         snapshot: &PersistedInvoiceTerms,
         idempotency: Option<(&str, &str)>,
+        webhook: Option<&sweeproute_fee_terms::WebhookInput>,
     ) -> Result<Result<(PersistedInvoiceTerms, bool), String>, sqlx::Error> {
         if let Some((key, fingerprint)) = idempotency {
             if let Some((existing, stored_fingerprint)) =
@@ -469,8 +470,9 @@ impl PgStore {
                 id, chain_id, order_id, deposit_address, recipient, operator_collector,
                 token_address, token_decimals, expected_amount,
                 flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
-                policy_epoch, policy_source, salt, idempotency_key, request_fingerprint
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                policy_epoch, policy_source, salt, idempotency_key, request_fingerprint,
+                webhook_url, webhook_secret
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
              ON CONFLICT (chain_id, order_id) DO NOTHING
              RETURNING chain_id, order_id, deposit_address, recipient, operator_collector,
                        token_address, token_decimals, expected_amount, received_amount, status,
@@ -494,6 +496,8 @@ impl PgStore {
         .bind(&snapshot.salt)
         .bind(key)
         .bind(fingerprint)
+        .bind(webhook.map(|w| w.url.as_str()))
+        .bind(webhook.map(|w| w.secret.as_str()))
         .fetch_optional(&self.pool)
         .await;
         let row = match insert {

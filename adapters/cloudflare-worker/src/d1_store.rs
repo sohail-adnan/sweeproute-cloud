@@ -226,3 +226,103 @@ pub(crate) async fn attach_idempotency_key(
     }
     Err((code, msg))
 }
+
+/// Atomically upsert a fee policy and append its audit row (C22.E2),
+/// mirroring the Axum/PostgreSQL adapter: validated against protocol
+/// caps, epoch monotonicity enforced by the D1 trigger, both writes in
+/// one D1 batch transaction so a policy never changes without audit.
+pub(crate) async fn upsert_policy(
+    env: &Env,
+    policy: &FeePolicyConfig,
+    actor: &str,
+    reason: Option<&str>,
+) -> std::result::Result<(), (u16, String)> {
+    policy.validate().map_err(|e| (400, e.to_string()))?;
+    let existing = load_policy(
+        env,
+        policy.chain_id,
+        &policy.operator_collector,
+        &policy.recipient,
+    )
+    .await?;
+    if let Some(old) = &existing {
+        if policy.epoch <= old.epoch {
+            return Err((
+                400,
+                format!(
+                    "policy epoch {} must exceed stored epoch {}",
+                    policy.epoch, old.epoch
+                ),
+            ));
+        }
+    }
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let id = format!(
+        "{}-{}-{}",
+        policy.chain_id,
+        policy.operator_collector.to_ascii_lowercase(),
+        policy.recipient.to_ascii_lowercase()
+    );
+    let upsert = db
+        .prepare(
+            "INSERT INTO fee_policies (id, chain_id, operator_collector, recipient, \
+                    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, epoch, \
+                    updated_by, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now')) \
+             ON CONFLICT (chain_id, operator_collector, recipient) DO UPDATE SET \
+                    flat_fee_usd_micros = excluded.flat_fee_usd_micros, \
+                    platform_fee_bps = excluded.platform_fee_bps, \
+                    operator_fee_bps = excluded.operator_fee_bps, \
+                    epoch = excluded.epoch, \
+                    updated_by = excluded.updated_by, \
+                    updated_at = datetime('now')",
+        )
+        .bind(&[
+            id.into(),
+            (policy.chain_id as f64).into(),
+            policy.operator_collector.clone().into(),
+            policy.recipient.clone().into(),
+            (policy.flat_fee_usd_micros as f64).into(),
+            (policy.platform_fee_bps as f64).into(),
+            (policy.operator_fee_bps as f64).into(),
+            (policy.epoch as f64).into(),
+            actor.into(),
+        ])
+        .map_err(|e| (500, e.to_string()))?;
+    let old_flat = existing.as_ref().map(|o| o.flat_fee_usd_micros as f64);
+    let old_plat = existing.as_ref().map(|o| o.platform_fee_bps as f64);
+    let old_op = existing.as_ref().map(|o| o.operator_fee_bps as f64);
+    let audit = db
+        .prepare(
+            "INSERT INTO fee_policy_audit_log (chain_id, operator_collector, recipient, \
+                    old_flat_usd_micros, new_flat_usd_micros, old_platform_bps, \
+                    new_platform_bps, old_operator_bps, new_operator_bps, actor, reason) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        )
+        .bind(&[
+            (policy.chain_id as f64).into(),
+            policy.operator_collector.clone().into(),
+            policy.recipient.clone().into(),
+            old_flat
+                .map(Into::into)
+                .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+            (policy.flat_fee_usd_micros as f64).into(),
+            old_plat
+                .map(Into::into)
+                .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+            (policy.platform_fee_bps as f64).into(),
+            old_op
+                .map(Into::into)
+                .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+            (policy.operator_fee_bps as f64).into(),
+            actor.into(),
+            reason
+                .map(Into::into)
+                .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+        ])
+        .map_err(|e| (500, e.to_string()))?;
+    db.batch(vec![upsert, audit])
+        .await
+        .map_err(|e| (500, format!("policy upsert failed: {e}")))?;
+    Ok(())
+}

@@ -23,6 +23,11 @@ use sweeproute_sweep::{
     RELEASE_INVOICES_SQL, REVERT_BATCH_SQL,
 };
 
+/// Permanent explicit outbound identity (C22.E4): edge bot filters have
+/// rejected runtime-default user agents in front of the relayer tunnel,
+/// so every relayer submission (and webhook) carries this in code.
+pub(crate) const RELAYER_USER_AGENT: &str = "sweeproute-cloud-worker/1.0";
+
 const BATCH_COLS: &str = "id, chain_id, idempotency_key, invoice_ids, calldata, tx_hash, status, \
                           attempts, last_error, created_at_unix, updated_at_unix";
 const INVOICE_COLS: &str = "id, chain_id, order_id, recipient, operator_collector, token_address, \
@@ -393,6 +398,7 @@ impl Relayer for HttpRelayer {
         let headers = Headers::new();
         let setup = (|| -> Result<()> {
             headers.set("Content-Type", "application/json")?;
+            headers.set("User-Agent", RELAYER_USER_AGENT)?;
             headers.set("Authorization", &format!("Bearer {}", self.auth_token))?;
             headers.set("Idempotency-Key", &req.idempotency_key)?;
             Ok(())
@@ -572,4 +578,16 @@ pub(crate) async fn list_sweeps(env: &Env) -> Result<serde_json::Value> {
         }
     }
     Ok(serde_json::json!({ "sweeps": batches }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RELAYER_USER_AGENT;
+
+    #[test]
+    fn test_relayer_user_agent_is_permanent_browser_safe() {
+        assert_eq!(RELAYER_USER_AGENT, "sweeproute-cloud-worker/1.0");
+        assert!(!RELAYER_USER_AGENT.to_ascii_lowercase().contains("python"));
+        assert!(!RELAYER_USER_AGENT.is_empty());
+    }
 }

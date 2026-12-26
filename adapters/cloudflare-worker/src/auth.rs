@@ -24,6 +24,73 @@ use sweeproute_core::evm::parse_address;
 use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
 use worker::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdminAuth {
+    Authorized,
+    Forbidden,
+    NotConfigured,
+}
+
+/// Pure admin-auth decision (C22.E2): only a distinct, non-empty
+/// `ADMIN_AUTH_TOKEN` authorises admin routes. The API token never does,
+/// an unset admin secret fails closed, and an admin secret accidentally
+/// set equal to the API secret is refused rather than silently merging
+/// the two roles (C8).
+pub(crate) fn admin_auth_decision(
+    presented: &str,
+    admin_secret: Option<&str>,
+    api_secret: Option<&str>,
+) -> AdminAuth {
+    let Some(admin) = admin_secret.filter(|s| !s.is_empty()) else {
+        return AdminAuth::NotConfigured;
+    };
+    if api_secret.is_some_and(|api| !api.is_empty() && api == admin) {
+        return AdminAuth::NotConfigured;
+    }
+    if constant_time_eq_secret(presented, &SecretString::from(admin.to_string())) {
+        AdminAuth::Authorized
+    } else {
+        AdminAuth::Forbidden
+    }
+}
+
+fn presented_bearer(req: &Request) -> String {
+    let header = req
+        .headers()
+        .get("authorization")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    header.strip_prefix("Bearer ").unwrap_or("").to_string()
+}
+
+fn rate_limit_bucket(token: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (!token.is_empty()).hash(&mut hasher);
+    token.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only.
+pub(crate) fn check_admin_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
+    let token = presented_bearer(req);
+    if rate_limited(&rate_limit_bucket(&token)) {
+        return Err((429, "rate limit exceeded".to_string()));
+    }
+    let admin = env.secret("ADMIN_AUTH_TOKEN").ok().map(|s| s.to_string());
+    let api = env.secret("API_AUTH_TOKEN").ok().map(|s| s.to_string());
+    match admin_auth_decision(&token, admin.as_deref(), api.as_deref()) {
+        AdminAuth::Authorized => Ok(()),
+        AdminAuth::Forbidden => Err((401, "invalid admin bearer token".to_string())),
+        AdminAuth::NotConfigured => Err((
+            503,
+            "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
+        )),
+    }
+}
+
 pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
     let expected = env
         .secret("API_AUTH_TOKEN")

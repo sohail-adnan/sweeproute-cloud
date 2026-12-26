@@ -13,6 +13,7 @@
 //! policy change never alters an existing invoice.
 
 use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_core::FeePolicyConfig;
 use sweeproute_core::{
     cors::{CorsAllowlist, CorsDecision},
     find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
@@ -20,9 +21,10 @@ use sweeproute_core::{
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
     ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint,
-    invoice_response, parse_caller_addresses, predict_response, terms_from_snapshot, BuiltTerms,
-    CallerTerms, FeePreviewReq, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq,
-    SweepItemInput, SweepManyReq, SweepReq,
+    invoice_response, parse_caller_addresses, predict_response, terms_from_snapshot,
+    validate_webhook_input, volume_tier_policy, BuiltTerms, CallerTerms, CreateInvoiceReq,
+    FeePreviewReq, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq, SweepItemInput,
+    SweepManyReq, SweepReq,
 };
 use worker::*;
 
@@ -100,14 +102,14 @@ fn idempotency_response(
 mod auth;
 mod validation;
 
-use auth::{check_auth, resolve_factory, resolve_token};
+use auth::{check_admin_auth, check_auth, resolve_factory, resolve_token};
 use validation::{err_field_json, read_json_body};
 
 mod d1_store;
 
 use d1_store::{
     attach_idempotency_key, load_invoice_by_chain_order, load_invoice_by_idempotency_key,
-    load_invoice_by_salt, load_policy, InvoiceRow, INVOICE_COLUMNS,
+    load_invoice_by_salt, load_policy, upsert_policy, InvoiceRow, INVOICE_COLUMNS,
 };
 
 async fn attach_key_or_resolve_race(
@@ -260,7 +262,14 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         return ok_json(&env, &serde_json::json!({ "status": "ok" }));
     }
 
-    if let Err((code, msg)) = check_auth(&req, &env) {
+    // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
+    // (C22.E2); every other authenticated route uses API_AUTH_TOKEN.
+    let auth_result = if req.path().starts_with("/admin/") {
+        check_admin_auth(&req, &env)
+    } else {
+        check_auth(&req, &env)
+    };
+    if let Err((code, msg)) = auth_result {
         return err_json(&env, code, msg);
     }
 
@@ -387,6 +396,102 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             }
         }
 
+        (Method::Get, "/admin/policies") => {
+            let url = match req.url() {
+                Ok(u) => u,
+                Err(e) => return err_json(&env, 400, format!("invalid URL: {e}")),
+            };
+            let param = |name: &str| {
+                url.query_pairs()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.into_owned())
+            };
+            let chain_id: u64 = match param("chainId").and_then(|v| v.parse().ok()) {
+                Some(c) => c,
+                None => return err_json(&env, 400, "chainId query parameter is required"),
+            };
+            if find_chain(chain_id).is_none() {
+                return err_json(&env, 400, format!("unsupported chainId: {chain_id}"));
+            }
+            let operator = match param("operatorCollector")
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(s) => match parse_address(s) {
+                    Ok(a) => format_eip55(&a),
+                    Err(e) => return err_json(&env, 400, e.to_string()),
+                },
+                None => {
+                    return err_json(&env, 400, "operatorCollector query parameter is required")
+                }
+            };
+            let recipient = match param("recipient")
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(s) => match parse_address(s) {
+                    Ok(a) => format_eip55(&a),
+                    Err(e) => return err_json(&env, 400, e.to_string()),
+                },
+                None => format_eip55(&ZERO_ADDRESS),
+            };
+            match load_policy(&env, chain_id, &operator, &recipient).await {
+                Ok(found) => ok_json(
+                    &env,
+                    &serde_json::json!({
+                        "policy": found
+                            .unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id))
+                    }),
+                ),
+                Err((code, msg)) => err_json(&env, code, msg),
+            }
+        }
+
+        (Method::Put, "/admin/policies") => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct UpsertPolicyReq {
+                policy: FeePolicyConfig,
+                #[serde(default)]
+                reason: Option<String>,
+                #[serde(default)]
+                previous_day_settled_volume_usd_micros: Option<u64>,
+            }
+            // Same shared C21 validation as every other write route:
+            // sanitized 400 fieldErrors, never raw serde errors.
+            let body: UpsertPolicyReq = match read_json_body(&mut req, &env).await? {
+                Ok(b) => b,
+                Err(resp) => return Ok(resp),
+            };
+            if find_chain(body.policy.chain_id).is_none() {
+                return err_json(
+                    &env,
+                    400,
+                    format!("unsupported chainId: {}", body.policy.chain_id),
+                );
+            }
+            let mut normalized = match body.previous_day_settled_volume_usd_micros {
+                Some(volume) => volume_tier_policy(body.policy, volume),
+                None => body.policy,
+            };
+            normalized.operator_collector = match parse_address(&normalized.operator_collector) {
+                Ok(a) => format_eip55(&a),
+                Err(e) => return err_json(&env, 400, e.to_string()),
+            };
+            normalized.recipient = match parse_address(&normalized.recipient) {
+                Ok(a) => format_eip55(&a),
+                Err(e) => return err_json(&env, 400, e.to_string()),
+            };
+            // Server-assigned actor, never a self-claimed body field.
+            match upsert_policy(&env, &normalized, "admin-bearer", body.reason.as_deref()).await {
+                Ok(()) => ok_json(
+                    &env,
+                    &serde_json::json!({ "status": "updated", "policy": normalized }),
+                ),
+                Err((code, msg)) => err_json(&env, code, msg),
+            }
+        }
+
         (Method::Get, "/v1/sweeps") => match sweep_phase::list_sweeps(&env).await {
             Ok(v) => ok_json(&env, &v),
             Err(e) => err_json(&env, 500, format!("sweeps list failed: {e}")),
@@ -407,9 +512,19 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         }
 
         (Method::Post, "/v1/invoices") => {
-            let body: PredictReq = match read_json_body(&mut req, &env).await? {
+            let body: CreateInvoiceReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
                 Err(resp) => return Ok(resp),
+            };
+            // Webhook destination validated before any row is written
+            // (C22.E1); the secret is persisted for HMAC delivery and
+            // never returned.
+            let webhook = match validate_webhook_input(
+                body.webhook_url.as_deref(),
+                body.webhook_secret.as_deref(),
+            ) {
+                Ok(w) => w,
+                Err(e) => return err_json(&env, 400, e),
             };
             // Merchant-key idempotency (C10): invalid key rejected 400
             // before any invoice row is written.
@@ -484,6 +599,19 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             if let Err(e) = ensure_invoice_sweepable(body.chain_id, &built) {
                 return err_field_json(&env, "terms.minGrossAmount", e);
             }
+            // Record the creation block for watcher lookback (C22.E3).
+            // RPC failure never blocks creation: NULL falls back to the
+            // cursor-overlap scan.
+            let created_block: Option<u64> = async {
+                let rpc_url = watcher::rpc_url_for_chain(&env, body.chain_id)?;
+                let value =
+                    watcher::worker_rpc_call(&rpc_url, "eth_blockNumber", serde_json::json!([]))
+                        .await
+                        .ok()?;
+                let hex = value.as_str()?;
+                u64::from_str_radix(hex.strip_prefix("0x")?, 16).ok()
+            }
+            .await;
             let snap = &built.snapshot;
             let db = env.d1("DB")?;
             let stmt = db.prepare(
@@ -491,8 +619,8 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                         operator_collector, token_address, token_decimals, expected_amount, \
                         flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, \
                         policy_epoch, policy_source, salt, idempotency_key, \
-                        request_fingerprint) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
+                        request_fingerprint, webhook_url, webhook_secret, created_block) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20) \
                  ON CONFLICT (chain_id, order_id) DO NOTHING",
             );
             let bound = match stmt.bind(&[
@@ -517,6 +645,18 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 },
                 match &idempotency_key {
                     Some(_) => fingerprint.clone().into(),
+                    None => wasm_bindgen::JsValue::NULL,
+                },
+                match &webhook {
+                    Some(w) => w.url.clone().into(),
+                    None => wasm_bindgen::JsValue::NULL,
+                },
+                match &webhook {
+                    Some(w) => w.secret.clone().into(),
+                    None => wasm_bindgen::JsValue::NULL,
+                },
+                match created_block {
+                    Some(b) => (b as f64).into(),
                     None => wasm_bindgen::JsValue::NULL,
                 },
             ]) {

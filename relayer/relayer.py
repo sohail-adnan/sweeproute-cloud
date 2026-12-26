@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""SweepRoute testnet gas-only relayer. Stdlib only, no dependencies.
+
+Fail-closed rules (docs/RELAYER-TESTNET.md, cloud PR #73):
+- Bearer RELAYER_AUTH_TOKEN mandatory, constant-time compare.
+- Allowlist only: chainId 84532, to == BASE_SEPOLIA_FACTORY, value "0",
+  calldata selector sweepMany 0xde7b4662, 1..50 items, minNetAmount > 0.
+- Persistent SQLite idempotency: row (key, payload hash, nonce, signed raw
+  tx, tx hash) inserted BEFORE broadcast. Replay of same key+payload returns
+  the same tx hash and at most rebroadcasts the identical signed raw tx
+  (same nonce/hash, cannot double-spend). Same key, different payload = 409.
+- One signer, submissions serialised by a lock; nonce reconciled with
+  eth_getTransactionCount(pending) and the store.
+- Gas capped; testnet only. Secrets come from env (Coolify vault) only and
+  are never logged. Health returns no address/balance detail.
+"""
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+import urllib.request
+
+CHAIN_ID = 84532
+SELECTOR = "0xde7b4662"
+WORDS_PER_ITEM = 10
+MAX_BODY = 64 * 1024
+MAX_GAS_LIMIT = 1_500_000
+MAX_FEE_WEI = int(os.environ.get("MAX_FEE_GWEI", "2")) * 10**9
+# Permanent explicit outbound identity (C22.E4): public RPC edge filters
+# reject the Python default user agent with HTTP 403.
+USER_AGENT = "sweeproute-relayer/1.0"
+
+# --- Keccak-256 (pure python; hashlib.sha3_256 is NIST SHA-3, not Keccak) ---
+_RC = [0x0000000000000001,0x0000000000008082,0x800000000000808A,0x8000000080008000,
+0x000000000000808B,0x0000000080000001,0x8000000080008081,0x8000000000008009,
+0x000000000000008A,0x0000000000000088,0x0000000080008009,0x000000008000000A,
+0x000000008000808B,0x800000000000008B,0x8000000000008089,0x8000000000008003,
+0x8000000000008002,0x8000000000000080,0x000000000000800A,0x800000008000000A,
+0x8000000080008081,0x8000000000008080,0x0000000080000001,0x8000000080008008]
+_R = [[0,36,3,41,18],[1,44,10,45,2],[62,6,43,15,61],[28,55,25,21,56],[27,20,39,8,14]]
+_M = (1 << 64) - 1
+def _rol(x, n): return ((x << n) | (x >> (64 - n))) & _M if n else x
+def _keccak_f(a):
+    for rc in _RC:
+        c = [a[x] ^ a[x+5] ^ a[x+10] ^ a[x+15] ^ a[x+20] for x in range(5)]
+        d = [c[(x-1) % 5] ^ _rol(c[(x+1) % 5], 1) for x in range(5)]
+        for x in range(5):
+            for y in range(5): a[x+5*y] ^= d[x]
+        b = [0]*25
+        for x in range(5):
+            for y in range(5): b[y + 5*((2*x+3*y) % 5)] = _rol(a[x+5*y], _R[x][y])
+        for x in range(5):
+            for y in range(5):
+                a[x+5*y] = b[x+5*y] ^ ((~b[(x+1) % 5 + 5*y]) & b[(x+2) % 5 + 5*y])
+        a[0] ^= rc
+def keccak256(data: bytes) -> bytes:
+    rate = 136
+    a = [0]*25
+    padded = bytearray(data); padded.append(0x01)
+    while len(padded) % rate != rate - 1: padded.append(0)
+    padded.append(0x80)
+    for off in range(0, len(padded), rate):
+        blk = padded[off:off+rate]
+        for i in range(rate // 8):
+            a[i] ^= int.from_bytes(blk[i*8:(i+1)*8], "little")
+        _keccak_f(a)
+    return b"".join(a[i].to_bytes(8, "little") for i in range(4))
+
+# --- secp256k1 ECDSA, RFC 6979 deterministic k, low-s ---
+_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+_G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+      0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+def _add(p, q):
+    if p is None: return q
+    if q is None: return p
+    if p[0] == q[0] and (p[1] + q[1]) % _P == 0: return None
+    lam = ((3*p[0]*p[0]) * pow(2*p[1], -1, _P) if p == q
+           else (q[1]-p[1]) * pow(q[0]-p[0], -1, _P)) % _P
+    x = (lam*lam - p[0] - q[0]) % _P
+    return (x, (lam*(p[0]-x) - p[1]) % _P)
+def _mul(k, p=_G):
+    r = None
+    while k:
+        if k & 1: r = _add(r, p)
+        p = _add(p, p); k >>= 1
+    return r
+def sign_hash(priv: int, digest: bytes):
+    z = int.from_bytes(digest, "big")
+    bx = priv.to_bytes(32, "big") + (z % _N).to_bytes(32, "big")
+    v, k = b"\x01"*32, b"\x00"*32
+    k = hmac.new(k, v + b"\x00" + bx, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    k = hmac.new(k, v + b"\x01" + bx, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    while True:
+        v = hmac.new(k, v, hashlib.sha256).digest()
+        cand = int.from_bytes(v, "big")
+        if 1 <= cand < _N:
+            rx, ry = _mul(cand)
+            r = rx % _N
+            if r:
+                s = (pow(cand, -1, _N) * (z + r*priv)) % _N
+                if s:
+                    rec = (ry & 1) | (2 if rx >= _N else 0)
+                    if s > _N // 2: s, rec = _N - s, rec ^ 1
+                    return rec, r, s
+        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
+        v = hmac.new(k, v, hashlib.sha256).digest()
+
+def rlp(x) -> bytes:
+    if isinstance(x, int):
+        return rlp(b"" if x == 0 else x.to_bytes((x.bit_length()+7)//8, "big"))
+    if isinstance(x, bytes):
+        if len(x) == 1 and x[0] < 0x80: return x
+        if len(x) <= 55: return bytes([0x80+len(x)]) + x
+        lb = len(x).to_bytes((len(x).bit_length()+7)//8, "big")
+        return bytes([0xB7+len(lb)]) + lb + x
+    payload = b"".join(rlp(i) for i in x)
+    if len(payload) <= 55: return bytes([0xC0+len(payload)]) + payload
+    lb = len(payload).to_bytes((len(payload).bit_length()+7)//8, "big")
+    return bytes([0xF7+len(lb)]) + lb + payload
+
+def build_signed_tx(priv, nonce, max_prio, max_fee, gas, to, data: bytes):
+    fields = [CHAIN_ID, nonce, max_prio, max_fee, gas,
+              bytes.fromhex(to[2:]), 0, data, []]
+    digest = keccak256(b"\x02" + rlp(fields))
+    y_parity, r, s = sign_hash(priv, digest)
+    raw = b"\x02" + rlp(fields + [y_parity, r, s])
+    return raw, "0x" + keccak256(raw).hex()
+
+# --- config / store ---
+def env(name):
+    v = os.environ.get(name, "").strip()
+    if not v: raise SystemExit(f"FATAL: {name} required (vault env only)")
+    return v
+
+class Relayer:
+    def __init__(self):
+        self.rpc = env("RELAYER_RPC_URL")
+        self.factory = env("BASE_SEPOLIA_FACTORY").lower()
+        self.token = env("RELAYER_AUTH_TOKEN")
+        if len(self.token) < 32: raise SystemExit("FATAL: RELAYER_AUTH_TOKEN too short")
+        key = env("RELAYER_PRIVATE_KEY").lower().removeprefix("0x")
+        self.priv = int(key, 16)
+        if not (1 <= self.priv < _N): raise SystemExit("FATAL: bad relayer key")
+        pub = _mul(self.priv)
+        self.address = "0x" + keccak256(pub[0].to_bytes(32,"big") + pub[1].to_bytes(32,"big"))[-20:].hex()
+        db_path = os.environ.get("RELAYER_DB", "/data/relayer.db")
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+        self.db = sqlite3.connect(db_path, check_same_thread=False)
+        self.db.execute("CREATE TABLE IF NOT EXISTS submissions ("
+            "idem_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, "
+            "nonce INTEGER NOT NULL, raw_tx TEXT NOT NULL, tx_hash TEXT NOT NULL, "
+            "created INTEGER NOT NULL)")
+        self.db.commit()
+        self.lock = threading.Lock()
+        self.hits = {}  # ip -> [timestamps], small in-memory rate limit
+
+    def rpc_call(self, method, params):
+        req = urllib.request.Request(self.rpc, method="POST",
+            data=json.dumps({"jsonrpc":"2.0","id":1,"method":method,"params":params}).encode(),
+            headers={"Content-Type":"application/json","User-Agent":USER_AGENT})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            out = json.loads(resp.read())
+        if "error" in out: raise RuntimeError(f"rpc {method}: {out['error'].get('message','error')}")
+        return out["result"]
+
+    def validate(self, payload):
+        if payload.get("chainId") != CHAIN_ID: raise ValueError("chainId not allowlisted")
+        if str(payload.get("to","")).lower() != self.factory: raise ValueError("to not allowlisted")
+        if str(payload.get("value")) != "0": raise ValueError("value must be 0")
+        data = str(payload.get("data","")).lower()
+        if not data.startswith(SELECTOR): raise ValueError("only sweepMany selector")
+        body = data[10:]
+        if len(body) < 128 or len(body) % 64: raise ValueError("malformed calldata")
+        if int(body[0:64],16) != 32: raise ValueError("bad ABI offset")
+        count = int(body[64:128],16)
+        if not (1 <= count <= 50): raise ValueError("bad batch count")
+        if len(body) != (2 + count*WORDS_PER_ITEM)*64: raise ValueError("ABI length mismatch")
+        for i in range(count):
+            word = body[(2 + i*WORDS_PER_ITEM + 9)*64:(2 + i*WORDS_PER_ITEM + 10)*64]
+            if int(word,16) == 0: raise ValueError("minNetAmount == 0")
+        return data
+
+    def submit(self, payload, idem_key):
+        data = self.validate(payload)  # 422 before any store/RPC touch
+        payload_hash = hashlib.sha256(json.dumps(
+            {"chainId":CHAIN_ID,"to":self.factory,"value":"0","data":data},
+            sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            row = self.db.execute("SELECT payload_hash, raw_tx, tx_hash FROM submissions WHERE idem_key=?",
+                                  (idem_key,)).fetchone()
+            if row:
+                if row[0] != payload_hash: return 409, {"error":"idempotency key reused with different payload"}
+                receipt = self.rpc_call("eth_getTransactionReceipt", [row[2]])
+                if receipt is None:
+                    self._broadcast(row[1])  # identical raw tx; same nonce/hash
+                return 200, {"txHash": row[2]}
+            # Pre-broadcast checks; failures here insert nothing (4xx/5xx per class).
+            try:
+                est = int(self.rpc_call("eth_estimateGas",
+                    [{"from":self.address,"to":self.factory,"value":"0x0","data":data}]), 16)
+            except RuntimeError as exc:
+                if "revert" in str(exc).lower():
+                    return 422, {"error":"sweep would revert; nothing broadcast"}
+                raise
+            gas = min(int(est*1.25) + 5000, MAX_GAS_LIMIT)
+            if est > MAX_GAS_LIMIT: return 422, {"error":"gas estimate over cap"}
+            block = self.rpc_call("eth_getBlockByNumber", ["latest", False])
+            base = int(block.get("baseFeePerGas","0x0"), 16)
+            try: prio = int(self.rpc_call("eth_maxPriorityFeePerGas", []), 16)
+            except Exception: prio = 1_000_000
+            prio = min(prio, 10**9)
+            max_fee = min(2*base + prio, MAX_FEE_WEI)
+            if base + prio > MAX_FEE_WEI: return 502, {"error":"gas price over cap; retry same key"}
+            balance = int(self.rpc_call("eth_getBalance", [self.address, "latest"]), 16)
+            if balance < gas * max_fee: return 422, {"error":"relayer gas balance too low"}
+            pending = int(self.rpc_call("eth_getTransactionCount", [self.address, "pending"]), 16)
+            stored = self.db.execute("SELECT MAX(nonce) FROM submissions").fetchone()[0]
+            nonce = max(pending, (stored+1) if stored is not None else 0)
+            raw, tx_hash = build_signed_tx(self.priv, nonce, prio, max_fee, gas,
+                                           self.factory, bytes.fromhex(data[2:]))
+            # Persist BEFORE broadcast: crash/replay can only ever resend this tx.
+            self.db.execute("INSERT INTO submissions VALUES (?,?,?,?,?,?)",
+                            (idem_key, payload_hash, nonce, "0x"+raw.hex(), tx_hash, int(time.time())))
+            self.db.commit()
+            self._broadcast("0x"+raw.hex())
+            return 200, {"txHash": tx_hash}
+
+    def _broadcast(self, raw_tx):
+        try:
+            self.rpc_call("eth_sendRawTransaction", [raw_tx])
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "already known" in msg or "already imported" in msg: return
+            # Ambiguous after possible broadcast -> caller sees 502 (unknown),
+            # replay with same key rebroadcasts the identical raw tx.
+            raise
+
+def make_handler(rel):
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _json(self, code, obj):
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(raw)))
+            self.end_headers(); self.wfile.write(raw)
+        def do_GET(self):
+            if self.path in ("/healthz","/health"):
+                return self._json(200, {"status":"ok","chainId":CHAIN_ID})
+            return self._json(404, {"error":"not found"})
+        def do_POST(self):
+            if self.path != "/submit": return self._json(404, {"error":"not found"})
+            now = time.time()
+            hits = [t for t in rel.hits.get(self.client_address[0],[]) if now-t < 60]
+            if len(hits) >= 30: return self._json(429, {"error":"rate limited"})
+            hits.append(now); rel.hits[self.client_address[0]] = hits
+            if not hmac.compare_digest(self.headers.get("Authorization",""),
+                                       f"Bearer {rel.token}"):
+                return self._json(401, {"error":"unauthorized"})
+            length = int(self.headers.get("Content-Length","0") or 0)
+            if length <= 0 or length > MAX_BODY:
+                return self._json(422, {"error":"bad body size"})
+            try: payload = json.loads(self.rfile.read(length))
+            except Exception: return self._json(422, {"error":"bad json"})
+            idem = self.headers.get("Idempotency-Key","").strip()
+            if not idem or len(idem) > 200:
+                return self._json(422, {"error":"Idempotency-Key required"})
+            if payload.get("idempotencyKey") not in (None, idem):
+                return self._json(422, {"error":"idempotency key mismatch"})
+            try:
+                code, obj = rel.submit(payload, idem)
+                return self._json(code, obj)
+            except ValueError as exc:
+                return self._json(422, {"error":str(exc)})
+            except Exception:
+                return self._json(502, {"error":"broadcast outcome unknown; retry same Idempotency-Key"})
+    return H
+
+if __name__ == "__main__":
+    rel = Relayer()
+    port = int(os.environ.get("PORT","8090"))
+    print(f"sweeproute-relayer-testnet listening :{port} chain {CHAIN_ID}", flush=True)
+    http.server.ThreadingHTTPServer(("0.0.0.0",port), make_handler(rel)).serve_forever()
