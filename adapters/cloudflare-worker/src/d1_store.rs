@@ -74,6 +74,7 @@ pub(crate) struct InvoiceRow {
     policy_epoch: i64,
     policy_source: String,
     salt: String,
+    request_fingerprint: Option<String>,
 }
 
 impl From<InvoiceRow> for PersistedInvoiceTerms {
@@ -102,7 +103,8 @@ impl From<InvoiceRow> for PersistedInvoiceTerms {
 pub(crate) const INVOICE_COLUMNS: &str =
     "chain_id, order_id, deposit_address, recipient, operator_collector, \
     token_address, token_decimals, expected_amount, received_amount, status, \
-    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, policy_epoch, policy_source, salt";
+    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, policy_epoch, policy_source, salt, \
+    request_fingerprint";
 
 pub(crate) async fn load_invoice_by_chain_order(
     env: &Env,
@@ -139,4 +141,52 @@ pub(crate) async fn load_invoice_by_salt(
         .await
         .map_err(|e| (500, e.to_string()))?;
     Ok(row.map(PersistedInvoiceTerms::from))
+}
+
+/// Merchant-key lookup (C10): global unique index under the single-token
+/// deployment; returns the persisted snapshot and its stored fingerprint.
+pub(crate) async fn load_invoice_by_idempotency_key(
+    env: &Env,
+    key: &str,
+) -> std::result::Result<Option<(PersistedInvoiceTerms, Option<String>)>, (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let stmt = db
+        .prepare(&format!(
+            "SELECT {INVOICE_COLUMNS} FROM invoices WHERE idempotency_key = ?1"
+        ))
+        .bind(&[key.into()])
+        .map_err(|e| (500, e.to_string()))?;
+    let row = stmt
+        .first::<InvoiceRow>(None)
+        .await
+        .map_err(|e| (500, e.to_string()))?;
+    Ok(row.map(|r| {
+        let fingerprint = r.request_fingerprint.clone();
+        (PersistedInvoiceTerms::from(r), fingerprint)
+    }))
+}
+
+/// Bind a first-seen merchant key to a pre-existing invoice row.
+pub(crate) async fn attach_idempotency_key(
+    env: &Env,
+    chain_id: u64,
+    order_id: &str,
+    key: &str,
+    fingerprint: &str,
+) -> std::result::Result<(), (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let stmt = db
+        .prepare(
+            "UPDATE invoices SET idempotency_key = ?1, request_fingerprint = ?2 \
+             WHERE chain_id = ?3 AND order_id = ?4 AND idempotency_key IS NULL",
+        )
+        .bind(&[
+            key.into(),
+            fingerprint.into(),
+            (chain_id as f64).into(),
+            order_id.into(),
+        ])
+        .map_err(|e| (500, e.to_string()))?;
+    stmt.run().await.map_err(|e| (500, e.to_string()))?;
+    Ok(())
 }

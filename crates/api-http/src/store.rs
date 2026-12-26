@@ -8,6 +8,9 @@ use sweeproute_fee_terms::PersistedInvoiceTerms;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// `(snapshot, idempotent_replay)` or a conflict message.
+pub type InvoiceCreateResult = Result<(PersistedInvoiceTerms, bool), String>;
+
 /// Storage boundary for the Axum adapter. Production uses PostgreSQL
 /// (`PgStore`); tests drive the real handlers against an in-memory store.
 pub trait CloudStore: Send + Sync {
@@ -18,10 +21,12 @@ pub trait CloudStore: Send + Sync {
         operator_collector: &str,
         recipient: &str,
     ) -> BoxFuture<'_, Result<Option<FeePolicyConfig>, String>>;
+    /// Returns `(snapshot, idempotent_replay)`.
     fn create_invoice(
         &self,
         snapshot: &PersistedInvoiceTerms,
-    ) -> BoxFuture<'_, Result<Result<PersistedInvoiceTerms, String>, String>>;
+        idempotency: Option<(&str, &str)>,
+    ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>>;
     fn get_invoice_by_salt(
         &self,
         salt: &str,
@@ -69,12 +74,18 @@ impl CloudStore for PgStore {
     fn create_invoice(
         &self,
         snapshot: &PersistedInvoiceTerms,
-    ) -> BoxFuture<'_, Result<Result<PersistedInvoiceTerms, String>, String>> {
+        idempotency: Option<(&str, &str)>,
+    ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>> {
         let snapshot = snapshot.clone();
+        let idempotency = idempotency.map(|(k, f)| (k.to_string(), f.to_string()));
         Box::pin(async move {
-            PgStore::create_invoice(self, &snapshot)
-                .await
-                .map_err(|e| e.to_string())
+            PgStore::create_invoice(
+                self,
+                &snapshot,
+                idempotency.as_ref().map(|(k, f)| (k.as_str(), f.as_str())),
+            )
+            .await
+            .map_err(|e| e.to_string())
         })
     }
     fn get_invoice_by_salt(

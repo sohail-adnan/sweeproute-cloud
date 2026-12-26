@@ -19,10 +19,10 @@ use sweeproute_core::{
 use sweeproute_evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
-    ensure_invoice_sweepable, fee_preview_response, invoice_response, parse_caller_addresses,
-    predict_response, terms_from_snapshot, BuiltTerms, CallerTerms, FeePreviewReq,
-    InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq, SweepItemInput, SweepManyReq,
-    SweepReq,
+    ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint,
+    invoice_response, parse_caller_addresses, predict_response, terms_from_snapshot, BuiltTerms,
+    CallerTerms, FeePreviewReq, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq,
+    SweepItemInput, SweepManyReq, SweepReq,
 };
 use worker::*;
 
@@ -59,63 +59,15 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
     Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
 }
 
-fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
-    let expected = env
-        .secret("API_AUTH_TOKEN")
-        .ok()
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (503, "API_AUTH_TOKEN secret not configured".to_string()))?;
-    let header = req
-        .headers()
-        .get("authorization")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let token = header.strip_prefix("Bearer ").unwrap_or("");
-    if token.len() != expected.len()
-        || token
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            != 0
-    {
-        return Err((401, "invalid bearer token".to_string()));
-    }
-    Ok(())
-}
+mod auth;
 
-fn env_non_zero(env: &Env, key: &str) -> Option<String> {
-    env.var(key).ok().map(|v| v.to_string()).filter(|s| {
-        !s.trim().is_empty() && !s.trim().chars().all(|c| c == '0' || c == 'x' || c == 'X')
-    })
-}
-
-fn resolve_factory(env: &Env, chain_id: u64) -> std::result::Result<[u8; 20], (u16, String)> {
-    let chain =
-        find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
-    let raw = env_non_zero(env, chain.factory_env_var)
-        .ok_or_else(|| (503, format!("factory not pinned for chainId {chain_id}")))?;
-    parse_address(&raw).map_err(|e| (500, e))
-}
-
-fn resolve_token(env: &Env, chain_id: u64) -> std::result::Result<([u8; 20], u8), (u16, String)> {
-    let chain =
-        find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
-    let token_str = if !chain.token_address.is_empty() {
-        chain.token_address.to_string()
-    } else {
-        env_non_zero(env, "BSC_TESTNET_USDT")
-            .ok_or_else(|| (503, format!("pinned token missing for chainId {chain_id}")))?
-    };
-    let token = parse_address(&token_str).map_err(|e| (500, e))?;
-    Ok((token, chain.token_decimals))
-}
+use auth::{check_auth, resolve_factory, resolve_token};
 
 mod d1_store;
 
 use d1_store::{
-    load_invoice_by_chain_order, load_invoice_by_salt, load_policy, InvoiceRow, INVOICE_COLUMNS,
+    attach_idempotency_key, load_invoice_by_chain_order, load_invoice_by_idempotency_key,
+    load_invoice_by_salt, load_policy, InvoiceRow, INVOICE_COLUMNS,
 };
 
 /// Resolve caller identity fields against the one fee-terms source: look up
@@ -385,6 +337,16 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(b) => b,
                 Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
+            // Merchant-key idempotency (C10): invalid key rejected 400
+            // before any invoice row is written.
+            let raw_key = req.headers().get("idempotency-key").ok().flatten();
+            let idempotency_key =
+                match sweeproute_core::invoice_idempotency::validate_idempotency_key(
+                    raw_key.as_deref(),
+                ) {
+                    Ok(k) => k,
+                    Err(e) => return err_json(&env, 400, e),
+                };
             let (_factory, built) = match build_from_caller(&env, body.chain_id, &body.terms).await
             {
                 Ok(v) => v,
@@ -393,6 +355,35 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             if let Err(e) = ensure_invoice_sweepable(body.chain_id, &built) {
                 return err_json(&env, 400, e);
             }
+            let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
+            if let Some(key) = idempotency_key.as_deref() {
+                match load_invoice_by_idempotency_key(&env, key).await {
+                    Ok(Some((existing, stored_fingerprint))) => {
+                        return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                            stored_fingerprint.as_deref(),
+                            &fingerprint,
+                        ) {
+                            sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+                                let mut value = invoice_response(&existing);
+                                if let Some(obj) = value.as_object_mut() {
+                                    obj.insert(
+                                        "idempotentReplay".to_string(),
+                                        serde_json::json!(true),
+                                    );
+                                }
+                                ok_json(&env, &value)
+                            }
+                            _ => err_json(
+                                &env,
+                                409,
+                                "Idempotency-Key already used with a different payload",
+                            ),
+                        };
+                    }
+                    Ok(None) => {}
+                    Err((code, msg)) => return err_json(&env, code, msg),
+                }
+            }
             // Idempotent per (chainId, orderId): an existing invoice is
             // returned with its persisted terms unchanged, even if the
             // policy has since changed.
@@ -400,7 +391,57 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(existing) => match decide_invoice_creation(existing.as_ref(), &built.snapshot) {
                     InvoiceCreateDecision::ReturnExisting => match existing {
                         Some(existing) => {
-                            return ok_json(&env, &invoice_response(&existing));
+                            if let Some(key) = idempotency_key.as_deref() {
+                                if let Err((code, msg)) = attach_idempotency_key(
+                                    &env,
+                                    body.chain_id,
+                                    &existing.order_id,
+                                    key,
+                                    &fingerprint,
+                                )
+                                .await
+                                {
+                                    // Key race: another invoice owns the key.
+                                    match load_invoice_by_idempotency_key(&env, key).await {
+                                        Ok(Some((key_existing, stored_fingerprint)))
+                                            if key_existing.salt != existing.salt =>
+                                        {
+                                            return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                                                stored_fingerprint.as_deref(),
+                                                &fingerprint,
+                                            ) {
+                                                sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+                                                    let mut value =
+                                                        invoice_response(&key_existing);
+                                                    if let Some(obj) = value.as_object_mut() {
+                                                        obj.insert(
+                                                            "idempotentReplay".to_string(),
+                                                            serde_json::json!(true),
+                                                        );
+                                                    }
+                                                    ok_json(&env, &value)
+                                                }
+                                                _ => err_json(
+                                                    &env,
+                                                    409,
+                                                    "Idempotency-Key already used with a different payload",
+                                                ),
+                                            };
+                                        }
+                                        _ => return err_json(&env, code, msg),
+                                    }
+                                }
+                            }
+                            let mut value = invoice_response(&existing);
+                            if idempotency_key.is_some() {
+                                if let Some(obj) = value.as_object_mut() {
+                                    obj.insert(
+                                        "idempotentReplay".to_string(),
+                                        serde_json::json!(true),
+                                    );
+                                }
+                            }
+                            return ok_json(&env, &value);
                         }
                         None => {
                             return err_json(&env, 500, "existing invoice vanished");
@@ -419,8 +460,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 "INSERT INTO invoices (id, chain_id, order_id, deposit_address, recipient, \
                         operator_collector, token_address, token_decimals, expected_amount, \
                         flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, \
-                        policy_epoch, policy_source, salt) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                        policy_epoch, policy_source, salt, idempotency_key, \
+                        request_fingerprint) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
                  ON CONFLICT (chain_id, order_id) DO NOTHING",
             );
             let bound = match stmt.bind(&[
@@ -439,11 +481,47 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 (snap.policy_epoch as f64).into(),
                 snap.policy_source.clone().into(),
                 snap.salt.clone().into(),
+                match &idempotency_key {
+                    Some(k) => k.clone().into(),
+                    None => wasm_bindgen::JsValue::NULL,
+                },
+                match &idempotency_key {
+                    Some(_) => fingerprint.clone().into(),
+                    None => wasm_bindgen::JsValue::NULL,
+                },
             ]) {
                 Ok(s) => s,
                 Err(e) => return err_json(&env, 500, e.to_string()),
             };
             if let Err(e) = bound.run().await {
+                // Unique idempotency-key race: replay/conflict, never 500
+                // for a concurrent duplicate (C10.F1).
+                if let Some(key) = idempotency_key.as_deref() {
+                    if let Ok(Some((existing, stored_fingerprint))) =
+                        load_invoice_by_idempotency_key(&env, key).await
+                    {
+                        return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                            stored_fingerprint.as_deref(),
+                            &fingerprint,
+                        ) {
+                            sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+                                let mut value = invoice_response(&existing);
+                                if let Some(obj) = value.as_object_mut() {
+                                    obj.insert(
+                                        "idempotentReplay".to_string(),
+                                        serde_json::json!(true),
+                                    );
+                                }
+                                ok_json(&env, &value)
+                            }
+                            _ => err_json(
+                                &env,
+                                409,
+                                "Idempotency-Key already used with a different payload",
+                            ),
+                        };
+                    }
+                }
                 return err_json(&env, 500, e.to_string());
             }
             // Return the persisted row (covers a concurrent create winning
@@ -451,7 +529,18 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             match load_invoice_by_chain_order(&env, body.chain_id, &snap.order_id).await {
                 Ok(Some(persisted)) => match decide_invoice_creation(Some(&persisted), snap) {
                     InvoiceCreateDecision::Conflict(msg) => err_json(&env, 409, msg),
-                    _ => ok_json(&env, &invoice_response(&persisted)),
+                    _ => {
+                        let mut value = invoice_response(&persisted);
+                        if idempotency_key.is_some() {
+                            if let Some(obj) = value.as_object_mut() {
+                                obj.insert(
+                                    "idempotentReplay".to_string(),
+                                    serde_json::json!(false),
+                                );
+                            }
+                        }
+                        ok_json(&env, &value)
+                    }
                 },
                 Ok(None) => err_json(&env, 500, "invoice insert did not persist"),
                 Err((code, msg)) => err_json(&env, code, msg),
@@ -462,88 +551,11 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     }
 }
 
-fn rpc_url_for_chain(env: &Env, chain_id: u64) -> Option<String> {
-    let key = match chain_id {
-        8453 => "BASE_RPC_URL",
-        84532 => "BASE_SEPOLIA_RPC_URL",
-        56 => "BSC_RPC_URL",
-        97 => "BSC_TESTNET_RPC_URL",
-        _ => return None,
-    };
-    env.var(key)
-        .ok()
-        .map(|v| v.to_string())
-        .filter(|s| !s.trim().is_empty())
-}
+mod watcher;
 
-async fn worker_rpc_call(
-    rpc_url: &str,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<serde_json::Value> {
-    let headers = Headers::new();
-    headers.set("Content-Type", "application/json")?;
-    let body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
-        .to_string();
-    let mut init = RequestInit::new();
-    init.with_method(Method::Post)
-        .with_headers(headers)
-        .with_body(Some(body.into()));
-    let req = Request::new_with_init(rpc_url, &init)?;
-    let mut resp = Fetch::Request(req).send().await?;
-    let val: serde_json::Value = resp.json().await?;
-    if let Some(err) = val.get("error") {
-        return Err(Error::RustError(format!("RPC error ({method}): {err}")));
-    }
-    val.get("result")
-        .cloned()
-        .ok_or_else(|| Error::RustError(format!("RPC missing result ({method})")))
-}
-
-async fn post_hmac_webhook(
-    url: &str,
-    delivery: &sweeproute_core::payment_plane::WebhookEvent,
-) -> Result<()> {
-    // Reject obvious internal/metadata destinations inside Worker as well.
-    let lower = url.to_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://"))
-        || lower.contains("localhost")
-        || lower.contains("127.0.0.1")
-        || lower.contains("169.254.169.254")
-    {
-        return Err(Error::RustError("refusing unsafe webhook URL".to_string()));
-    }
-    let headers = Headers::new();
-    headers.set("Content-Type", "application/json")?;
-    headers.set("X-SweepRoute-Signature", &delivery.signature_header)?;
-    headers.set("X-SweepRoute-Event", &delivery.event_type)?;
-    let mut init = RequestInit::new();
-    init.with_method(Method::Post)
-        .with_headers(headers)
-        .with_body(Some(delivery.payload_json.clone().into()));
-    let req = Request::new_with_init(url, &init)?;
-    let _ = Fetch::Request(req).send().await?;
-    Ok(())
-}
-
-#[derive(serde::Deserialize)]
-struct ScheduledInvoiceRow {
-    id: String,
-    chain_id: i64,
-    deposit_address: String,
-    token_address: String,
-    expected_amount: String,
-    confirmations_required: i64,
-    status: String,
-    webhook_url: Option<String>,
-    webhook_secret: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct ActiveEventRow {
-    amount: String,
-    block_number: i64,
-}
+use watcher::{
+    post_hmac_webhook, rpc_url_for_chain, worker_rpc_call, ActiveEventRow, ScheduledInvoiceRow,
+};
 
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {

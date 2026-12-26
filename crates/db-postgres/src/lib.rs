@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
-use sweeproute_core::{CoreError, FeePolicyConfig};
+use sweeproute_core::{
+    invoice_idempotency::{decide_idempotency, IdempotencyDecision},
+    CoreError, FeePolicyConfig,
+};
 use sweeproute_fee_terms::{decide_invoice_creation, InvoiceCreateDecision, PersistedInvoiceTerms};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -321,20 +324,40 @@ impl PgStore {
             .collect())
     }
     /// Persist an invoice with its resolved fee-terms snapshot. Idempotent
-    /// per `(chain_id, order_id)`: an existing invoice is returned unchanged
-    /// (later policy changes never rewrite it); different identity terms for
-    /// the same order are a conflict (`Ok(Err(..))`).
+    /// per `(chain_id, order_id)` and, when a merchant key is supplied, per
+    /// idempotency key (C10, global unique index under the single-token
+    /// deployment): a replay returns the persisted snapshot unchanged with
+    /// `true`; different identity/payload is a conflict (`Ok(Err(..))`).
     pub async fn create_invoice(
         &self,
         snapshot: &PersistedInvoiceTerms,
-    ) -> Result<Result<PersistedInvoiceTerms, String>, sqlx::Error> {
-        let row = sqlx::query(
+        idempotency: Option<(&str, &str)>,
+    ) -> Result<Result<(PersistedInvoiceTerms, bool), String>, sqlx::Error> {
+        if let Some((key, fingerprint)) = idempotency {
+            if let Some((existing, stored_fingerprint)) =
+                self.get_invoice_by_idempotency_key(key).await?
+            {
+                return Ok(
+                    match decide_idempotency(stored_fingerprint.as_deref(), fingerprint) {
+                        IdempotencyDecision::Replay => Ok((existing, true)),
+                        _ => {
+                            Err("Idempotency-Key already used with a different payload".to_string())
+                        }
+                    },
+                );
+            }
+        }
+        let (key, fingerprint) = match idempotency {
+            Some((k, f)) => (Some(k), Some(f)),
+            None => (None, None),
+        };
+        let insert = sqlx::query(
             "INSERT INTO invoices (
                 id, chain_id, order_id, deposit_address, recipient, operator_collector,
                 token_address, token_decimals, expected_amount,
                 flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
-                policy_epoch, policy_source, salt
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                policy_epoch, policy_source, salt, idempotency_key, request_fingerprint
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
              ON CONFLICT (chain_id, order_id) DO NOTHING
              RETURNING chain_id, order_id, deposit_address, recipient, operator_collector,
                        token_address, token_decimals, expected_amount, received_amount, status,
@@ -356,10 +379,32 @@ impl PgStore {
         .bind(snapshot.policy_epoch as i64)
         .bind(&snapshot.policy_source)
         .bind(&snapshot.salt)
+        .bind(key)
+        .bind(fingerprint)
         .fetch_optional(&self.pool)
-        .await?;
+        .await;
+        let row = match insert {
+            Ok(row) => row,
+            Err(e) => {
+                // Unique idempotency-key race: resolve replay/conflict.
+                if let Some((key, fingerprint)) = idempotency {
+                    if let Some((existing, stored_fingerprint)) =
+                        self.get_invoice_by_idempotency_key(key).await?
+                    {
+                        return Ok(
+                            match decide_idempotency(stored_fingerprint.as_deref(), fingerprint) {
+                                IdempotencyDecision::Replay => Ok((existing, true)),
+                                _ => Err("Idempotency-Key already used with a different payload"
+                                    .to_string()),
+                            },
+                        );
+                    }
+                }
+                return Err(e);
+            }
+        };
         if let Some(row) = row {
-            return Ok(Ok(row_to_snapshot(&row)));
+            return Ok(Ok((row_to_snapshot(&row), false)));
         }
         // Lost the insert race or the invoice already existed: return the
         // persisted snapshot unchanged, or report an identity conflict.
@@ -367,14 +412,73 @@ impl PgStore {
             .get_invoice_by_chain_order(snapshot.chain_id, &snapshot.order_id)
             .await?;
         match decide_invoice_creation(existing.as_ref(), snapshot) {
-            InvoiceCreateDecision::ReturnExisting => Ok(Ok(
-                existing.expect("ReturnExisting implies an existing invoice")
-            )),
+            InvoiceCreateDecision::ReturnExisting => {
+                let Some(existing) = existing else {
+                    return Ok(Err(
+                        "invoice insert conflicted but no existing invoice was found".to_string(),
+                    ));
+                };
+                // Bind a first-seen merchant key to the pre-existing row so
+                // later reuse of the key resolves against this invoice.
+                if let Some((key, fingerprint)) = idempotency {
+                    let attached = sqlx::query(
+                        "UPDATE invoices SET idempotency_key = $1, request_fingerprint = $2
+                         WHERE chain_id = $3 AND order_id = $4 AND idempotency_key IS NULL",
+                    )
+                    .bind(key)
+                    .bind(fingerprint)
+                    .bind(snapshot.chain_id as i64)
+                    .bind(&snapshot.order_id)
+                    .execute(&self.pool)
+                    .await;
+                    if attached.is_err() {
+                        if let Some((key_existing, stored_fingerprint)) =
+                            self.get_invoice_by_idempotency_key(key).await?
+                        {
+                            if key_existing.salt != existing.salt {
+                                return Ok(
+                                    match decide_idempotency(
+                                        stored_fingerprint.as_deref(),
+                                        fingerprint,
+                                    ) {
+                                        IdempotencyDecision::Replay => Ok((key_existing, true)),
+                                        _ => Err(
+                                            "Idempotency-Key already used with a different payload"
+                                                .to_string(),
+                                        ),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(Ok((existing, idempotency.is_some())))
+            }
             InvoiceCreateDecision::Conflict(msg) => Ok(Err(msg)),
             InvoiceCreateDecision::Create => Ok(Err(
                 "invoice insert conflicted but no existing invoice was found".to_string(),
             )),
         }
+    }
+
+    pub async fn get_invoice_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<(PersistedInvoiceTerms, Option<String>)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT chain_id, order_id, deposit_address, recipient, operator_collector,
+                    token_address, token_decimals, expected_amount, received_amount, status,
+                    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
+                    policy_epoch, policy_source, salt, request_fingerprint
+             FROM invoices WHERE idempotency_key = $1",
+        )
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| {
+            let fingerprint: Option<String> = r.get("request_fingerprint");
+            (row_to_snapshot(&r), fingerprint)
+        }))
     }
 
     pub async fn get_invoice_by_chain_order(

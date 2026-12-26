@@ -10,7 +10,10 @@
 //! Zero private keys, zero custody.
 
 use serde::{Deserialize, Serialize};
-use sweeproute_core::{payment_plane::select_effective_policy, FeePolicyConfig};
+use sweeproute_core::{
+    invoice_idempotency::InvoiceCreatePayload, payment_plane::select_effective_policy,
+    FeePolicyConfig,
+};
 use sweeproute_evm::{
     compute_create2_address, derive_salt, format_bytes32, format_eip55, normalize_order_id,
     parse_address, DepositTermsRaw, ZERO_ADDRESS,
@@ -357,6 +360,25 @@ pub fn decide_invoice_creation(
             proposed.chain_id, proposed.order_id
         ))
     }
+}
+
+/// Merchant-key idempotency fingerprint (C10) for a resolved invoice
+/// snapshot: merchant identity fields only, never server-resolved fees.
+pub fn invoice_idempotency_fingerprint(snapshot: &PersistedInvoiceTerms) -> String {
+    let order_id = normalize_order_id(&snapshot.order_id).map_or_else(
+        |_| snapshot.order_id.clone(),
+        |bytes| format_bytes32(&bytes),
+    );
+    InvoiceCreatePayload {
+        chain_id: snapshot.chain_id,
+        order_id: &order_id,
+        recipient: &snapshot.recipient,
+        operator_collector: &snapshot.operator_collector,
+        token_address: &snapshot.token_address,
+        token_decimals: snapshot.token_decimals,
+        expected_amount: snapshot.min_gross_amount.parse().unwrap_or(0),
+    }
+    .fingerprint()
 }
 
 #[cfg(test)]
