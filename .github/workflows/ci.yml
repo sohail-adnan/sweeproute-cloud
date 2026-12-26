@@ -82,8 +82,8 @@ jobs:
             echo "FAIL: stale deleted signer/EIP-712/Private claim found in README.md"
             exit 1
           fi
-          grep -q "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8" adapters/cloudflare-worker/wrangler.toml
-          grep -q "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8" crates/core/src/lib.rs
+          grep -q "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2" adapters/cloudflare-worker/wrangler.toml
+          grep -q "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2" crates/core/src/lib.rs
 
       - name: ci_cargo_test
         run: cargo test --locked -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server

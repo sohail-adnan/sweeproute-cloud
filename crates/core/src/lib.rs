@@ -19,7 +19,7 @@ pub mod payment_plane;
 pub mod webhook_url;
 
 pub const VERIFIED_INIT_CODE_HASH: &str =
-    "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8";
+    "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CoreError {
@@ -275,13 +275,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verified_init_code_hash_matches_contracts_25_combined_pin() {
-        // DO NOT MERGE until sweeproute-contracts#25 lands: this is the
-        // combined #20+#25 hash from contracts PR #25 head 1da9496. If
-        // contracts #27 also lands, re-derive once before merging.
+    fn verified_init_code_hash_matches_final_contracts_pin() {
+        // Final contracts pin supplied 2026-12-26 (supersedes the
+        // contracts #25 combined hash); golden vector in sweeproute-evm
+        // asserts the CREATE2 deposit address derived from this hash.
         assert_eq!(
             VERIFIED_INIT_CODE_HASH,
-            "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8"
+            "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2"
         );
     }
 

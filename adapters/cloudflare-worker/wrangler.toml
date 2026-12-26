@@ -21,7 +21,7 @@ BSC_TESTNET_USDT = ""
 RELAYER_URL = ""
 
 # Verified from `forge test -vv --match-test test_GoldenVector_HardcodedRustParity` (Solc 0.8.24, paris, opt 200)
-INIT_CODE_HASH = "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8"
+INIT_CODE_HASH = "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2"
 
 # Active Cloudflare D1 binding (replace database_id with output of `wrangler d1 create sweeproute-cloud`)
 [[d1_databases]]
