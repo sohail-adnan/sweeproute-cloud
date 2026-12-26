@@ -428,9 +428,10 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   (cloud pin/waiver record), `scripts/check_core_duplication.py`,
   `scripts/verify_contracts.py`
 - **Ensures:** `STD-1`: cloud consumes `sweeproute-core` pinned to the
-  exact revision `6973276c08514d70d8dd02615e8b47ff5c1e1c23`, the same rev
-  node pins; core main moving ahead is a paired node+cloud bump lane,
-  not a one-sided move here; adapters contain no money rules (C13.E1)
+  exact revision `cc2d87caf95ee239d817da146a20d73dc539a291`, the same rev
+  node pins (paired bump from `6973276c08514d70d8dd02615e8b47ff5c1e1c23`
+  merged in PR #93); core main moving ahead is a paired node+cloud bump
+  lane, not a one-sided move here; adapters contain no money rules (C13.E1)
   → `ci_shared_core_consumption_probe`
 - **Ensures:** `STD-2`: constants and the init-code hash pin come only
   from shared core mirroring contracts; cloud re-declares none and the
