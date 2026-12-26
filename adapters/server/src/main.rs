@@ -77,9 +77,7 @@ async fn main() {
         init_code_hash: VERIFIED_INIT_CODE_HASH.to_string(),
         factories,
         pinned_tokens,
-        rate_limiter: Arc::new(std::sync::Mutex::new(
-            sweeproute_core::payment_plane::RateLimiter::new(120, 60),
-        )),
+        rate_limit_burst: 120,
     });
 
     let port: u16 = env::var("PORT")

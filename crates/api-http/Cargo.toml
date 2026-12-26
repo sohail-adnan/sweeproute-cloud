@@ -7,9 +7,11 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+governor.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tower_governor.workspace = true
 tower-http.workspace = true
 sweeproute-core = { path = "../core" }
 sweeproute-db-postgres = { path = "../db-postgres" }
@@ -21,3 +23,4 @@ workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+tower.workspace = true

@@ -1,6 +1,7 @@
 //! Production-handler tests against an in-memory CloudStore.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use axum::{
     extract::State,
@@ -264,6 +265,10 @@ fn stored_policy() -> FeePolicyConfig {
 }
 
 fn test_state(store: Arc<FakeStore>) -> Arc<AppState> {
+    test_state_with_burst(store, 10_000)
+}
+
+fn test_state_with_burst(store: Arc<FakeStore>, rate_limit_burst: u32) -> Arc<AppState> {
     Arc::new(AppState {
         db: store,
         admin_token: "admin-secret".to_string(),
@@ -272,7 +277,7 @@ fn test_state(store: Arc<FakeStore>) -> Arc<AppState> {
         init_code_hash: sweeproute_core::VERIFIED_INIT_CODE_HASH.to_string(),
         factories: HashMap::from([(CHAIN, FACTORY.to_string())]),
         pinned_tokens: HashMap::from([(CHAIN, (TOKEN.to_string(), 6u8))]),
-        rate_limiter: Arc::new(Mutex::new(RateLimiter::new(10_000, 60))),
+        rate_limit_burst,
     })
 }
 
@@ -731,4 +736,70 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     .await;
     assert!(matches!(rejected, Err((StatusCode::BAD_REQUEST, _))));
     assert_eq!(store.invoices.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_tower_governor_429_isolation_and_body_cap() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let state = test_state_with_burst(Arc::new(FakeStore::default()), 2);
+    let app = build_router(state);
+    let get_chains = |token: &str| {
+        Request::builder()
+            .uri("/chains")
+            .header("authorization", format!("{token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    // API key: burst of 2 passes, third is 429.
+    for _ in 0..2 {
+        let resp = app
+            .clone()
+            .oneshot(get_chains("Bearer api-secret"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+    let resp = app
+        .clone()
+        .oneshot(get_chains("Bearer api-secret"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Isolation: a different key (admin) is unaffected.
+    let resp = app
+        .clone()
+        .oneshot(get_chains("Bearer admin-secret"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    // Health is outside the governor.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    // Body cap: >64 KiB is 413 before the handler runs (fresh key bucket).
+    let big = "x".repeat(64 * 1024 + 1);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/predict")
+                .header("authorization", "Bearer admin-secret")
+                .header("content-type", "application/json")
+                .body(Body::from(big))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }

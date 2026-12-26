@@ -1,6 +1,20 @@
 //! Bearer auth and pinned factory/token resolution for the Worker.
 
+use std::cell::RefCell;
+
 use sweeproute_core::find_chain;
+use sweeproute_core::payment_plane::RateLimiter;
+
+thread_local! {
+    /// Best-effort per-isolate rate limit (C8.E2 residual: Cloudflare
+    /// isolates do not share buckets, so this is not a global quota).
+    static RATE_LIMITER: RefCell<RateLimiter> = RefCell::new(RateLimiter::new(120, 60));
+}
+
+fn rate_limited(key: &str) -> bool {
+    let now = worker::Date::now().as_millis() / 1000;
+    RATE_LIMITER.with(|rl| !rl.borrow_mut().allow(key, now))
+}
 use sweeproute_evm::parse_address;
 use worker::*;
 
@@ -18,6 +32,19 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
         .flatten()
         .unwrap_or_default();
     let token = header.strip_prefix("Bearer ").unwrap_or("");
+    // Bucket by a hash of the presented token; never key on, or compare
+    // against, the secret itself before the constant-time check below.
+    let bucket = {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        (!token.is_empty()).hash(&mut hasher);
+        token.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    };
+    if rate_limited(&bucket) {
+        return Err((429, "rate limit exceeded".to_string()));
+    }
     if token.len() != expected.len()
         || token
             .bytes()

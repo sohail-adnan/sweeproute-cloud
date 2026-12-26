@@ -1,7 +1,5 @@
 //! Auth, rate-limit and fee-terms resolution helpers shared by handlers.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::{
     http::{HeaderMap, StatusCode},
     Json,
@@ -25,24 +23,6 @@ pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
             == 0
 }
 
-pub(crate) fn check_rate_limit(state: &AppState, key: &str) -> Result<(), ApiError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let allowed = state
-        .rate_limiter
-        .lock()
-        .is_ok_and(|mut rl| rl.allow(key, now));
-    if !allowed {
-        return Err(api_err(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate limit exceeded",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn check_bearer(headers: &HeaderMap, expected: &str) -> Result<(), ApiError> {
     let token = headers
         .get("authorization")
@@ -63,12 +43,11 @@ pub(crate) fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<()
         .unwrap_or("");
     let api_ok = !state.api_token.is_empty() && ct_eq(token, &state.api_token);
     let admin_ok = !state.admin_token.is_empty() && ct_eq(token, &state.admin_token);
+    // Rate limiting is the tower_governor layer in build_router (per
+    // presented bearer key), not a hand-rolled check here.
     if api_ok || admin_ok {
-        let key = if admin_ok { "admin" } else { "api" };
-        check_rate_limit(state, key)?;
         Ok(())
     } else {
-        check_rate_limit(state, "unauth")?;
         Err(api_err(StatusCode::UNAUTHORIZED, "invalid bearer token"))
     }
 }

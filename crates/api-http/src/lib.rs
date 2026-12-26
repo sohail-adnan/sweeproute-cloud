@@ -12,10 +12,7 @@
 //! resolved terms; calldata by `invoiceId` rebuilds from that snapshot, so a
 //! later policy change never alters an existing invoice.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     http::StatusCode,
@@ -24,10 +21,15 @@ use axum::{
     Json, Router,
 };
 use serde_json::Value;
-use sweeproute_core::{cors::CorsAllowlist, payment_plane::RateLimiter};
+use std::time::Duration;
+
+use sweeproute_core::cors::CorsAllowlist;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 mod cors_middleware;
+mod rate_limit;
 
 use cors_middleware::strict_cors;
 
@@ -61,7 +63,8 @@ pub struct AppState {
     pub init_code_hash: String,
     pub factories: HashMap<u64, String>,
     pub pinned_tokens: HashMap<u64, (String, u8)>,
-    pub rate_limiter: Arc<Mutex<RateLimiter>>,
+    /// Per-bearer-key governor burst (replenishes 120/minute sustained).
+    pub rate_limit_burst: u32,
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -70,8 +73,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // comma-separated `ALLOWED_ORIGIN` value.
     let cors_allowlist = Arc::new(CorsAllowlist::parse(state.allowed_origin.as_deref()));
 
-    Router::new()
-        .route("/health", get(health))
+    let api = Router::new()
         .route("/chains", get(list_chains))
         .route("/predict", post(predict))
         .route("/fee-preview", post(fee_preview))
@@ -91,6 +93,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin", get(admin_html))
         .route("/admin.css", get(admin_css))
         .route("/admin.js", get(admin_js))
+        // Innermost first: per-key governor, 64 KiB body cap, 30 s timeout.
+        // Strict CORS stays outermost (below) so preflights are never
+        // rate-limited or body-capped.
+        .layer(rate_limit::governor_layer(state.rate_limit_burst))
+        .layer(RequestBodyLimitLayer::new(64 * 1024))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(30),
+        ));
+    Router::new()
+        .route("/health", get(health))
+        .merge(api)
         .layer(middleware::from_fn_with_state(cors_allowlist, strict_cors))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
