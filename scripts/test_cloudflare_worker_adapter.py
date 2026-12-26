@@ -86,24 +86,37 @@ def probe_outbound_rpc_and_hmac() -> None:
 
 
 def probe_watcher_fail_closed() -> None:
-    source = (ADAPTER / "lib.rs").read_text(encoding="utf-8")
-    scheduled = source.split("#[event(scheduled)]", 1)[1]
+    # The scheduled handler delegates to watcher::run_payment_watcher; the
+    # fail-closed logic lives in watcher.rs process_chain, not inline in
+    # lib.rs. Probe the production location with ordering checks.
+    lib = (ADAPTER / "lib.rs").read_text(encoding="utf-8")
+    scheduled = lib.split("#[event(scheduled)]", 1)[1]
     require(
-        "event_write_failed" in scheduled and "if event_write_failed" in scheduled,
+        "watcher::run_payment_watcher" in scheduled,
+        "scheduled handler must delegate to the payment watcher",
+    )
+    watcher = (ADAPTER / "watcher.rs").read_text(encoding="utf-8")
+    process = watcher.split("async fn process_chain", 1)[1]
+    write_fail = process.index('"D1 deposit event write failed: {e}"))?;')
+    reconcile = process.index("let mut reconciliations")
+    require(
+        write_fail < reconcile,
         "failed D1 event writes must stop reconciliation",
     )
     require(
-        "let Some(logs) = logs_val.as_array() else" in scheduled,
+        "rpc_logs(&logs)" in process
+        and "malformed eth_getLogs entry" in process,
         "malformed RPC logs must not reconcile against stale D1 events",
     )
     require(
-        "ev.amount.parse::<u128>()" in scheduled
-        and "expected_amount.parse::<u128>()" in scheduled
-        and "confirmations_required <= 0" in scheduled,
+        ".amount" in process
+        and ".parse::<u128>()" in process
+        and "invoice.confirmations_required" in process
+        and ".filter(|confirmations| *confirmations > 0)" in process,
         "invalid payment data must not be coerced into a confirmation",
     )
     require(
-        "scheduled watcher webhook delivery failed" in scheduled,
+        "confirmation webhook failed for invoice" in process,
         "failed webhook sends must be visible without logging secrets or payloads",
     )
     auth = (ADAPTER / "auth.rs").read_text(encoding="utf-8")
@@ -114,7 +127,6 @@ def probe_watcher_fail_closed() -> None:
         and "RateLimiter::new(600, 60)" in auth,
         "Worker rate-limit documentation/caps must remain honest and intact",
     )
-
 
 def main() -> int:
     try:
