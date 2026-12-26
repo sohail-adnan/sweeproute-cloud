@@ -18,6 +18,7 @@ pub(crate) fn api_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": msg.into() })))
 }
 
+#[cfg(test)]
 pub(crate) use sweeproute_core::secret_util::constant_time_eq_str as ct_eq;
 
 pub(crate) fn check_rate_limit(state: &AppState, key: &str) -> Result<(), ApiError> {
