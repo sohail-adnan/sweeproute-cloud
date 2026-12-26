@@ -288,9 +288,38 @@ def check_config(text: str, deploy_profile: bool, verified_hash: str,
 
 
 def self_test(verified_hash: str) -> None:
-    tmpl = WRANGLER_PATH.read_text()
-    tmpl_errs = check_config(tmpl, deploy_profile=False, verified_hash=verified_hash)
+    repo_cfg = WRANGLER_PATH.read_text()
+    tmpl_errs = check_config(repo_cfg, deploy_profile=False, verified_hash=verified_hash)
     require(not tmpl_errs, f"structural check failed on repo wrangler.toml: {tmpl_errs}")
+
+    # Mutation cases below run against a synthetic placeholder template
+    # derived from the committed file, so they keep proving the gate
+    # rejects placeholders even after real (non-secret) deploy values are
+    # committed to wrangler.toml. Every normalization must actually match,
+    # or a renamed/removed var would silently weaken the self-test.
+    def set_var(text: str, key: str, value: str) -> str:
+        mutated, count = re.subn(
+            rf'^{key} = ".*"$', f'{key} = "{value}"', text, count=1, flags=re.MULTILINE
+        )
+        require(count == 1, f"self-test normalization missed {key} in wrangler.toml")
+        return mutated
+
+    tmpl = repo_cfg
+    for key, value in (
+        ("ALLOWED_ORIGIN", ""),
+        ("BASE_FACTORY", ZERO_ADDR),
+        ("BASE_SEPOLIA_FACTORY", ZERO_ADDR),
+        ("BSC_FACTORY", ZERO_ADDR),
+        ("BSC_TESTNET_FACTORY", ZERO_ADDR),
+        ("BSC_TESTNET_USDT", ""),
+        ("RELAYER_URL", ""),
+        ("BASE_RPC_URL", ""),
+        ("BASE_SEPOLIA_RPC_URL", ""),
+        ("BSC_RPC_URL", ""),
+        ("BSC_TESTNET_RPC_URL", ""),
+        ("database_id", ZERO_UUID),
+    ):
+        tmpl = set_var(tmpl, key, value)
 
     dp_errs = "\n".join(check_config(tmpl, deploy_profile=True, verified_hash=verified_hash))
     require("placeholder D1 database_id" in dp_errs, f"missed placeholder D1 id: {dp_errs}")
