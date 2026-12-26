@@ -19,7 +19,7 @@ BSC_TESTNET_USDT = ""
 # Set RELAYER_URL to the relayer HTTPS endpoint and the bearer token via
 # `wrangler secret put RELAYER_AUTH_TOKEN`. Empty = sweep phase skipped,
 # confirmed invoices stay visible unswept (never falsely swept).
-RELAYER_URL = ""
+RELAYER_URL = "https://relayer-testnet.blackbyte.net/submit"
 
 # RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`).
 # Testnet values below are public, keyless endpoints; mainnet stays blank in the testnet phase.
