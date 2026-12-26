@@ -210,12 +210,11 @@ fn scan_start_with_creation(
     pending_created_blocks: &[u64],
 ) -> u64 {
     let base = scan_start(next_block, latest_block);
+    // Caller passes only pending invoices whose one-time lookback has
+    // not yet run (watcher_lookback_done = 0), so age never expires it
+    // and a completed lookback never traps the watcher rescanning.
     let candidate = pending_created_blocks
         .iter()
-        .filter(|created| {
-            next_block.is_none_or(|next| next <= created.saturating_add(1))
-                || created.saturating_add(CREATION_LOOKBACK_BLOCKS) >= latest_block
-        })
         .map(|created| created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
         .min();
     match candidate {
@@ -339,14 +338,14 @@ async fn load_pending_invoices(
         let mut statement = if last_id.is_some() {
             db.prepare(
                 "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                        confirmations_required, status, webhook_url, webhook_secret, created_block \
+                        confirmations_required, status, webhook_url, webhook_secret, created_block, watcher_lookback_done \
                  FROM invoices WHERE status IN ('pending', 'confirming') AND id > ?1 \
                  ORDER BY id LIMIT ?2",
             )
         } else {
             db.prepare(
                 "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                        confirmations_required, status, webhook_url, webhook_secret, created_block \
+                        confirmations_required, status, webhook_url, webhook_secret, created_block, watcher_lookback_done \
                  FROM invoices WHERE status IN ('pending', 'confirming') \
                  ORDER BY id LIMIT ?1",
             )
@@ -463,6 +462,7 @@ async fn process_chain(
     let latest_block = parse_rpc_hex_u64(latest_hex, "blockNumber")?;
     let pending_created: Vec<u64> = invoices
         .iter()
+        .filter(|invoice| invoice.watcher_lookback_done == 0)
         .filter_map(|invoice| invoice.created_block)
         .filter_map(|block| u64::try_from(block).ok())
         .collect();
@@ -567,6 +567,20 @@ async fn process_chain(
         }
         save_next_block(db, chain_id, end.saturating_add(1)).await?;
     }
+
+    // One-time lookback completion: every pending invoice whose
+    // creation block this scan covered is marked done.
+    db.prepare(
+        "UPDATE invoices SET watcher_lookback_done = 1 \
+         WHERE chain_id = ?1 AND status IN ('pending', 'confirming') \
+           AND watcher_lookback_done = 0 AND created_block IS NOT NULL \
+           AND created_block <= ?2",
+    )
+    .bind(&[(chain_id as f64).into(), (scan_to as f64).into()])
+    .map_err(|e| format!("D1 lookback-done bind failed: {e}"))?
+    .run()
+    .await
+    .map_err(|e| format!("D1 lookback-done update failed: {e}"))?;
 
     let mut reconciliations = Vec::with_capacity(invoices.len());
     for invoice in invoices {
@@ -758,6 +772,7 @@ pub(crate) struct ScheduledInvoiceRow {
     pub(crate) webhook_url: Option<String>,
     pub(crate) webhook_secret: Option<String>,
     pub(crate) created_block: Option<i64>,
+    pub(crate) watcher_lookback_done: i64,
 }
 
 #[derive(serde::Deserialize)]

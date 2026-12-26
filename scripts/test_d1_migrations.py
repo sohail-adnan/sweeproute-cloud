@@ -487,6 +487,12 @@ def main() -> int:
         "SELECT created_block FROM invoices WHERE id = 'inv-1'"
     ).fetchone()[0] == 76815623
 
+    mig_0010 = mig_dir / "0010_d1_watcher_lookback_done.sql"
+    assert mig_0010.exists(), "0010 watcher lookback migration missing"
+    conn.executescript(mig_0010.read_text(encoding="utf-8"))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
+    assert "watcher_lookback_done" in cols
+
     print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 
