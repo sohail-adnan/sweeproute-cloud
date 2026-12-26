@@ -175,7 +175,7 @@ from section 1a. The gate fails until all of that is true.
    throwaway local values for `API_AUTH_TOKEN` and `RELAYER_AUTH_TOKEN`
    (names as in 1b; local-only values, never reused in Cloudflare), then
    `wrangler dev` with local D1. Apply migrations locally
-   (`wrangler d1 migrations apply sweeproute-cloud --local`; files
+   (`wrangler d1 migrations apply sweeproute-testnet --local`; files
    `0001`–`0005` in `adapters/cloudflare-worker/migrations/`).
    Pass: `GET /health` returns `status: ok`, `signingKeysHeld: 0`;
    an unauthenticated `GET /v1/invoices` returns 401; with the local
@@ -211,7 +211,7 @@ from section 1a. The gate fails until all of that is true.
    migrations apply, deployment succeeds, and `/health` passes logging
    pass/fail only, never its response body. Evidence: workflow run URL + deployed
    version id from the log. A separate
-   `wrangler d1 migrations list sweeproute-cloud --remote` shows
+   `wrangler d1 migrations list sweeproute-testnet --remote` shows
    `0001`–`0005` applied; a read-only `wrangler d1 execute` count query
    on `invoices` succeeds. Record the output; re-running migrations is a
    no-op.
@@ -245,7 +245,7 @@ from section 1a. The gate fails until all of that is true.
     (`wrangler deployments list`), deploy, then
     `wrangler rollback <previous-version-id>` and re-check `/health`
     and `GET /v1/invoices`. D1: take a Time Travel restore point before
-    migrations (`wrangler d1 time-travel info sweeproute-cloud`) and
+    migrations (`wrangler d1 time-travel info sweeproute-testnet`) and
     record the bookmark; migrations are forward-only, so schema rollback
     means Time Travel restore to that bookmark, tested on a throwaway
     D1 database first, never first on the real one. Secret rollback =

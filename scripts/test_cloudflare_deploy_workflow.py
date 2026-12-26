@@ -82,8 +82,8 @@ def main():
         "dry-run lists migrations and skips deploy + smoke check",
     )
     check(
-        "wrangler d1 migrations list sweeproute-cloud --remote" in deploy
-        and "wrangler d1 migrations apply sweeproute-cloud --remote" in deploy,
+        "wrangler d1 migrations list sweeproute-testnet --remote" in deploy
+        and "wrangler d1 migrations apply sweeproute-testnet --remote" in deploy,
         "D1 list (dry-run) precedes apply",
     )
     check(

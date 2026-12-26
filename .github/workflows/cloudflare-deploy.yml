@@ -256,7 +256,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         if: inputs.migrations_mode == 'dry-run' || inputs.migrations_mode == 'apply'
         working-directory: adapters/cloudflare-worker
-        run: wrangler d1 migrations list sweeproute-cloud --remote
+        run: wrangler d1 migrations list sweeproute-testnet --remote
 
       - name: Stop after D1 migration dry-run
         if: inputs.migrations_mode == 'dry-run'
@@ -269,7 +269,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         if: inputs.migrations_mode == 'apply'
         working-directory: adapters/cloudflare-worker
-        run: wrangler d1 migrations apply sweeproute-cloud --remote
+        run: wrangler d1 migrations apply sweeproute-testnet --remote
 
       - name: Deploy Worker (via #59 wrapper; no --env/--var/--name overrides)
         env:
