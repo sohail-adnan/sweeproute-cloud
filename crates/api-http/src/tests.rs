@@ -802,7 +802,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let mut bad = api_auth();
     bad.insert("idempotency-key", HeaderValue::from_static("has space"));
     let rejected = create_invoice(
-        State(state),
+        State(state.clone()),
         bad,
         Json(PredictReq {
             chain_id: CHAIN,
