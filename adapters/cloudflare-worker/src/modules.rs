@@ -105,6 +105,20 @@ pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] = &[
     ("POST", "/v1/invoices"),
 ];
 
+/// HTTP status for a frozen merchant write (C24.E6).
+pub(crate) const MERCHANT_WRITE_FROZEN_STATUS: u16 = 410;
+/// Plain freeze message; names the new owner, leaks nothing else.
+pub(crate) const MERCHANT_WRITE_FROZEN_MESSAGE: &str =
+    "merchant capability has moved to the self-hosted operator container; cloud accepts no new merchant writes";
+
+/// Whether a route is a merchant write frozen by Slice 1 (C24.E6).
+/// Derived from the removal inventory so the freeze can never drift
+/// from it: every merchant POST is frozen, merchant GET reads stay
+/// only to drain existing work until their deletion slice.
+pub(crate) fn merchant_write_frozen(method: &str, path: &str) -> bool {
+    method == "POST" && MERCHANT_REMOVAL_TARGETS.contains(&(method, path))
+}
+
 /// Whether a module's Cargo feature was compiled into this build.
 pub(crate) fn compiled_in(module: &OperatorModule) -> bool {
     match module.name {
@@ -166,7 +180,10 @@ pub(crate) fn route_module(method: &str, path: &str) -> Option<&'static Operator
 
 #[cfg(test)]
 mod tests {
-    use super::{compiled_in, enabled, route_module, runtime_allows};
+    use super::{
+        compiled_in, enabled, merchant_write_frozen, route_module, runtime_allows,
+        MERCHANT_WRITE_FROZEN_MESSAGE, MERCHANT_WRITE_FROZEN_STATUS,
+    };
     use super::{MERCHANT_REMOVAL_TARGETS, OPERATOR_MODULES};
     use std::collections::BTreeSet;
 
@@ -282,5 +299,28 @@ mod tests {
         // default build compiles all of them in.
         #[cfg(feature = "mod-admin-ui")]
         assert!(compiled_in(&OPERATOR_MODULES[0]));
+    }
+
+    #[test]
+    fn test_c24_merchant_writes_frozen_410_drain_reads_remain() {
+        assert_eq!(MERCHANT_WRITE_FROZEN_STATUS, 410);
+        assert!(MERCHANT_WRITE_FROZEN_MESSAGE.contains("operator container"));
+        for (method, path) in MERCHANT_REMOVAL_TARGETS {
+            assert_eq!(
+                merchant_write_frozen(method, path),
+                *method == "POST",
+                "{method} {path} freeze state"
+            );
+        }
+        // Operator writes and core routes are never frozen by this rule.
+        for (method, path) in [
+            ("POST", "/admin/operators"),
+            ("PUT", "/admin/policies"),
+            ("GET", "/health"),
+            ("GET", "/chains"),
+            ("POST", "/unknown"),
+        ] {
+            assert!(!merchant_write_frozen(method, path), "{method} {path}");
+        }
     }
 }
