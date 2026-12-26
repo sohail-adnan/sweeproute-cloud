@@ -33,7 +33,7 @@ def main() -> int:
     wf = wf_path.read_text(encoding="utf-8")
     if "workflow_dispatch" not in wf:
         return fail("proof job must be workflow_dispatch only")
-    if re.search(r"(?m)^\s*(pull_request|push)\s*:", wf):
+    if re.search(r"(?m)^\s*(pull_request|pull_request_target|push|workflow_run|schedule)\s*:", wf):
         return fail("proof job must never run on pull_request/push")
     if "prove-c8c9-testnet" not in wf:
         return fail("proof job needs typed confirmation prove-c8c9-testnet")
