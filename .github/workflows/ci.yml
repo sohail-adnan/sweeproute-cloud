@@ -98,6 +98,7 @@ jobs:
 
       - name: ci_docs_match_code_probe
         run: |
+          python3 scripts/test_docs_match_code.py
           if grep -rnE "PolicySigner|EIP-712|/admin/policies/digest|Private / Proprietary" README.md; then
             echo "FAIL: stale deleted signer/EIP-712/Private claim found in README.md"
             exit 1
