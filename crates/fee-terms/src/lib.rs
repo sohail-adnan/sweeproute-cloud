@@ -158,6 +158,33 @@ pub fn resolve_fee_terms(
     })
 }
 
+/// Decode a policy row from either PostgreSQL or D1 without narrowing
+/// signed database values through lossy casts.
+pub fn fee_policy_from_storage(
+    chain_id: i64,
+    operator_collector: String,
+    recipient: String,
+    flat_fee_usd_micros: i64,
+    platform_fee_bps: i64,
+    operator_fee_bps: i64,
+    epoch: i64,
+) -> Result<FeePolicyConfig, String> {
+    let policy = FeePolicyConfig {
+        chain_id: u64::try_from(chain_id).map_err(|_| "stored policy chainId is negative")?,
+        operator_collector,
+        recipient,
+        flat_fee_usd_micros: u32::try_from(flat_fee_usd_micros)
+            .map_err(|_| "stored policy flatFeeUsdMicros is out of range")?,
+        platform_fee_bps: u16::try_from(platform_fee_bps)
+            .map_err(|_| "stored policy platformFeeBps is out of range")?,
+        operator_fee_bps: u16::try_from(operator_fee_bps)
+            .map_err(|_| "stored policy operatorFeeBps is out of range")?,
+        epoch: u64::try_from(epoch).map_err(|_| "stored policy epoch is negative")?,
+    };
+    policy.validate().map_err(|e| e.to_string())?;
+    Ok(policy)
+}
+
 pub fn parse_caller_addresses(caller: &CallerTerms) -> Result<([u8; 20], [u8; 20]), String> {
     let recipient = parse_address(&caller.recipient).map_err(|e| e.to_string())?;
     if recipient == ZERO_ADDRESS {
@@ -672,6 +699,62 @@ mod tests {
     }
 
     #[test]
+    fn test_stored_policy_row_is_checked_and_preserves_operator_bps() {
+        let policy = fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            50,
+            150,
+            7,
+        )
+        .unwrap();
+        assert_eq!(policy, stored_policy());
+
+        assert!(fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            50,
+            150,
+            -1,
+        )
+        .is_err());
+        assert!(fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            -1,
+            50,
+            150,
+            7,
+        )
+        .is_err());
+        assert!(fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            101,
+            150,
+            7,
+        )
+        .is_err());
+        assert!(fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            50,
+            1_501,
+            7,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn test_snapshot_salt_mismatch_fails_closed() {
         let built = build("ord-snapshot-1", Some(stored_policy()));
         let mut tampered = built.snapshot.clone();
@@ -710,6 +793,7 @@ mod tests {
             assert_eq!(policy.flat_fee_usd_micros, 1_000_000, "daily {daily_usd}");
             assert_eq!(policy.platform_fee_bps, *bps, "daily {daily_usd}");
             assert_eq!(policy.operator_fee_bps, 150, "daily {daily_usd}");
+            assert_eq!(policy.epoch, 7, "daily {daily_usd}");
             let built = build(&format!("ord-tier-{i}"), Some(policy));
             let predict = predict_response(CHAIN, &factory(), &built);
             let invoice = invoice_response(&built.snapshot);
