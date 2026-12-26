@@ -91,3 +91,126 @@ fn test_authenticated_responses_send_cache_control_no_store() {
     }
     assert_eq!(worker_cache_control_header("GET", "/health"), None);
 }
+
+#[test]
+fn test_c23_worker_admin_routes_moved_from_axum() {
+    // Static UI assets moved into the Worker, zero token storage.
+    assert!(super::admin::ADMIN_HTML.contains("admin"));
+    assert!(!super::admin::ADMIN_JS.contains("localStorage"));
+    assert!(!super::admin::ADMIN_JS.contains("sessionStorage"));
+    for route in [
+        "/admin/operators",
+        "/admin/deployments",
+        "/admin/audit-log",
+        "/admin/policies",
+    ] {
+        assert!(
+            super::admin::ADMIN_JS.contains(route),
+            "admin UI must call Worker route {route}"
+        );
+    }
+    // Audit limit clamping.
+    assert_eq!(super::admin::clamp_audit_limit(None), 100);
+    assert_eq!(super::admin::clamp_audit_limit(Some(0)), 1);
+    assert_eq!(super::admin::clamp_audit_limit(Some(99999)), 500);
+}
+
+#[test]
+fn test_c23_admin_write_validation_rejects_bad_inputs() {
+    let good = "0x1111111111111111111111111111111111111111";
+    assert!(super::admin::validate_create_operator(" Op ", good).is_ok());
+    assert_eq!(
+        super::admin::validate_create_operator("  ", good)
+            .unwrap_err()
+            .0,
+        "name"
+    );
+    assert_eq!(
+        super::admin::validate_create_operator("Op", "0x0000000000000000000000000000000000000000")
+            .unwrap_err()
+            .0,
+        "operatorCollector"
+    );
+    assert_eq!(
+        super::admin::validate_create_operator("Op", "not-an-address")
+            .unwrap_err()
+            .0,
+        "operatorCollector"
+    );
+    let rec = |chain_id: i64, factory: &str| super::admin::FactoryDeploymentRecord {
+        chain_id,
+        factory_address: factory.to_string(),
+        init_code_hash: format!("0x{}", "ab".repeat(32)),
+        fee_policy_signer: good.to_string(),
+        platform_collector: good.to_string(),
+        deployed_at: None,
+    };
+    assert!(super::admin::validate_deployment(rec(84532, good)).is_ok());
+    assert_eq!(
+        super::admin::validate_deployment(rec(1, good))
+            .unwrap_err()
+            .0,
+        "chainId"
+    );
+    assert_eq!(
+        super::admin::validate_deployment(rec(84532, "0x0000000000000000000000000000000000000000"))
+            .unwrap_err()
+            .0,
+        "factoryAddress"
+    );
+}
+
+#[test]
+fn test_c23_cloud_workspace_has_no_axum_postgres_duplicate() {
+    // Source-level probe: this Worker crate must not depend on the
+    // removed duplicate path. Workspace-level absence is probed in CI
+    // (ci_c23_cloud_worker_only_probe) against the full tree.
+    let lib = include_str!("lib.rs");
+    assert!(!lib.contains("sweeproute_api_http"));
+    assert!(!lib.contains("sweeproute_db_postgres"));
+    let admin = include_str!("admin.rs");
+    assert!(admin.contains("/admin/operators"));
+    assert!(admin.contains("/admin/deployments"));
+    assert!(admin.contains("/admin/audit-log"));
+    assert!(lib.contains("handle_admin_route"));
+}
+
+#[test]
+fn test_c23_deployment_validation_rejects_zero_fields() {
+    use super::admin::{validate_deployment, FactoryDeploymentRecord};
+    let good = || FactoryDeploymentRecord {
+        chain_id: 84532,
+        factory_address: "0x1b09B1021B09C129F07267a1B3dc30c00702d7C0".into(),
+        init_code_hash: format!("0x{}", "AB".repeat(32)),
+        fee_policy_signer: "0x000000000000000000000000000000000000A001".into(),
+        platform_collector: "0x000000000000000000000000000000000000A002".into(),
+        deployed_at: Some("1999-01-01".into()),
+    };
+    let ok = validate_deployment(good()).unwrap();
+    assert_eq!(ok.init_code_hash, format!("0x{}", "ab".repeat(32)));
+    assert_eq!(ok.deployed_at, None, "server assigns deployedAt");
+    let zero = "0x0000000000000000000000000000000000000000";
+    let mut r = good();
+    r.fee_policy_signer = zero.into();
+    assert_eq!(validate_deployment(r).unwrap_err().0, "feePolicySigner");
+    let mut r = good();
+    r.platform_collector = zero.into();
+    assert_eq!(validate_deployment(r).unwrap_err().0, "platformCollector");
+    let mut r = good();
+    r.init_code_hash = format!("0x{}", "00".repeat(32));
+    assert_eq!(validate_deployment(r).unwrap_err().0, "initCodeHash");
+}
+
+#[test]
+fn test_c23_admin_ui_matches_worker_contract() {
+    // Minimal health only; no custody/caps fields, no admin token sent
+    // to the API-token fee-preview route, correct secret name.
+    assert!(!super::admin::ADMIN_JS.contains("custody"));
+    assert!(!super::admin::ADMIN_JS.contains("fee-preview"));
+    assert!(!super::admin::ADMIN_HTML.contains("ADMIN_API_TOKEN"));
+    assert!(super::admin::ADMIN_HTML.contains("ADMIN_AUTH_TOKEN"));
+    // Duplicate operator is 409, storage failure is 500 (pre-check).
+    let admin = include_str!("admin.rs");
+    assert!(admin.contains("409, \"operator already exists\""));
+    assert!(!admin.contains("or storage failure"));
+}

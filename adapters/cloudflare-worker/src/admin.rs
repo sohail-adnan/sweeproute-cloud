@@ -1,0 +1,350 @@
+//! Admin routes moved from the removed Axum path (CONTRACTS.md C23.E2).
+//! D1-backed operators, audit log, factory deployments, and the embedded
+//! zero-storage admin UI. Admin JSON routes are authorised only by the
+//! distinct admin token in `lib.rs` (C22.E2); static UI assets are public
+//! and never store the token.
+
+use serde::{Deserialize, Serialize};
+use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_core::find_chain;
+use worker::{Env, Response, Result};
+
+pub(crate) const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+pub(crate) const ADMIN_CSS: &str = include_str!("../assets/admin.css");
+pub(crate) const ADMIN_JS: &str = include_str!("../assets/admin.js");
+
+pub(crate) fn static_asset(content_type: &str, body: &str) -> Result<Response> {
+    let mut resp = Response::ok(body)?;
+    let headers = resp.headers_mut();
+    headers.set("content-type", content_type)?;
+    headers.set(
+        "content-security-policy",
+        "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
+    )?;
+    headers.set("x-frame-options", "DENY")?;
+    headers.set("x-content-type-options", "nosniff")?;
+    headers.set("referrer-policy", "no-referrer")?;
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CreateOperatorReq {
+    pub(crate) name: String,
+    pub(crate) operator_collector: String,
+}
+
+/// Pure validation (C21/C23): returns trimmed name + EIP-55 collector, or
+/// `(field, message)` for a structured 400. No state is touched on error.
+pub(crate) fn validate_create_operator(
+    name: &str,
+    operator_collector: &str,
+) -> std::result::Result<(String, String), (&'static str, String)> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(("name", "name cannot be empty".to_string()));
+    }
+    if trimmed.chars().count() > 200 {
+        return Err(("name", "name is too long".to_string()));
+    }
+    let addr =
+        parse_address(operator_collector).map_err(|e| ("operatorCollector", e.to_string()))?;
+    if addr == ZERO_ADDRESS {
+        return Err((
+            "operatorCollector",
+            "operatorCollector cannot be zero".to_string(),
+        ));
+    }
+    Ok((trimmed.to_string(), format_eip55(&addr)))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OperatorRecord {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) operator_collector: String,
+    pub(crate) status: String,
+    pub(crate) policy_epoch: i64,
+    pub(crate) created_at: String,
+}
+
+const OPERATOR_COLUMNS: &str = "id, name, operator_collector AS operatorCollector, status, \
+    policy_epoch AS policyEpoch, created_at AS createdAt";
+
+pub(crate) async fn create_operator(
+    env: &Env,
+    name: &str,
+    operator_collector: &str,
+) -> std::result::Result<OperatorRecord, (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    // Deterministic id from the unique collector: no uuid dependency in
+    // the Worker, and a duplicate create conflicts instead of duplicating.
+    let id = operator_collector.to_ascii_lowercase();
+    // Duplicate is a 409 conflict; genuine storage failure stays 500.
+    let existing = db
+        .prepare("SELECT id FROM operators WHERE id = ?1 OR lower(operator_collector) = lower(?2)")
+        .bind(&[id.clone().into(), operator_collector.into()])
+        .map_err(|e| (500, e.to_string()))?
+        .first::<serde_json::Value>(None)
+        .await
+        .map_err(|e| (500, e.to_string()))?;
+    if existing.is_some() {
+        return Err((409, "operator already exists".to_string()));
+    }
+    let stmt = db
+        .prepare(format!(
+            "INSERT INTO operators (id, name, operator_collector) VALUES (?1, ?2, ?3) \
+             RETURNING {OPERATOR_COLUMNS}"
+        ))
+        .bind(&[id.into(), name.into(), operator_collector.into()])
+        .map_err(|e| (500, e.to_string()))?;
+    stmt.first::<OperatorRecord>(None)
+        .await
+        .map_err(|e| (500, e.to_string()))?
+        .ok_or_else(|| (500, "operator insert returned no row".to_string()))
+}
+
+pub(crate) async fn list_operators(
+    env: &Env,
+) -> std::result::Result<Vec<OperatorRecord>, (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let stmt = db.prepare(format!(
+        "SELECT {OPERATOR_COLUMNS} FROM operators ORDER BY created_at DESC LIMIT 500"
+    ));
+    let res = stmt.all().await.map_err(|e| (500, e.to_string()))?;
+    res.results::<OperatorRecord>()
+        .map_err(|e| (500, e.to_string()))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuditLogRecord {
+    pub(crate) id: i64,
+    pub(crate) chain_id: i64,
+    pub(crate) operator_collector: String,
+    pub(crate) recipient: String,
+    pub(crate) old_flat_usd_micros: Option<i64>,
+    pub(crate) new_flat_usd_micros: i64,
+    pub(crate) old_platform_bps: Option<i64>,
+    pub(crate) new_platform_bps: i64,
+    pub(crate) old_operator_bps: Option<i64>,
+    pub(crate) new_operator_bps: i64,
+    pub(crate) actor: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) created_at: String,
+}
+
+/// Audit limit is clamped, never trusted raw (same bound as the Axum path).
+pub(crate) fn clamp_audit_limit(raw: Option<i64>) -> i64 {
+    raw.unwrap_or(100).clamp(1, 500)
+}
+
+pub(crate) async fn list_audit_log(
+    env: &Env,
+    limit: i64,
+) -> std::result::Result<Vec<AuditLogRecord>, (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let stmt = db
+        .prepare(
+            "SELECT id, chain_id AS chainId, operator_collector AS operatorCollector, \
+             recipient, old_flat_usd_micros AS oldFlatUsdMicros, \
+             new_flat_usd_micros AS newFlatUsdMicros, old_platform_bps AS oldPlatformBps, \
+             new_platform_bps AS newPlatformBps, old_operator_bps AS oldOperatorBps, \
+             new_operator_bps AS newOperatorBps, actor, reason, created_at AS createdAt \
+             FROM fee_policy_audit_log ORDER BY id DESC LIMIT ?1",
+        )
+        .bind(&[(limit as f64).into()])
+        .map_err(|e| (500, e.to_string()))?;
+    let res = stmt.all().await.map_err(|e| (500, e.to_string()))?;
+    res.results::<AuditLogRecord>()
+        .map_err(|e| (500, e.to_string()))
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FactoryDeploymentRecord {
+    pub(crate) chain_id: i64,
+    pub(crate) factory_address: String,
+    pub(crate) init_code_hash: String,
+    pub(crate) fee_policy_signer: String,
+    pub(crate) platform_collector: String,
+    #[serde(default)]
+    pub(crate) deployed_at: Option<String>,
+}
+
+/// Pure validation (C21/C23): supported chain, non-zero factory, valid
+/// hash and addresses, normalised to EIP-55. No state touched on error.
+pub(crate) fn validate_deployment(
+    mut rec: FactoryDeploymentRecord,
+) -> std::result::Result<FactoryDeploymentRecord, (&'static str, String)> {
+    let chain_u64 = u64::try_from(rec.chain_id)
+        .ok()
+        .filter(|c| find_chain(*c).is_some())
+        .ok_or_else(|| ("chainId", format!("unsupported chainId: {}", rec.chain_id)))?;
+    let _ = chain_u64;
+    let factory =
+        parse_address(&rec.factory_address).map_err(|e| ("factoryAddress", e.to_string()))?;
+    if factory == ZERO_ADDRESS {
+        return Err(("factoryAddress", "factoryAddress cannot be zero".into()));
+    }
+    rec.factory_address = format_eip55(&factory);
+    let hash = parse_bytes32(&rec.init_code_hash).map_err(|e| ("initCodeHash", e.to_string()))?;
+    if hash == [0u8; 32] {
+        return Err(("initCodeHash", "initCodeHash cannot be zero".into()));
+    }
+    rec.init_code_hash = format!(
+        "0x{}",
+        hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let signer =
+        parse_address(&rec.fee_policy_signer).map_err(|e| ("feePolicySigner", e.to_string()))?;
+    if signer == ZERO_ADDRESS {
+        return Err(("feePolicySigner", "feePolicySigner cannot be zero".into()));
+    }
+    rec.fee_policy_signer = format_eip55(&signer);
+    let collector =
+        parse_address(&rec.platform_collector).map_err(|e| ("platformCollector", e.to_string()))?;
+    if collector == ZERO_ADDRESS {
+        return Err((
+            "platformCollector",
+            "platformCollector cannot be zero".into(),
+        ));
+    }
+    rec.platform_collector = format_eip55(&collector);
+    // deployed_at is server-assigned in D1, never caller-supplied.
+    rec.deployed_at = None;
+    Ok(rec)
+}
+
+pub(crate) async fn list_deployments(
+    env: &Env,
+) -> std::result::Result<Vec<FactoryDeploymentRecord>, (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let stmt = db.prepare(
+        "SELECT chain_id AS chainId, factory_address AS factoryAddress, \
+         init_code_hash AS initCodeHash, fee_policy_signer AS feePolicySigner, \
+         platform_collector AS platformCollector, deployed_at AS deployedAt \
+         FROM factory_deployments ORDER BY chain_id ASC",
+    );
+    let res = stmt.all().await.map_err(|e| (500, e.to_string()))?;
+    res.results::<FactoryDeploymentRecord>()
+        .map_err(|e| (500, e.to_string()))
+}
+
+pub(crate) async fn upsert_deployment(
+    env: &Env,
+    rec: &FactoryDeploymentRecord,
+) -> std::result::Result<FactoryDeploymentRecord, (u16, String)> {
+    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let stmt = db
+        .prepare(
+            "INSERT INTO factory_deployments (chain_id, factory_address, init_code_hash, \
+             fee_policy_signer, platform_collector, deployed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, datetime('now')) \
+             ON CONFLICT (chain_id) DO UPDATE SET \
+             factory_address = excluded.factory_address, \
+             init_code_hash = excluded.init_code_hash, \
+             fee_policy_signer = excluded.fee_policy_signer, \
+             platform_collector = excluded.platform_collector, \
+             deployed_at = datetime('now')",
+        )
+        .bind(&[
+            (rec.chain_id as f64).into(),
+            rec.factory_address.clone().into(),
+            rec.init_code_hash.clone().into(),
+            rec.fee_policy_signer.clone().into(),
+            rec.platform_collector.clone().into(),
+        ])
+        .map_err(|e| (500, e.to_string()))?;
+    stmt.run().await.map_err(|e| (500, e.to_string()))?;
+    // Return the stored row so deployedAt is the server-assigned value.
+    list_deployments(env)
+        .await?
+        .into_iter()
+        .find(|d| d.chain_id == rec.chain_id)
+        .ok_or_else(|| (500, "deployment upsert did not persist".to_string()))
+}
+
+/// Dispatch admin operators/audit/deployments routes. Returns `None`
+/// for any other path so the main router keeps ownership. Caller has
+/// already authorised the distinct admin token (C22.E2).
+pub(crate) async fn handle_admin_route(
+    req: &mut worker::Request,
+    env: &Env,
+) -> Result<Option<Response>> {
+    use worker::Method;
+    let resp = match (req.method(), req.path().as_str()) {
+        (Method::Get, "/admin/operators") => match list_operators(env).await {
+            Ok(list) => crate::ok_json(env, &serde_json::json!({ "operators": list })),
+            Err((code, msg)) => crate::err_json(env, code, msg),
+        },
+        (Method::Post, "/admin/operators") => {
+            let body: CreateOperatorReq = match crate::validation::read_json_body(req, env).await? {
+                Ok(b) => b,
+                Err(resp) => return Ok(Some(resp)),
+            };
+            let (name, collector) =
+                match validate_create_operator(&body.name, &body.operator_collector) {
+                    Ok(v) => v,
+                    Err((field, msg)) => {
+                        return Ok(Some(crate::validation::err_field_json(env, field, msg)?))
+                    }
+                };
+            match create_operator(env, &name, &collector).await {
+                Ok(rec) => Ok(crate::ok_json(env, &rec)?.with_status(201)),
+                Err((code, msg)) => crate::err_json(env, code, msg),
+            }
+        }
+        (Method::Get, "/admin/audit-log") => {
+            let raw_limit = req.url().ok().and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| k == "limit")
+                    .map(|(_, v)| v.into_owned())
+            });
+            let limit = match raw_limit.as_deref() {
+                None => None,
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) => Some(n),
+                    Err(_) => {
+                        return Ok(Some(crate::validation::err_field_json(
+                            env,
+                            "limit",
+                            "limit must be an integer",
+                        )?))
+                    }
+                },
+            };
+            match list_audit_log(env, clamp_audit_limit(limit)).await {
+                Ok(logs) => crate::ok_json(env, &serde_json::json!({ "auditLogs": logs })),
+                Err((code, msg)) => crate::err_json(env, code, msg),
+            }
+        }
+        (Method::Get, "/admin/deployments") => match list_deployments(env).await {
+            Ok(list) => crate::ok_json(env, &serde_json::json!({ "deployments": list })),
+            Err((code, msg)) => crate::err_json(env, code, msg),
+        },
+        (Method::Put, "/admin/deployments") => {
+            let body: FactoryDeploymentRecord =
+                match crate::validation::read_json_body(req, env).await? {
+                    Ok(b) => b,
+                    Err(resp) => return Ok(Some(resp)),
+                };
+            let rec = match validate_deployment(body) {
+                Ok(v) => v,
+                Err((field, msg)) => {
+                    return Ok(Some(crate::validation::err_field_json(env, field, msg)?))
+                }
+            };
+            match upsert_deployment(env, &rec).await {
+                Ok(stored) => crate::ok_json(
+                    env,
+                    &serde_json::json!({ "status": "updated", "deployment": stored }),
+                ),
+                Err((code, msg)) => crate::err_json(env, code, msg),
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(resp?))
+}

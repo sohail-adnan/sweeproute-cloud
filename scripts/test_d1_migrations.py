@@ -511,6 +511,36 @@ def main() -> int:
         "SELECT watcher_lookback_next_block FROM invoices WHERE id = 'inv-1'"
     ).fetchone()[0] == 200
 
+    # C23: admin moved to Worker; 0012 adds factory_deployments and
+    # operators.policy_epoch, round-trips, and rejects bad chain ids.
+    mig_0012 = mig_dir / "0012_d1_factory_deployments.sql"
+    assert mig_0012.exists(), "0012 factory deployments migration missing (C23)"
+    conn.executescript(mig_0012.read_text(encoding="utf-8"))
+    op_cols = [r[1] for r in conn.execute("PRAGMA table_info(operators)").fetchall()]
+    assert "policy_epoch" in op_cols, f"policy_epoch missing: {op_cols}"
+    conn.execute(
+        "INSERT INTO operators (id, name, operator_collector) VALUES ('op-1', 'Op', '0x09e2')"
+    )
+    assert conn.execute(
+        "SELECT policy_epoch FROM operators WHERE id = 'op-1'"
+    ).fetchone()[0] == 0
+    conn.execute(
+        "INSERT INTO factory_deployments (chain_id, factory_address, init_code_hash,"
+        " fee_policy_signer, platform_collector) VALUES (84532, '0xfact', '0xhash', '0xsign', '0xcoll')"
+    )
+    assert conn.execute(
+        "SELECT factory_address FROM factory_deployments WHERE chain_id = 84532"
+    ).fetchone()[0] == "0xfact"
+    try:
+        conn.execute(
+            "INSERT INTO factory_deployments (chain_id, factory_address, init_code_hash,"
+            " fee_policy_signer, platform_collector) VALUES (1, '0xf', '0xh', '0xs', '0xc')"
+        )
+        print("FAIL: factory_deployments accepted chain_id=1", file=sys.stderr)
+        return 1
+    except sqlite3.IntegrityError:
+        pass
+
     print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 
