@@ -197,7 +197,8 @@ fn scan_start(next_block: Option<u64>, latest_block: u64) -> u64 {
 /// Scan start honouring invoice creation lookback (C22.E3). Lookback is
 /// per pending invoice: any pending invoice whose creation block the
 /// cursor has not yet passed (allowing cursor == created + 1, landed
-/// before the row was inserted) contributes `created - lookback`, and
+/// before the row was inserted), or that was created within the last
+/// lookback window of blocks, contributes `created - lookback`, and
 /// the scan starts at the minimum contribution. An old pending invoice
 /// therefore never disables lookback for a new one. A stale cursor far
 /// behind the minimum contribution jumps straight to it instead of
@@ -211,7 +212,10 @@ fn scan_start_with_creation(
     let base = scan_start(next_block, latest_block);
     let candidate = pending_created_blocks
         .iter()
-        .filter(|created| next_block.is_none_or(|next| next <= created.saturating_add(1)))
+        .filter(|created| {
+            next_block.is_none_or(|next| next <= created.saturating_add(1))
+                || created.saturating_add(CREATION_LOOKBACK_BLOCKS) >= latest_block
+        })
         .map(|created| created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
         .min();
     match candidate {

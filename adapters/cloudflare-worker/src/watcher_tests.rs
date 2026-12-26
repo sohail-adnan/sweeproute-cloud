@@ -107,6 +107,13 @@ fn test_watcher_lookback_from_invoice_creation_block() {
         scan_start_with_creation(Some(10_001), 10_100, &[10_000]),
         5_000
     );
+    // Cursor already passed creation, but creation is within the last
+    // lookback window: still scan from created - lookback (live proof
+    // invoice sat pending exactly this way).
+    assert_eq!(
+        scan_start_with_creation(Some(14_000), 14_500, &[10_000]),
+        5_000
+    );
     // No creation block recorded: previous behaviour unchanged.
     assert_eq!(scan_start_with_creation(None, 1_000, &[]), 800);
     assert_eq!(scan_start_with_creation(Some(900), 1_000, &[]), 700);
