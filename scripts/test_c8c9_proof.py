@@ -52,7 +52,8 @@ def main() -> int:
     if not script_path.is_file():
         return fail("scripts/c8c9_deployed_proof.py missing")
     script = script_path.read_text(encoding="utf-8")
-    for needle in ("/admin/policies", "/chains", "401", "200"):
+    for needle in ("/admin/policies", "/chains", "401", "200",
+                   "chainId=84532", "operatorCollector="):
         if needle not in script:
             return fail(f"proof script missing {needle}")
     # Status codes only: never print token variables or bodies.
