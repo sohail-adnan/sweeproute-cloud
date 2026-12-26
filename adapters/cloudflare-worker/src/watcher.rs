@@ -5,6 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use sweeproute_core::payment_plane::{self, TransferLog};
 use worker::*;
 
+use crate::webhook_outbox::ENQUEUE_WEBHOOK_DELIVERY_SQL;
+
+const UPDATE_INVOICE_RECONCILIATION_SQL: &str = r#"
+    UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3
+    WHERE id = ?4 AND status = ?5
+"#;
+
 const INVOICE_PAGE_SIZE: usize = 100;
 const LOG_ADDRESS_BATCH_SIZE: usize = 100;
 const MAX_LOG_BLOCKS: u64 = 200;
@@ -563,11 +570,39 @@ async fn process_chain(
     }
 
     for (invoice, total, confirmations, status) in reconciliations {
-        let result = db
-            .prepare(
-                "UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3 \
-                 WHERE id = ?4 AND status = ?5",
-            )
+        // Durable outbox: on the transition to confirmed, enqueue the signed
+        // delivery and update the invoice in one D1 batch (transaction), so
+        // a crash or failed send can never lose the webhook. The enqueue
+        // SELECT guards on the pre-transition status, so it must run first
+        // in the batch. dispatch_webhook_outbox delivers it at least once.
+        let delivery = if status == "confirmed" && invoice.status != "confirmed" {
+            match (
+                invoice.webhook_url.as_deref(),
+                invoice.webhook_secret.as_deref(),
+            ) {
+                (Some(webhook_url), Some(webhook_secret))
+                    if !webhook_url.trim().is_empty() && !webhook_secret.trim().is_empty() =>
+                {
+                    Some((
+                        webhook_url.to_string(),
+                        payment_plane::build_webhook_delivery(
+                            "payment.confirmed",
+                            &invoice.id,
+                            chain_id,
+                            total,
+                            confirmations,
+                            webhook_secret,
+                            now_ts,
+                        ),
+                    ))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let update_stmt = db
+            .prepare(UPDATE_INVOICE_RECONCILIATION_SQL)
             .bind(&[
                 total.to_string().into(),
                 (confirmations as f64).into(),
@@ -575,35 +610,44 @@ async fn process_chain(
                 invoice.id.clone().into(),
                 invoice.status.clone().into(),
             ])
-            .map_err(|e| format!("D1 invoice update bind failed: {e}"))?
-            .run()
-            .await
-            .map_err(|e| format!("D1 invoice update failed: {e}"))?;
+            .map_err(|e| format!("D1 invoice update bind failed: {e}"))?;
+        let result = if let Some((webhook_url, delivery)) = delivery {
+            let enqueue_stmt = db
+                .prepare(ENQUEUE_WEBHOOK_DELIVERY_SQL)
+                .bind(&[
+                    delivery.event_id.clone().into(),
+                    invoice.id.clone().into(),
+                    webhook_url.into(),
+                    delivery.event_type.clone().into(),
+                    delivery.payload_json.clone().into(),
+                    delivery.signature_header.clone().into(),
+                    (now_ts as f64).into(),
+                ])
+                .map_err(|e| format!("D1 webhook enqueue bind failed: {e}"))?;
+            let mut results = db
+                .batch(vec![enqueue_stmt, update_stmt])
+                .await
+                .map_err(|e| format!("D1 invoice update failed: {e}"))?;
+            if results.len() != 2 {
+                return Err("D1 invoice update batch omitted results".to_string());
+            }
+            results.remove(1)
+        } else {
+            update_stmt
+                .run()
+                .await
+                .map_err(|e| format!("D1 invoice update failed: {e}"))?
+        };
         let changed = result
             .meta()
             .map_err(|e| format!("D1 invoice update metadata failed: {e}"))?
             .and_then(|meta| meta.changes)
             .ok_or_else(|| "D1 invoice update omitted change count".to_string())?;
-        if changed > 0 && status == "confirmed" && invoice.status != "confirmed" {
-            if let (Some(webhook_url), Some(webhook_secret)) = (
-                invoice.webhook_url.as_deref(),
-                invoice.webhook_secret.as_deref(),
-            ) {
-                if !webhook_url.trim().is_empty() && !webhook_secret.trim().is_empty() {
-                    let delivery = payment_plane::build_webhook_delivery(
-                        "payment.confirmed",
-                        &invoice.id,
-                        chain_id,
-                        total,
-                        confirmations,
-                        webhook_secret,
-                        now_ts,
-                    );
-                    if post_hmac_webhook(webhook_url, &delivery).await.is_err() {
-                        console_log!("confirmation webhook failed for invoice {}", invoice.id);
-                    }
-                }
-            }
+        if changed == 0 && status == "confirmed" && invoice.status != "confirmed" {
+            console_log!(
+                "confirmation transition raced for invoice {}; outbox row deduplicated by event id",
+                invoice.id
+            );
         }
     }
 
@@ -648,36 +692,6 @@ pub(crate) async fn run_payment_watcher(env: &Env, db: &D1Database, now_ts: u64)
             console_log!("scheduled watcher chain {} failed: {}", chain_id, error);
         }
     }
-}
-
-pub(crate) async fn post_hmac_webhook(
-    url: &str,
-    delivery: &sweeproute_core::payment_plane::WebhookEvent,
-) -> Result<()> {
-    // The one outbound webhook sender: strict shared SSRF validator,
-    // manual redirects, non-2xx is a failed delivery (never follow a
-    // redirect into an unvalidated destination).
-    let parsed = sweeproute_core::webhook_url::validate_webhook_url(url)
-        .map_err(|e| Error::RustError(format!("refusing unsafe webhook URL: {e}")))?;
-    let url = parsed.as_str();
-    let headers = Headers::new();
-    headers.set("Content-Type", "application/json")?;
-    headers.set("X-SweepRoute-Signature", &delivery.signature_header)?;
-    headers.set("X-SweepRoute-Event", &delivery.event_type)?;
-    let mut init = RequestInit::new();
-    init.with_method(Method::Post)
-        .with_headers(headers)
-        .with_redirect(RequestRedirect::Manual)
-        .with_body(Some(delivery.payload_json.clone().into()));
-    let req = Request::new_with_init(url, &init)?;
-    let resp = Fetch::Request(req).send().await?;
-    let status = resp.status_code();
-    if !(200..300).contains(&status) {
-        return Err(Error::RustError(format!(
-            "webhook rejected or redirected (HTTP {status})"
-        )));
-    }
-    Ok(())
 }
 
 #[derive(serde::Deserialize)]

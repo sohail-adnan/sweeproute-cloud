@@ -36,6 +36,8 @@ pub fn sign_webhook_hmac_secret(secret: &SecretString, timestamp: u64, body: &st
 /// Verifies an `X-SweepRoute-Signature` header (`t=<ts>,v1=<hex>`) in constant time
 /// via shared core `ct_eq`, rejecting tampered bodies, wrong secrets, malformed
 /// headers, and timestamps outside `tolerance_secs`.
+/// This stateless check does not prevent replay within the timestamp window;
+/// callers must atomically deduplicate the signed payload's `eventId`.
 pub fn verify_webhook_hmac(
     secret: &SecretString,
     header: &str,
@@ -43,6 +45,9 @@ pub fn verify_webhook_hmac(
     now_ts: u64,
     tolerance_secs: u64,
 ) -> bool {
+    if secret.expose_secret().is_empty() {
+        return false;
+    }
     let mut ts_opt: Option<u64> = None;
     let mut sig_opt: Option<&str> = None;
     for part in header.split(',') {
@@ -109,6 +114,12 @@ mod tests {
         let hdr = sign_webhook_hmac_secret(&secret, ts, body);
         assert!(hdr.starts_with("t=1700000000,v1="));
         assert!(verify_webhook_hmac(&secret, &hdr, body, ts + 30, 300));
+        let known_answer_secret = SecretString::from("whsec_test_key".to_string());
+        let known_answer_body = r#"{"event":"payment.confirmed"}"#;
+        assert_eq!(
+            sign_webhook_hmac_secret(&known_answer_secret, 1_700_000_000, known_answer_body),
+            "t=1700000000,v1=17f23e5bebbba3ab6ae8aad7961b8444476f6aa5351481046448072a5a63e0a0"
+        );
         // Wrong secret, tampered body, stale timestamp, malformed header all rejected.
         let wrong = SecretString::from("whsec_wrong".to_string());
         assert!(!verify_webhook_hmac(&wrong, &hdr, body, ts + 30, 300));
@@ -121,6 +132,15 @@ mod tests {
         ));
         assert!(!verify_webhook_hmac(&secret, &hdr, body, ts + 301, 300));
         assert!(!verify_webhook_hmac(&secret, "malformed", body, ts, 300));
+        let empty_secret = SecretString::from(String::new());
+        let empty_secret_hdr = sign_webhook_hmac_secret(&empty_secret, ts, body);
+        assert!(!verify_webhook_hmac(
+            &empty_secret,
+            &empty_secret_hdr,
+            body,
+            ts,
+            300
+        ));
         assert!(constant_time_eq_secret(
             "token-a",
             &SecretString::from("token-a".to_string())

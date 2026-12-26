@@ -609,13 +609,19 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
 
 mod sweep_phase;
 mod watcher;
+mod webhook_outbox;
 
+use webhook_outbox::dispatch_webhook_outbox;
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
         console_log!("scheduled watcher skipped: D1 binding unavailable");
         return;
     };
+    let now_ts = (Date::now().as_millis() / 1000) as u64;
+    if dispatch_webhook_outbox(&db, now_ts).await.is_err() {
+        console_log!("webhook outbox dispatch failed");
+    }
     // Exactly-once sweep phase runs even when no invoice is pending:
     // confirmed invoices must sweep without waiting for new deposits.
     let sweep_now_ts = (event.schedule() / 1000.0) as u64;
