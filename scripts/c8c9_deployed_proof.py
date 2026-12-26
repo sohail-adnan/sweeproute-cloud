@@ -10,7 +10,10 @@ printed. Asserts against the deployed testnet Worker:
 - API token           -> GET /admin/policies = 401 (never admin, C8)
 - API token           -> GET /chains = 200 (API role works)
 - admin token         -> GET /chains = 401 (roles not merged)
-- admin token         -> GET /admin/policies = 200 (admin role works)
+- admin token         -> GET /admin/policies?chainId=84532&operatorCollector=<test> = 200
+  (admin role works; bare /admin/policies is 400 after auth because
+  chainId and operatorCollector query parameters are required,
+  proof run 52009620198)
 - GET /health         -> 200
 """
 import os
@@ -50,14 +53,20 @@ def main() -> int:
         print("FAIL: API and admin vault tokens are identical (C8)")
         return 1
     print("OK: vault tokens present and distinct (values never shown)")
+    # GET /admin/policies requires chainId + operatorCollector; a bare
+    # path returns 400 after successful admin auth (run 52009620198).
+    admin_policies = (
+        "/admin/policies?chainId=84532"
+        "&operatorCollector=0x000000000000000000000000000000000000dEaD"
+    )
     cases = [
         ("health no token", "/health", None, 200),
-        ("admin/policies no token", "/admin/policies", None, 401),
+        ("admin/policies no token", admin_policies, None, 401),
         ("chains no token", "/chains", None, 401),
-        ("admin/policies with API token", "/admin/policies", api_token, 401),
+        ("admin/policies with API token", admin_policies, api_token, 401),
         ("chains with API token", "/chains", api_token, 200),
         ("chains with admin token", "/chains", admin_token, 401),
-        ("admin/policies with admin token", "/admin/policies", admin_token, 200),
+        ("admin/policies with admin token", admin_policies, admin_token, 200),
     ]
     failed = 0
     for label, path, token, want in cases:
