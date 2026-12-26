@@ -1,9 +1,9 @@
 {
-  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message. Duplicate windows ratcheted 9 to 0 and expect 5 to 4 on 2026-12-26 (C13.E5/STD-7: fee-cap test helper + Worker idempotency-replay helper).",
+  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message. Duplicate windows ratcheted 9 to 0, expect 5 to 4 on 2026-12-26, and expect/panic to 0 with the owner-approved cloud Axum removal 2026-12-26.",
   "production_counts": {
     "unwrap": 0,
-    "expect": 4,
-    "panic": 1,
+    "expect": 0,
+    "panic": 0,
     "todo": 0,
     "unsafe": 0
   },

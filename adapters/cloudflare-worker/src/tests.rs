@@ -1,4 +1,4 @@
-use super::worker_cache_control_header;
+use super::{health_body, worker_cache_control_header};
 
 #[test]
 fn test_worker_cache_control_policy_for_auth_and_public_routes() {
@@ -56,4 +56,38 @@ fn test_admin_auth_separation_never_api_token() {
         admin_auth_decision("same", Some("same"), Some("same")),
         AdminAuth::NotConfigured
     );
+}
+
+#[test]
+fn bearer_auth_fails_closed_on_empty_or_wrong_token() {
+    use super::auth::bearer_authorized;
+    assert!(!bearer_authorized("", Some("secret")));
+    assert!(!bearer_authorized("", Some("")));
+    assert!(!bearer_authorized("secret", None));
+    assert!(!bearer_authorized("wrong", Some("secret")));
+    assert!(bearer_authorized("secret", Some("secret")));
+}
+
+#[test]
+fn health_returns_minimal_body_only() {
+    let body = health_body();
+    assert_eq!(body, serde_json::json!({ "status": "ok" }));
+    assert_eq!(body.as_object().map(serde_json::Map::len), Some(1));
+}
+
+#[test]
+fn test_authenticated_responses_send_cache_control_no_store() {
+    for (method, path) in [
+        ("GET", "/chains"),
+        ("POST", "/predict"),
+        ("POST", "/v1/invoices"),
+        ("PUT", "/admin/policies"),
+    ] {
+        assert_eq!(
+            worker_cache_control_header(method, path),
+            Some("no-store"),
+            "authenticated route {method} {path} must send no-store"
+        );
+    }
+    assert_eq!(worker_cache_control_header("GET", "/health"), None);
 }

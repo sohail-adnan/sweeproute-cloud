@@ -172,6 +172,18 @@ def check_config(text: str, deploy_profile: bool, verified_hash: str,
     if not isinstance(build, dict) or not str(build.get("command", "")).strip():
         errors.append("missing [build].command")
 
+    # Gateway custom domain is pinned exactly (provisioned 2026-12-26):
+    # a route typo must fail here, not silently at deploy.
+    if cfg.get("routes") != [
+        {"pattern": "sweeproute-testnet.blackbyte.net", "custom_domain": True}
+    ]:
+        errors.append(
+            "routes must be exactly the pinned gateway custom domain "
+            "sweeproute-testnet.blackbyte.net"
+        )
+    if cfg.get("workers_dev") is not True:
+        errors.append("workers_dev must stay true (deploy health-smoke target)")
+
     # Active D1 binding DB
     dbs = cfg.get("d1_databases")
     db_entry = None

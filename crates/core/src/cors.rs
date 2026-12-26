@@ -1,5 +1,5 @@
 //! Strict CORS allowlist decision shared by every production adapter
-//! (axum server and Cloudflare Worker). CONTRACTS.md C4.R4 / C4.E3.
+//! (Cloudflare Worker). CONTRACTS.md C4.R4 / C4.E3.
 //!
 //! Rules, fail-closed:
 //! - Origins come only from the exact comma-separated `ALLOWED_ORIGIN`

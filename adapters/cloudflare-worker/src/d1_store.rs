@@ -18,8 +18,8 @@ pub(crate) struct PolicyRow {
 }
 
 /// Load the stored D1 policy for `(chainId, operatorCollector, recipient)`.
-/// Address matching is case-insensitive, exactly as on the Axum/PostgreSQL
-/// adapter, so a row seeded in any case resolves identically on both.
+/// Address matching is case-insensitive, so a row seeded in any case
+/// resolves identically.
 pub(crate) async fn load_policy(
     env: &Env,
     chain_id: u64,
@@ -228,7 +228,7 @@ pub(crate) async fn attach_idempotency_key(
 }
 
 /// Atomically upsert a fee policy and append its audit row (C22.E2),
-/// mirroring the Axum/PostgreSQL adapter: validated against protocol
+/// validated against protocol
 /// caps, epoch monotonicity enforced by the D1 trigger, both writes in
 /// one D1 batch transaction so a policy never changes without audit.
 pub(crate) async fn upsert_policy(

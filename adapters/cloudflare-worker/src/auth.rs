@@ -91,13 +91,21 @@ pub(crate) fn check_admin_auth(req: &Request, env: &Env) -> std::result::Result<
     }
 }
 
+/// Pure bearer decision (C4.R1): an empty or missing configured secret
+/// never authorises, and comparison is constant-time.
+pub(crate) fn bearer_authorized(presented: &str, secret: Option<&str>) -> bool {
+    match secret.filter(|s| !s.is_empty()) {
+        Some(secret) => constant_time_eq_secret(presented, &SecretString::from(secret.to_string())),
+        None => false,
+    }
+}
+
 pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
     let expected = env
         .secret("API_AUTH_TOKEN")
         .ok()
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty())
-        .map(SecretString::from)
         .ok_or_else(|| (503, "API_AUTH_TOKEN secret not configured".to_string()))?;
     let header = req
         .headers()
@@ -119,7 +127,7 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
     if rate_limited(&bucket) {
         return Err((429, "rate limit exceeded".to_string()));
     }
-    if !constant_time_eq_secret(token, &expected) {
+    if !bearer_authorized(token, Some(&expected)) {
         return Err((401, "invalid bearer token".to_string()));
     }
     Ok(())
