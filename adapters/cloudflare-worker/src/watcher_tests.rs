@@ -85,10 +85,7 @@ fn test_watcher_lookback_from_invoice_creation_block() {
         5_000
     );
     // Lookback already done (caller passes none): normal overlap only.
-    assert_eq!(
-        scan_start_with_creation(Some(20_050), 20_100, &[]),
-        19_900
-    );
+    assert_eq!(scan_start_with_creation(Some(20_050), 20_100, &[]), 19_900);
     // Cursor inside the lookback window: scan from lookback start
     // (bounded, events deduped) so pre-creation payments are found.
     assert_eq!(
