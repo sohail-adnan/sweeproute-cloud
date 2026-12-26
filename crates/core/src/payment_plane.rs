@@ -310,7 +310,7 @@ impl AuditTrail {
 
 /// Fixed-window per-key rate limiter: shared core's policy math
 /// (`ratelimit::RateLimiter`, CORE-8, with stale-bucket eviction),
-/// re-exported so Worker/Axum callers keep one import path. The local
+/// re-exported so Worker callers keep one import path. The local
 /// copy is deleted (C12.E5, #63 lane).
 pub use sweeproute_shared_core::ratelimit::RateLimiter;
 

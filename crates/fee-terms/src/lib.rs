@@ -161,7 +161,7 @@ pub fn resolve_fee_terms(
     })
 }
 
-/// Decode a policy row from either PostgreSQL or D1 without narrowing
+/// Decode a policy row from D1 storage without narrowing
 /// signed database values through lossy casts.
 pub fn fee_policy_from_storage(
     chain_id: i64,
