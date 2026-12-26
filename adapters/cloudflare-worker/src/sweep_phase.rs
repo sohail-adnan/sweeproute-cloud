@@ -552,7 +552,9 @@ pub(crate) async fn list_sweeps(env: &Env) -> Result<serde_json::Value> {
     let stmt = db.prepare(
         "SELECT id, chain_id, idempotency_key, invoice_ids, tx_hash, status, attempts, \
                 last_error, created_at_unix, updated_at_unix \
-         FROM sweep_batches ORDER BY created_at_unix DESC, id DESC LIMIT 100",
+         FROM sweep_batches \
+         ORDER BY CASE WHEN status IN ('confirmed', 'failed') THEN 1 ELSE 0 END, \
+                  created_at_unix DESC, id DESC LIMIT 100",
     );
     let res = stmt.all().await?;
     let now_unix = (worker::Date::now().as_millis() / 1000) as i64;
