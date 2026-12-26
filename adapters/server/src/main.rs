@@ -1,6 +1,7 @@
 use std::{collections::HashMap, env, sync::Arc};
 
 use sweeproute_api_http::{build_router, AppState};
+use sweeproute_core::secret_util::SecretString;
 use sweeproute_core::{SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH};
 use sweeproute_db_postgres::PgStore;
 use tracing::info;
@@ -69,8 +70,8 @@ async fn main() {
 
     let state = Arc::new(AppState {
         db: Arc::new(db),
-        admin_token,
-        api_token,
+        admin_token: SecretString::from(admin_token),
+        api_token: SecretString::from(api_token),
         allowed_origin: env::var("ALLOWED_ORIGIN")
             .ok()
             .filter(|s| !s.trim().is_empty()),

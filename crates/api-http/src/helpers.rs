@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::json;
 use sweeproute_core::find_chain;
+use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
 use sweeproute_evm::{format_eip55, parse_address, parse_bytes32};
 use sweeproute_fee_terms::{build_terms, parse_caller_addresses, BuiltTerms, CallerTerms};
 
@@ -37,13 +38,13 @@ pub(crate) fn check_rate_limit(state: &AppState, key: &str) -> Result<(), ApiErr
     Ok(())
 }
 
-pub(crate) fn check_bearer(headers: &HeaderMap, expected: &str) -> Result<(), ApiError> {
+pub(crate) fn check_bearer(headers: &HeaderMap, expected: &SecretString) -> Result<(), ApiError> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    if expected.is_empty() || !ct_eq(token, expected) {
+    if !constant_time_eq_secret(token, expected) {
         return Err(api_err(StatusCode::UNAUTHORIZED, "invalid bearer token"));
     }
     Ok(())
@@ -55,8 +56,8 @@ pub(crate) fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<()
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    let api_ok = !state.api_token.is_empty() && ct_eq(token, &state.api_token);
-    let admin_ok = !state.admin_token.is_empty() && ct_eq(token, &state.admin_token);
+    let api_ok = constant_time_eq_secret(token, &state.api_token);
+    let admin_ok = constant_time_eq_secret(token, &state.admin_token);
     if api_ok || admin_ok {
         let key = if admin_ok { "admin" } else { "api" };
         check_rate_limit(state, key)?;

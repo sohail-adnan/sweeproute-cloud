@@ -237,8 +237,11 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Invariants:** `C11.I1`: quality baseline counts and file-line caps only ratchet down; raising them requires explicit owner approval in the commit message → `ci_rust_quality_gate`
 - **Failure/Rollback:** `C11.F1`: a quality-gate failure blocks merge; fix code or split modules, never weaken the gate to fit the change → `ci_rust_quality_gate`
 ### C12. Native `subtle`, `secrecy`, and `zeroize` secret handling `[OPEN]`
-- **Ensures:** `C12.E1`: bearer comparisons and webhook HMAC verification use
-  `subtle::ConstantTimeEq` (hand-rolled `ct_eq` deleted from `api-http`),
-  secrets are wrapped in `secrecy::SecretString` with zeroized HMAC key/tag
-  buffers via `zeroize::Zeroizing`, and `Debug` never leaks plaintext
+- **Ensures:** `C12.E1`: bearer auth (Axum `api-http` and the Cloudflare
+  Worker) and webhook HMAC sign/verify use `subtle::ConstantTimeEq` through
+  the one `secret_util` module (hand-rolled `ct_eq` and the duplicate
+  Worker/payment-plane comparisons deleted; `AppState` tokens are
+  `secrecy::SecretString`, empty configured secrets fail closed, HMAC
+  key/tag buffers are `zeroize::Zeroizing`, `Debug` never leaks plaintext,
+  and duplicate/unknown/re-spelled signature header fields are rejected)
   → `test_cloud_subtle_secrecy_and_hmac_verify`

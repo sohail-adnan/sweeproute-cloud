@@ -2,7 +2,10 @@
 //! using native `subtle`, `secrecy`, and `zeroize` crates (issue #33, C12.E1).
 
 use hmac::{Hmac, Mac};
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
+
+/// Re-exported so adapters wrap secrets without taking a direct dependency.
+pub use secrecy::SecretString;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -12,6 +15,14 @@ type HmacSha256 = Hmac<Sha256>;
 /// Constant-time byte-slice equality delegated directly to `subtle::ConstantTimeEq`.
 pub fn constant_time_eq_str(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// Constant-time match of a presented token against a wrapped secret.
+/// An empty configured secret never matches (fail closed), including an
+/// empty presented token.
+pub fn constant_time_eq_secret(presented: &str, expected: &SecretString) -> bool {
+    let expected = expected.expose_secret();
+    !expected.is_empty() && constant_time_eq_str(presented, expected)
 }
 
 /// Computes `t=<timestamp>,v1=<hex>` HMAC-SHA256 using a redacted `SecretString`
@@ -45,14 +56,35 @@ pub fn verify_webhook_hmac(
             return false;
         };
         match k {
-            "t" => ts_opt = v.parse().ok(),
-            "v1" => sig_opt = Some(v),
-            _ => {}
+            // Duplicate or unknown fields are malformed, never last-wins.
+            "t" if ts_opt.is_none() => {
+                // Canonical decimal only: no sign, no leading zeros, so the
+                // signed timestamp string cannot be re-spelled.
+                if v.is_empty()
+                    || !v.bytes().all(|b| b.is_ascii_digit())
+                    || (v.len() > 1 && v.starts_with('0'))
+                {
+                    return false;
+                }
+                ts_opt = v.parse().ok();
+                if ts_opt.is_none() {
+                    return false;
+                }
+            }
+            "v1" if sig_opt.is_none() => sig_opt = Some(v),
+            _ => return false,
         }
     }
     let (Some(ts), Some(sig)) = (ts_opt, sig_opt) else {
         return false;
     };
+    if sig.len() != 64
+        || !sig
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return false;
+    }
     if ts.abs_diff(now_ts) > tolerance_secs {
         return false;
     }
@@ -95,5 +127,29 @@ mod tests {
         ));
         assert!(!verify_webhook_hmac(&secret, &hdr, body, ts + 301, 300));
         assert!(!verify_webhook_hmac(&secret, "malformed", body, ts, 300));
+        assert!(constant_time_eq_secret(
+            "token-a",
+            &SecretString::from("token-a".to_string())
+        ));
+        assert!(!constant_time_eq_secret(
+            "",
+            &SecretString::from(String::new())
+        ));
+        assert!(!constant_time_eq_secret(
+            "token-a",
+            &SecretString::from(String::new())
+        ));
+        // Duplicate/unknown/re-spelled header fields never verify.
+        for bad_hdr in [
+            format!("{hdr},t={ts}"),
+            format!("{hdr},v0=abc"),
+            hdr.replacen("t=", "t=0", 1),
+            hdr.to_uppercase().replacen("T=", "t=", 1),
+        ] {
+            assert!(
+                !verify_webhook_hmac(&secret, &bad_hdr, body, ts + 30, 300),
+                "expected reject for {bad_hdr}"
+            );
+        }
     }
 }

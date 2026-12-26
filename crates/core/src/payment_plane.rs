@@ -3,13 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 
+use crate::secret_util::{sign_webhook_hmac_secret, SecretString};
 use crate::{CoreError, FeePolicyConfig, SplitQuote};
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,11 +67,10 @@ pub struct WebhookEvent {
 }
 
 /// Deterministic RFC 2104 HMAC-SHA256 webhook signature header (`t=<ts>,v1=<hex>`).
-pub fn sign_webhook_hmac(secret: &str, timestamp: u64, body: &str) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
-    mac.update(format!("{timestamp}.{body}").as_bytes());
-    let sig = hex::encode(mac.finalize().into_bytes());
-    format!("t={timestamp},v1={sig}")
+/// Delegates to the one `secret_util` implementation (subtle/secrecy/zeroize);
+/// there is no second hand-rolled HMAC in the workspace.
+pub fn sign_webhook_hmac(secret: &SecretString, timestamp: u64, body: &str) -> String {
+    sign_webhook_hmac_secret(secret, timestamp, body)
 }
 
 pub const ERC20_TRANSFER_TOPIC: &str =
@@ -196,7 +192,11 @@ pub fn build_webhook_delivery(
     let payload_json = format!(
         r#"{{"event":"{event_type}","invoiceId":"{invoice_id}","chainId":{chain_id},"receivedAmount":"{received}","confirmations":{confirmations}}}"#
     );
-    let signature_header = sign_webhook_hmac(secret, timestamp, &payload_json);
+    let signature_header = sign_webhook_hmac(
+        &SecretString::from(secret.to_string()),
+        timestamp,
+        &payload_json,
+    );
     WebhookEvent {
         event_type: event_type.to_string(),
         invoice_id: invoice_id.to_string(),
@@ -430,7 +430,11 @@ impl PaymentLedger {
                 self.webhooks.push(WebhookEvent {
                     event_type: "payment.confirmed".to_string(),
                     invoice_id: inv.id.clone(),
-                    signature_header: sign_webhook_hmac(webhook_secret, now_ts, &body),
+                    signature_header: sign_webhook_hmac(
+                        &SecretString::from(webhook_secret.to_string()),
+                        now_ts,
+                        &body,
+                    ),
                     payload_json: body,
                 });
                 confirmed_now += 1;
