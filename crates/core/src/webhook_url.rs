@@ -249,6 +249,15 @@ mod tests {
             "https://[3fff::1]/hook",
             "https://[5f00::1]/hook",
             "https://192.88.99.1/hook",
+            // Extra obfuscations: hex/shorthand metadata, full IPv6 embedding.
+            "https://0xa9fea9fe/latest/meta-data",
+            "https://2852039166/latest/meta-data",
+            "https://0251.0376.0251.0376/latest/meta-data",
+            "https://0x7f.1/hook",
+            "https://0177.1/hook",
+            "https://[0:0:0:0:0:ffff:127.0.0.1]/hook",
+            "https://[::ffff:7f00:1]/hook",
+            "https://[64:ff9b::a9fe:a9fe]/latest/meta-data",
         ] {
             assert!(
                 validate_webhook_url(bad).is_err(),
