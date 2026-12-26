@@ -1,4 +1,4 @@
-//! One fee-terms source shared by the Cloudflare Worker and the Axum server.
+//! One fee-terms source for the Cloudflare Worker (only cloud adapter).
 //!
 //! Predict, fee-preview, invoice creation and sweep calldata all resolve fee
 //! terms through this crate: the stored policy for
@@ -32,7 +32,7 @@ mod volume;
 
 pub use requests::{
     parse_json_body, validate_webhook_input, CreateInvoiceReq, FeePreviewReq, JsonBodyError,
-    PredictReq, SweepItemInput, SweepManyReq, SweepReq, WebhookInput,
+    PredictReq, SweepItemInput, SweepManyReq, SweepReq, UpsertPolicyReq, WebhookInput,
 };
 pub use responses::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,

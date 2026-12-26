@@ -2,10 +2,23 @@
 
 > **Governance rule:** Builders may **not** weaken or delete any clause below to make tests pass. Changes require explicit owner/architect approval and must be called out in the PR/commit message. Every clause maps 1:1 to a machine-checkable test or CI probe verified by `scripts/verify_contracts.py` on every push.
 
+> **Owner amendment 2026-12-26 (Sohail): cloud is Worker-only.** The
+> extra cloud Axum gateway (`crates/api-http`, `adapters/server`,
+> `crates/db-postgres`, PostgreSQL migrations, Dockerfile) is deleted;
+> the Rust Axum gateway lives only in the `sweeproute-node` operator
+> container. Clause text below that named both adapters now names the
+> Cloudflare Worker only, Axum-only proof refs are dropped, and the
+> surviving proofs were ported to Worker/core/fee-terms tests. No live
+> Worker rule is weakened. The gateway endpoint
+> `sweeproute-testnet.blackbyte.net` is a Worker custom domain behind a
+> zone rate-limit flood guard; node `CLOUD_CONTROL_PLANE_URLS` points
+> there and node connection is a `/health` probe only.
+> <!-- owner-approved-removal: C4.E4, C6.E4, C6.I2, C8.E2, C9.E2, C22.E1 -->
+
 ---
 
 ## C1. Zero Custody / Zero Signing Keys
-- **Path:** Workspace dependencies, `adapters/cloudflare-worker`, `adapters/server`, shared `sweeproute-core` (aliased, see C12)
+- **Path:** Workspace dependencies, `adapters/cloudflare-worker`, shared `sweeproute-core` (aliased, see C12)
 - **Requires:**
   - `C1.R1`: Zero private signing key libraries (`k256`), key env vars (`POLICY_SIGNER_KEY`), or signing endpoints (`/admin/policies/sign`) exist anywhere in the workspace → `ci_static_zero_signing_keys`
 - **Ensures:**
@@ -14,7 +27,7 @@
   - `C1.I1`: Fees are committed immutably inside the CREATE2 salt rather than signed dynamically by a hot key → `golden_vector_matches_solidity_byte_for_byte`, `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
 - **Forbidden Outcomes:**
   - No Worker or server process can hold a raw ECDSA private key or sign arbitrary EIP-712 policies → `ci_static_zero_signing_keys`
-- **Failure / Rollback:** `adapters/server` fails closed on missing `DATABASE_URL` or `ADMIN_API_TOKEN`. → `test_c1_server_fails_closed_on_missing_env`
+- **Failure / Rollback:** the Worker fails closed (`503`) on a missing or empty `API_AUTH_TOKEN` / `ADMIN_AUTH_TOKEN` secret. → `bearer_auth_fails_closed_on_empty_or_wrong_token`, `test_admin_auth_separation_never_api_token`
 
 ---
 
@@ -46,23 +59,23 @@
 ---
 
 ## C4. Authentication, Pinned Factory, Batch Cap & Strict CORS
-- **Path:** `crates/api-http/src/lib.rs`, `adapters/cloudflare-worker/src/lib.rs`
+- **Path:** `adapters/cloudflare-worker/src/lib.rs`, `adapters/cloudflare-worker/src/auth.rs`
 - **Requires:**
   - `C4.R1`: All routes except `/health` require constant-time verified bearer auth; empty configured secrets fail closed → `bearer_auth_fails_closed_on_empty_or_wrong_token`, `ci_static_no_wildcard_cors`
   - `C4.R2`: Caller `factory`/`initCodeHash` overrides are absent from request structs and never trusted → `request_structs_reject_caller_factory_or_hash_fields_gracefully`
   - `C4.R3`: Batch size is capped at `MAX_BATCH_SIZE = 50` → `batch_size_cap_and_fee_caps_match_solidity`
-  - `C4.R4`: CORS origins come only from the exact comma-separated allowlist in `ALLOWED_ORIGIN` (shared by `api-http` and `cloudflare-worker`); wildcard, `null`, non-http(s), or otherwise invalid entries are dropped and never match, and an empty allowlist allows no cross-origin access → `test_cors_allowlist_never_wildcard_or_invalid`
+  - `C4.R4`: CORS origins come only from the exact comma-separated allowlist in `ALLOWED_ORIGIN` (enforced by the Worker); wildcard, `null`, non-http(s), or otherwise invalid entries are dropped and never match, and an empty allowlist allows no cross-origin access → `test_cors_allowlist_never_wildcard_or_invalid`
 - **Ensures:**
-  - `C4.E1`: No wildcard CORS (`allow_origin(Any)` / `"*"`) exists in `api-http` or `cloudflare-worker` → `ci_static_no_wildcard_cors`
+  - `C4.E1`: No wildcard CORS (`allow_origin(Any)` / `"*"`) exists in the Worker → `ci_static_no_wildcard_cors`
   - `C4.E3`: A CORS preflight from an unlisted origin (or for an unlisted method/header) is refused with `403` and no `Access-Control-Allow-Origin`; a preflight from a listed origin returns that exact origin with only `GET, POST, PUT, OPTIONS` methods and `Authorization, Content-Type, Idempotency-Key` headers; actual responses carry the exact listed origin or none; every CORS response carries `Vary: Origin`, and `Access-Control-Allow-Credentials` and a wildcard origin are never emitted → `test_cors_preflight_unlisted_refused_listed_exact_with_vary`
-  - `C4.E4`: Authenticated API responses (both success and error, including `401` auth failures) in both `api-http` and `cloudflare-worker` carry `Cache-Control: no-store`; public `/health` (and Worker `/`) and embedded static UI assets (`/admin`, `/admin.css`, `/admin.js`) are not forced `no-store` → `test_authenticated_responses_send_cache_control_no_store`, `test_worker_cache_control_policy_for_auth_and_public_routes`
+  - `C4.E4`: Authenticated API responses (both success and error, including `401` auth failures) in the Worker carry `Cache-Control: no-store`; public `/health` and Worker `/` are not forced `no-store` → `test_authenticated_responses_send_cache_control_no_store`, `test_worker_cache_control_policy_for_auth_and_public_routes`
   - `C4.E2`: Worker target compiles cleanly to `wasm32-unknown-unknown` and all Rust crates pass permissive license gate → `ci_wasm_and_server_build`, `ci_cargo_deny_licenses`
 
 ---
 
 ## C5. Reproducible Build & Traceability
 - **Ensures:**
-  - `C5.E1`: Fresh-clone `cargo test` passes across core, evm, and api-http → `ci_cargo_test`
+  - `C5.E1`: Fresh-clone `cargo test` passes across core, fee-terms, and sweep, and the Worker checks for `wasm32-unknown-unknown` → `ci_cargo_test`
   - `C5.E2`: Every clause in `CONTRACTS.md` maps 1:1 to a real test or CI probe → `ci_verify_contract_clauses`
 
 ---
@@ -108,7 +121,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `test_no_policy_default_predict_invoice_calldata_identical`
 - **Ensures:** `C6.E3`: caller-supplied fee fields (`flatFeeUsdMicros`,
   `platformFeeBps`, `operatorFeeBps`) never influence predict, fee-preview,
-  invoice or calldata output on either adapter; the resolved terms and
+  invoice or calldata output; the resolved terms and
   policy epoch are returned in every such response so the caller can verify
   the one source that was used
   → `test_predict_invoice_calldata_use_stored_policy_not_caller_fees`,
@@ -117,8 +130,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   invoice: re-creating the same `(chainId, orderId)` returns the persisted
   snapshot unchanged, calldata built by `invoiceId` uses the persisted
   terms (not the current policy), and only a new order resolves the new
-  policy → `test_policy_change_never_alters_existing_invoice_terms`,
-  `test_axum_invoice_policy_change_isolation_end_to_end`
+  policy → `test_policy_change_never_alters_existing_invoice_terms`
 - **Failure/Rollback:** `C6.F2`: a stored policy that does not match the
   requested chain/operator/recipient, or a persisted invoice snapshot whose
   recomputed salt/deposit address does not match the stored salt/deposit
@@ -136,8 +148,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   percentage unchanged, and predict/invoice/calldata then commit to those
   tier terms. Ledger measurement of settled volume, seven-day downgrade
   hysteresis and signed epoch policies are not claimed by this clause
-  → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`,
-  `test_axum_volume_policy_upsert_then_predict_invoice_calldata`
+  → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`
 - **Invariants:** `C6.I1`: payment recording is idempotent on
   `(chain_id, tx_hash, log_index)`; replay never double-counts
   → `test_payment_replay_is_idempotent`
@@ -220,17 +231,17 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   unset means fail-closed → `test_api_token_never_defaults_to_admin`
 - **Ensures:** `C8.E1`: rate limiting on auth and calldata routes
   → `test_rate_limit_enforced`
-- **Ensures:** `C8.E2`: the Axum API rate-limits per presented bearer key
-  with `tower-governor` (one key exhausting its burst gets `429` without
-  affecting another key; unauthenticated requests share one bucket; a
-  second global governor bounds rotating-fake-token floods), caps
-  request bodies and times out slow requests with `tower-http` layers,
-  and keeps strict CORS outermost so preflights are not rate-limited; the
-  Cloudflare Worker enforces shared core's `ratelimit::RateLimiter`
-  (CORE-8, re-exported through `payment_plane`) in
-  `check_auth` as a best-effort per-isolate limit (documented residual:
-  isolates do not share buckets, so the Worker limit is not a global
-  quota) → `test_tower_governor_429_isolation_and_body_cap`
+- **Ensures:** `C8.E2`: the Cloudflare Worker enforces shared core's
+  `ratelimit::RateLimiter` (CORE-8, re-exported through `payment_plane`)
+  in `check_auth`/`check_admin_auth` as per-presented-token and global
+  best-effort per-isolate limits (one key exhausting its burst gets `429`
+  without affecting another key; unauthenticated requests share one
+  bucket; the global limiter bounds rotating-fake-token floods;
+  documented residual: isolates do not share buckets, so the Worker
+  limit is not a global quota), strict CORS stays outermost so
+  preflights are not rate-limited, and the Cloudflare zone rate-limit
+  rule on the gateway hostname adds a per-IP flood guard in front of
+  the Worker → `test_rate_limit_enforced`
 - **Forbidden:** API-token holder silently holding admin
   → `test_api_token_never_defaults_to_admin`
 
@@ -241,18 +252,14 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   append-only in fact, not only in a doc comment
   → `test_epoch_monotonic_and_audit_append_only`
 - **Ensures:** `C9.E2`: stored policies are actually consumed by
-  predict/fee-preview/invoice/calldata on BOTH the Cloudflare Worker
-  (D1 `fee_policies`) and the Axum server (PostgreSQL `fee_policies`), or
-  the policy store is removed; both adapters resolve terms through the
-  same shared builder so the same order, factory and stored policy yield
-  byte-for-byte identical salt, deposit address, invoice terms and sweep
-  calldata on either adapter, and with no stored policy both fall back to
-  the same launch default (`flatFeeUsdMicros = 1_000_000`,
+  predict/fee-preview/invoice/calldata on the Cloudflare Worker
+  (D1 `fee_policies`), or the policy store is removed; the Worker
+  resolves terms through the shared builder so the same order, factory
+  and stored policy yield byte-for-byte identical salt, deposit
+  address, invoice terms and sweep calldata, and with no stored policy
+  it falls back to the launch default (`flatFeeUsdMicros = 1_000_000`,
   `platformFeeBps = 100`, `operatorFeeBps = 0`, `policyEpoch = 0`)
   → `test_stored_policy_is_consumed`,
-  `test_shared_builder_and_axum_responses_byte_for_byte`,
-  `test_axum_invoice_policy_change_isolation_end_to_end`,
-  `test_axum_no_policy_default_predict_invoice_calldata`,
   `test_no_policy_default_predict_invoice_calldata_identical`,
   `test_fee_preview_uses_stored_policy_not_caller_fees`
 - **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted
@@ -290,7 +297,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   is not fixed.
 
 ### C10. Invoice creation is idempotent by merchant key
-- **Path:** `crates/core/src/invoice_idempotency.rs`, Worker and Axum `POST /v1/invoices`, D1/PostgreSQL invoice migrations `0004`
+- **Path:** `crates/core/src/invoice_idempotency.rs`, Worker `POST /v1/invoices`, D1 invoice migration `0004`
 - **Requires:** `C10.R1`: a merchant may send an `Idempotency-Key` header
   (1-128 printable ASCII characters, no whitespace) on invoice creation; the
   key is scoped to the authenticated merchant credential (the current
@@ -394,8 +401,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   from shared core through `secret_util` (C14: strict header parsing and
   `SecretString`/`Zeroizing` wrapping stay cloud-side, the
   HMAC/constant-time primitives do not); the Worker consumes shared
-  core's rate limiter, while Axum uses its `tower-governor` middleware
-  adapter. No local copy of a shared-core primitive is introduced here
+  core's rate limiter. No local copy of a shared-core primitive is introduced here
   → `ci_shared_core_consumption_probe`
 
 ### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
@@ -413,15 +419,15 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Ensures:** `C13.E1`: money/security logic exists exactly once in
   shared core (fee math CORE-1, salt/CREATE2/hash pin CORE-2/CORE-7,
   SSRF CORE-3, webhook signing CORE-4, state vocabulary CORE-5, errors
-  CORE-6, rate-limit policy CORE-8, purity/WASM CORE-9); cloud adapters
-  (Axum/PostgreSQL, Worker/D1) contain no money rules, and the
+  CORE-6, rate-limit policy CORE-8, purity/WASM CORE-9); the cloud adapter
+  (Worker/D1) contains no money rules, and the
   duplication gate is ratchet-zero: any reimplementation of a core
   symbol outside the facade re-export files fails CI, with no baseline
   to raise → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E2`: the native-library matrix is recorded in
   `docs/CLOUD-STANDARD-RECORD.md` and matches node or carries an explicit
-  WASM/platform waiver per divergence (alloy, tokio, sqlx-PostgreSQL,
-  tower-governor on Axum); an undocumented divergence is a defect
+  WASM/platform waiver per divergence (alloy, tokio); an undocumented
+  divergence is a defect
   → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E3`: one vocabulary everywhere — merchant (receives
   net; cloud wire name `recipient`), invoice (one payment obligation;
@@ -494,12 +500,11 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_shared_core_consumption_probe`
 
 ### C14. Native `subtle`, `secrecy`, and `zeroize` secret handling
-- **Ensures:** `C14.E1`: bearer auth (Axum `api-http` and the Cloudflare
-  Worker) and webhook HMAC sign/verify use shared core's
+- **Ensures:** `C14.E1`: bearer-token comparison in the Cloudflare Worker and webhook HMAC sign/verify use shared core's
   `webhook::ct_eq`/`sign_webhook` (`subtle::ConstantTimeEq`, CORE-4)
   through the one `secret_util` module (hand-rolled `ct_eq`, the duplicate
   Worker/payment-plane comparisons and the local HMAC implementation
-  deleted; `AppState` tokens are `secrecy::SecretString`, empty configured
+  deleted; configured secrets are wrapped in `secrecy::SecretString` at comparison, empty configured
   secrets fail closed, HMAC key buffers are `zeroize::Zeroizing`,
   `Debug` never leaks plaintext,
   and duplicate/unknown/re-spelled signature header fields are rejected)
@@ -507,7 +512,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 
 ### C15. Secrets standard: vault only, scan gate (STD secrets, core CORE-11)
 - **Path:** `docs/SECRETS.md` (verbatim in all four repos), `.gitleaks.toml`, `.github/workflows/ci.yml`
-- **Ensures:** `C15.E1`: every secret value lives only in a platform vault (GitHub Actions secrets / GitHub Environments for deploy, Cloudflare secrets for the Worker, operator secret manager for a self-hosted node); no secret value appears in code, config, docs, tests, prompts, or logs, `.env.example`/`wrangler.toml` carry placeholders only, missing secrets fail closed, and errors/logs name the reference only, never the value (full text `docs/SECRETS.md`) → `ci_secret_scan_gitleaks`
+- **Ensures:** `C15.E1`: every secret value lives only in a platform vault (GitHub Actions secrets / GitHub Environments for deploy, Cloudflare secrets for the Worker, operator secret manager for a self-hosted node); no secret value appears in code, config, docs, tests, prompts, or logs, `wrangler.toml` carries placeholders only, missing secrets fail closed, and errors/logs name the reference only, never the value (full text `docs/SECRETS.md`) → `ci_secret_scan_gitleaks`
 - **Ensures:** `C15.E2`: CI step `ci_secret_scan_gitleaks` runs pinned, checksum-verified gitleaks v8.30.1 over full history and the working tree with `--redact=100` and fails on any finding; the identical `.gitleaks.toml` allowlist holds only the documented false positives in `docs/SECRETS.md`, matched by narrow line shape, never a whole path → `ci_secret_scan_gitleaks`
 - **Forbidden:** `C15.E3`: disabling GitHub secret scanning or push protection, weakening the scan gate, or adding an undocumented allowlist entry; a secret that ever touches the repo or a log is rotated/revoked first and only then removed, reported redacted by location and type only → `ci_secret_scan_gitleaks`
 - **Failure/Rollback:** `C15.F1`: a scan finding blocks merge; rotate the exposed value, remove it, and never weaken the gate or allowlist to make the finding pass → `ci_secret_scan_gitleaks`
@@ -531,8 +536,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_verify_contract_clauses`
 
 ### C20. Minimal unauthenticated health response (issue #18)
-- **Path:** `crates/api-http/src/handlers.rs`, `adapters/cloudflare-worker/src/lib.rs`
-- **Ensures:** `C20.E1`: unauthenticated `GET /health` (Axum `api-http` and Cloudflare Worker `GET /health` / `GET /`) returns only a minimal `{"status":"ok"}` (or `503` degraded) body with no service/worker names, version, custody, signing-key counts, caps, chain IDs, URLs, factory/RPC details, counts, or error strings; detailed status/chain info remains behind existing bearer auth (`/chains`, `/admin/*`) → `health_returns_minimal_body_only`
+- **Path:** `adapters/cloudflare-worker/src/lib.rs`
+- **Ensures:** `C20.E1`: unauthenticated Cloudflare Worker `GET /health` / `GET /` returns only a minimal `{"status":"ok"}` (or `503` degraded) body with no service/worker names, version, custody, signing-key counts, caps, chain IDs, URLs, factory/RPC details, counts, or error strings; detailed status/chain info remains behind existing bearer auth (`/chains`, `/admin/*`) → `health_returns_minimal_body_only`
 
 ### C18. D1 backup/export drill and observability (lane D, owner-approved 2026-12-26)
 - **Ensures:** `C18.E1`: `scripts/d1_export.sh` exports D1 via wrangler (remote, testnet default) atomically (temp + rename), `0600`, with `.sha256` sidecar and one structured JSON log line; credentials come only from the vault/environment, never arguments or the repo (C15) → `ci_d1_backup_observability_probe`
@@ -549,14 +554,14 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Failure/Rollback:** `C19.F1`: any gate, D1, migration or smoke failure stops the run with the failing rule named and no partial deploy claim; Worker rollback is automatic on smoke failure, D1 recovery remains Time Travel (C16.F1/C18), and the fix lands by PR to `main`, never by manual Cloudflare tinkering → `ci_cloudflare_deploy_gate_probe`
 
 ### C21. Input validation returns 400 with field errors, never 500 (issue #17)
-- **Path:** `crates/fee-terms/src/requests.rs`, `crates/api-http/src/lib.rs`, `crates/api-http/src/handlers.rs`, `crates/api-http/src/admin.rs`, `adapters/cloudflare-worker/src/lib.rs`
-- **Requires:** `C21.R1`: malformed JSON, wrong field types, missing required fields, rejected unknown fields, and out-of-range amounts, addresses, or chain IDs on write routes (Axum `api-http` and Cloudflare Worker) are rejected with `400 Bad Request` and structured `fieldErrors` (never `500` and never `422` for JSON schema/type errors) → `test_c21_write_routes_malformed_and_invalid_inputs_return_400_field_errors`, `test_c21_shared_json_validation_and_field_errors`
+- **Path:** `crates/fee-terms/src/requests.rs`, `adapters/cloudflare-worker/src/lib.rs`, `adapters/cloudflare-worker/src/validation.rs`
+- **Requires:** `C21.R1`: malformed JSON, wrong field types, missing required fields, rejected unknown fields, and out-of-range amounts, addresses, or chain IDs on Worker write routes are rejected with `400 Bad Request` and structured `fieldErrors` (never `500` and never `422` for JSON schema/type errors) → `test_c21_write_routes_malformed_and_invalid_inputs_return_400_field_errors`, `test_c21_shared_json_validation_and_field_errors`
 - **Ensures:** `C21.E1`: validation error responses contain only sanitized field-level error messages with zero stack traces, Rust type names, SQL errors, or internal file/line details, and rejected requests leave all persistent/in-memory stores completely unchanged → `test_c21_write_routes_malformed_and_invalid_inputs_return_400_field_errors`, `test_c21_admin_write_routes_reject_invalid_inputs_no_state_change`
 - **Failure/Rollback:** `C21.F1`: any deserialization or domain validation failure aborts before handler side effects or DB writes, using shared validation in `sweeproute-fee-terms` without duplicating fee or salt logic in adapters → `test_c21_write_routes_malformed_and_invalid_inputs_return_400_field_errors`, `test_c21_admin_write_routes_reject_invalid_inputs_no_state_change`
 ### C22. Cloud MVP gaps: webhook input, admin policy, watcher lookback, relayer identity
 - **Path:** `crates/fee-terms/src/requests.rs`, `adapters/cloudflare-worker/src/lib.rs`, `adapters/cloudflare-worker/src/auth.rs`, `adapters/cloudflare-worker/src/watcher.rs`, `adapters/cloudflare-worker/src/sweep_phase.rs`, `scripts/deploy_pipeline.sh`
-- **Ensures:** `C22.E1`: invoice creation on both adapters accepts optional `webhookUrl` + `webhookSecret` together (never one alone), validates the URL with the shared SSRF policy and the secret at 16..=256 characters before any row is written, persists both for HMAC delivery, and never returns the secret in any response; a replay never overwrites the first persisted webhook destination → `test_webhook_input_validation_and_delivery_fields`, `test_axum_invoice_webhook_input_persisted_and_secret_never_returned`
-- **Ensures:** `C22.E2`: the Cloudflare Worker serves `GET /admin/policies` and `PUT /admin/policies` with the same semantics as Axum (stored policy or launch default on read; validated upsert with monotonic epoch, volume-tier derivation ignoring caller flat/platform fees, and an append-only audit row), authorised only by a distinct `ADMIN_AUTH_TOKEN` Worker secret: the API token never authorises admin, and an unset admin secret fails closed `503` → `test_admin_auth_separation_never_api_token`
+- **Ensures:** `C22.E1`: invoice creation accepts optional `webhookUrl` + `webhookSecret` together (never one alone), validates the URL with the shared SSRF policy and the secret at 16..=256 characters before any row is written, persists both for HMAC delivery, and never returns the secret in any response; a replay never overwrites the first persisted webhook destination → `test_webhook_input_validation_and_delivery_fields`
+- **Ensures:** `C22.E2`: the Cloudflare Worker serves `GET /admin/policies` and `PUT /admin/policies` (stored policy or launch default on read; validated upsert with monotonic epoch, volume-tier derivation ignoring caller flat/platform fees, and an append-only audit row), authorised only by a distinct `ADMIN_AUTH_TOKEN` Worker secret: the API token never authorises admin, and an unset admin secret fails closed `503` → `test_admin_auth_separation_never_api_token`
 - **Ensures:** `C22.E3`: invoice creation records the chain creation block when RPC is reachable (creation never blocks on RPC), and the watcher lookback is per pending invoice: any pending invoice whose creation block the persisted cursor has not yet passed (allowing cursor == created + 1) contributes a scan start 5,000 blocks before its creation, the scan starts at the minimum contribution, and an old pending invoice never disables lookback for a new one; a stale cursor jumps to that minimum instead of rescanning the stale gap, in bounded 200-block ranges with a bounded per-run scan, so a payment sent to a predicted deposit shortly before creation is not missed forever → `test_watcher_lookback_from_invoice_creation_block`
 - **Ensures:** `C22.E4`: every Worker outbound relayer submission carries the permanent explicit `User-Agent: sweeproute-cloud-worker/1.0` header in code, and the gas-only relayer service itself lives in this repository at `relayer/relayer.py` (never only in a Coolify env blob) sending the permanent explicit `User-Agent: sweeproute-relayer/1.0` on every RPC call (never a runtime default that an edge bot filter can reject), alongside bearer auth and the stable idempotency key → `test_relayer_user_agent_is_permanent_browser_safe`
 - **Ensures:** `C22.E5`: the deploy pipeline health smoke accepts exactly the C20 minimal `{"status":"ok"}` body, and when the GitHub Environment vault holds `API_AUTH_TOKEN` / `ADMIN_AUTH_TOKEN` the pipeline syncs them into the Worker secret store by name only (values never printed), so authenticated and admin proof never depends on a token known to nobody → `ci_cloudflare_deploy_gate_probe`

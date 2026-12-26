@@ -59,12 +59,8 @@ Shared core (both sides, via the pin): `thiserror`, `subtle`,
 | Library | Node | Cloud | Status |
 |---|---|---|---|
 | alloy | EVM types/RPC | none | **WASM waiver:** cloud EVM primitives come from core (`tiny-keccak` + hand-packed ABI, golden-vector proven); alloy is not pulled into the Worker WASM bundle. Parity is by golden vectors, not library identity. |
-| tokio | async runtime | Axum server only | **Platform waiver:** Worker uses the Workers runtime; no tokio in WASM. Server adapter only, no money rules. |
-| sqlx (PostgreSQL) | — | Axum server only | **Platform waiver:** Worker persistence is D1 (`worker` crate); sqlx never enters WASM. Same fee-terms builder above both stores. |
-| tower-governor / tower-http | — | Axum server only | **Platform waiver:** tower middleware cannot run on Worker; Axum uses `tower-governor`, while the Worker consumes shared core's `RateLimiter` as a best-effort per-isolate limit (isolates do not share buckets). The adapters' enforcement mechanisms differ; deployed auth/rate-limit proof remains open under C8. |
-| axum | — | server adapter | Platform adapter; handlers contain no money rules (fee-terms crate + core decide). |
+| tokio | async runtime | sweep crate dev-dependency only | **Platform waiver:** Worker uses the Workers runtime; no tokio in WASM. |
 | worker (workers-rs) | — | Worker adapter | Platform adapter; D1/cron/fetch only, no money rules. |
-| tracing | — | server only | Platform waiver: Worker uses platform logging. |
 
 Any new native dependency that diverges from node needs a row here
 with parity or an explicit waiver in the same PR, or it is a defect.
@@ -79,7 +75,7 @@ stale/intermediate hash literals, re-declared cap/hash constants, fee
 arithmetic outside the facade, a missing/mismatched rev pin between
 `Cargo.toml`, this file and `CONTRACTS.md`, and missing waiver rows.
 HMAC, `ct_eq`, and the Worker rate limiter are consumed from shared core;
-Axum uses its `tower-governor` middleware adapter. The gate forbids local
+The gate forbids local
 copies of shared-core primitives and records the remaining platform
 difference here rather than describing a pending migration.
 
@@ -88,7 +84,7 @@ difference here rather than describing a pending migration.
 Aligned with the other repos: rustfmt check, clippy pedantic with
 warnings denied, cargo-deny (licences/advisories/bans/sources),
 cargo-audit, contract verifier, quality ratchet, duplication gate,
-native tests, server build, and `wasm32-unknown-unknown` checks for
+native tests and `wasm32-unknown-unknown` checks for
 both the Worker and the cloud facade crate.
 
 ## OPEN clauses vs shared-core evidence (re-audit, no removal without proof)
@@ -103,8 +99,8 @@ webhook exactly once, no duplicate on an extra cron run):
 |---|---|---|
 | C6 payment control plane | named tests green in CI at the exact head plus the deployed proof above: watcher confirmation, relayer sweep with exact split, exactly-once webhook, no duplicate on extra cron | closed 2026-12-26 |
 | C7 Cloudflare persistence | real D1 `DB` binding and five-minute cron in `wrangler.toml`, deploy run 51976327383 success, deployed Worker cron read/wrote D1 through the paid-invoice-to-sweep-to-webhook path above | closed 2026-12-26 |
-| C8 auth + rate limiting | Axum `tower-governor` 429 isolation proven in-process; Worker consumes core's `RateLimiter` with per-isolate buckets | stays `[OPEN]`: missing deployed Worker proof that an API token is refused on admin routes and that a burst past the limit returns `429` on the deployed Worker; Worker limits are not a global quota |
-| C9 dust/epoch/policy honesty | dust/zero-fee refusal (CORE-1), SSRF set (CORE-3), D1 epoch/audit triggers proven against real SQLite in CI, byte-identical builder inputs in CI | stays `[OPEN]`: missing real-PostgreSQL execution of the epoch/audit triggers (today string-checked only) and both-adapter byte identity proven from the deployed Worker, not CI alone |
+| C8 auth + rate limiting | Worker consumes core's `RateLimiter` with per-isolate buckets; zone rate-limit rule guards the gateway hostname | stays `[OPEN]`: missing deployed Worker proof that an API token is refused on admin routes and that a burst past the limit returns `429` on the deployed Worker; Worker limits are not a global quota |
+| C9 dust/epoch/policy honesty | dust/zero-fee refusal (CORE-1), SSRF set (CORE-3), D1 epoch/audit triggers proven against real SQLite in CI, byte-identical builder inputs in CI | stays `[OPEN]`: missing byte identity proven from the deployed Worker, not CI alone |
 
 Closing C8 or C9 needs that named deployed/test proof at the exact
 head, not core vectors or in-process tests alone.

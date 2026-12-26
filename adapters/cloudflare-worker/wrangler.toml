@@ -3,6 +3,13 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
+# Gateway custom domain (provisioned 2026-12-26): zone-covered endpoint
+# with a per-IP rate-limit flood guard; node CLOUD_CONTROL_PLANE_URLS
+# points here. workers.dev stays the deploy health-smoke target.
+routes = [
+  { pattern = "sweeproute-testnet.blackbyte.net", custom_domain = true },
+]
+
 [build]
 command = "cargo install -q --locked --version 0.10.0 worker-build && worker-build --release"
 

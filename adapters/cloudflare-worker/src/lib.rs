@@ -5,10 +5,10 @@
 //! `(chainId, operatorCollector, recipient)`, or the launch default when no
 //! policy is stored. Caller-supplied fee fields are accepted for wire
 //! compatibility but never used. Predict, fee-preview, invoice creation and
-//! sweep calldata all resolve through `sweeproute-fee-terms`, the same
-//! builder the Axum server uses, so both adapters return byte-for-byte
-//! identical salt, deposit address, invoice terms and calldata for the same
-//! order and stored policy. Invoice creation persists the resolved terms in
+//! sweep calldata all resolve through `sweeproute-fee-terms`, so predict,
+//! invoice creation and calldata return byte-for-byte identical salt,
+//! deposit address, invoice terms and calldata for the same order and
+//! stored policy. Invoice creation persists the resolved terms in
 //! D1; calldata by `invoiceId` rebuilds from that snapshot, so a later
 //! policy change never alters an existing invoice.
 
@@ -24,7 +24,7 @@ use sweeproute_fee_terms::{
     invoice_response, parse_caller_addresses, predict_response, terms_from_snapshot,
     validate_webhook_input, volume_tier_policy, BuiltTerms, CallerTerms, CreateInvoiceReq,
     FeePreviewReq, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq, SweepItemInput,
-    SweepManyReq, SweepReq,
+    SweepManyReq, SweepReq, UpsertPolicyReq,
 };
 use worker::*;
 
@@ -55,6 +55,12 @@ fn apply_cors_headers(resp: &mut Response, decision: &CorsDecision) -> Result<()
 
 fn worker_cache_control_header(method: &str, path: &str) -> Option<&'static str> {
     sweeproute_core::cache_control::no_store_header_for(method, path)
+}
+
+/// Minimal unauthenticated health body (C20.E1): status only, no service
+/// names, versions, caps, chain IDs, URLs or counts.
+fn health_body() -> serde_json::Value {
+    serde_json::json!({ "status": "ok" })
 }
 
 fn ok_json<T: serde::Serialize>(_env: &Env, v: &T) -> Result<Response> {
@@ -259,7 +265,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
-        return ok_json(&env, &serde_json::json!({ "status": "ok" }));
+        return ok_json(&env, &health_body());
     }
 
     // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
@@ -448,15 +454,6 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         }
 
         (Method::Put, "/admin/policies") => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct UpsertPolicyReq {
-                policy: FeePolicyConfig,
-                #[serde(default)]
-                reason: Option<String>,
-                #[serde(default)]
-                previous_day_settled_volume_usd_micros: Option<u64>,
-            }
             // Same shared C21 validation as every other write route:
             // sanitized 400 fieldErrors, never raw serde errors.
             let body: UpsertPolicyReq = match read_json_body(&mut req, &env).await? {

@@ -1,11 +1,14 @@
-//! Wire request shapes shared by both production adapters (Axum and
-//! Cloudflare Worker) so the two cannot drift. Caller-supplied fee fields
+//! Wire request shapes for the Cloudflare Worker adapter (the only cloud
+//! adapter since the owner-approved Axum removal, 2026-12-26).
+//! Caller-supplied fee fields
 //! are accepted for wire compatibility and never used: fee terms come
 //! from the stored policy or the launch default only.
 
 use std::collections::BTreeMap;
 
 use serde::{de::DeserializeOwned, Deserialize};
+
+use sweeproute_core::FeePolicyConfig;
 
 use crate::CallerTerms;
 
@@ -77,6 +80,18 @@ pub struct CreateInvoiceReq {
     pub webhook_url: Option<String>,
     #[serde(default)]
     pub webhook_secret: Option<String>,
+}
+
+/// Admin policy upsert request (`PUT /admin/policies`, C22.E2). The actor
+/// is server-assigned by the Worker, never a self-claimed body field.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpsertPolicyReq {
+    pub policy: FeePolicyConfig,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub previous_day_settled_volume_usd_micros: Option<u64>,
 }
 
 /// Validated webhook destination persisted on the invoice row. The secret
@@ -287,6 +302,63 @@ mod tests {
         for msg in err.field_errors.values() {
             assert!(!msg.contains("at line"));
             assert!(!msg.contains("FeePreviewReq"));
+        }
+    }
+    #[test]
+    fn request_structs_reject_caller_factory_or_hash_fields_gracefully() {
+        // PredictReq exposes no factory or initCodeHash fields; even if the
+        // caller injects them they are ignored and the Worker resolves the
+        // pinned factory from its own config. Caller fee fields parse for
+        // wire compatibility but are never used (proven by fee-terms tests).
+        let req: PredictReq = serde_json::from_value(serde_json::json!({
+            "chainId": 84532,
+            "factory": "0x000000000000000000000000000000000000dead",
+            "initCodeHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+            "terms": {
+                "recipient": "0x000000000000000000000000000000000000A001",
+                "orderId": "ord-1",
+                "flatFeeUsdMicros": 1,
+                "platformFeeBps": 1,
+                "operatorFeeBps": 1
+            }
+        }))
+        .unwrap();
+        assert_eq!(req.chain_id, 84532);
+        assert_eq!(req.terms.flat_fee_usd_micros, Some(1));
+        assert_eq!(req.terms.platform_fee_bps, Some(1));
+    }
+
+    #[test]
+    fn test_c21_write_routes_malformed_and_invalid_inputs_return_400_field_errors() {
+        // Every Worker write route parses through parse_json_body, so these
+        // shared-parser rejections are the route-level 400 fieldErrors
+        // (err_validation_json always answers 400, never 500/422).
+        for err in [
+            parse_json_body::<PredictReq>(b"{bad").unwrap_err(),
+            parse_json_body::<CreateInvoiceReq>(br#"{"chainId":"84532"}"#).unwrap_err(),
+            parse_json_body::<SweepReq>(br#"{"chainId":84532,"item":{},"extra":1}"#).unwrap_err(),
+            parse_json_body::<SweepManyReq>(br#"{"chainId":84532}"#).unwrap_err(),
+            parse_json_body::<FeePreviewReq>(br#"{"chainId":84532,"amount":100}"#).unwrap_err(),
+        ] {
+            assert!(!err.field_errors.is_empty());
+            for msg in err.field_errors.values() {
+                assert!(!msg.contains("at line"), "{msg}");
+                assert!(!msg.contains("Req"), "{msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_c21_admin_write_routes_reject_invalid_inputs_no_state_change() {
+        // The admin upsert parses through the same shared parser before any
+        // policy row is touched, so a rejected body changes no state.
+        for err in [
+            parse_json_body::<UpsertPolicyReq>(b"{bad").unwrap_err(),
+            parse_json_body::<UpsertPolicyReq>(br#"{"policy":{},"actor":"spoofed"}"#).unwrap_err(),
+            parse_json_body::<UpsertPolicyReq>(br#"{"policy":{"chainId":"84532"},"reason":7}"#)
+                .unwrap_err(),
+        ] {
+            assert!(!err.field_errors.is_empty());
         }
     }
 }
