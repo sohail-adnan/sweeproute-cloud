@@ -26,11 +26,11 @@ same as clause weakening.
 | C12.E4 | CORE-1 | fee quote, ceiling rounding, zero-fee unsweepable |
 | C12.E2/E3 | CORE-2 | salt/CREATE2/EIP-55/ABI, strict checksum |
 | C12.E1 | CORE-3 | SSRF blocked-IP/host policy |
-| C12.E5 (deferred #62) | CORE-4 | webhook HMAC sign/verify |
+| C12.E5 | CORE-4 | webhook HMAC sign/verify |
 | C9/C6 state names | CORE-5 | invoice/batch/sweep-item state vocabulary |
 | facade `CoreError` map | CORE-6 | one error vocabulary |
 | C12.E2/E4 | CORE-7 | single hash pin, caps, chain/token registry |
-| C12.E5 (deferred #63) | CORE-8 | rate-limit policy math |
+| C12.E5 | CORE-8 | rate-limit policy math |
 | C13.E4 | CORE-9 | pure/WASM-safe, aligned quality gates |
 | C13 (all) | CORE-10 | shared-core standard: same-rev, vocabulary, ratchet-zero gate, matrix/waivers, aligned gates |
 | C12.F1 | — (gap) | fee-terms resolution + volume tiers: no core API yet |
@@ -57,7 +57,7 @@ Shared core (both sides, via the pin): `thiserror`, `subtle`,
 | alloy | EVM types/RPC | none | **WASM waiver:** cloud EVM primitives come from core (`tiny-keccak` + hand-packed ABI, golden-vector proven); alloy is not pulled into the Worker WASM bundle. Parity is by golden vectors, not library identity. |
 | tokio | async runtime | Axum server only | **Platform waiver:** Worker uses the Workers runtime; no tokio in WASM. Server adapter only, no money rules. |
 | sqlx (PostgreSQL) | — | Axum server only | **Platform waiver:** Worker persistence is D1 (`worker` crate); sqlx never enters WASM. Same fee-terms builder above both stores. |
-| tower-governor / tower-http | — | pending #63 (Axum) | **WASM waiver:** tower middleware cannot run on Worker; rate-limit policy is core's (CORE-8), Axum gets the governor adapter, Worker gets a storage adapter over the same policy. Until #63 lands cloud keeps its local limiter (C12.E5) — recorded divergence, not silent. |
+| tower-governor / tower-http | — | Axum server only | **Platform waiver:** tower middleware cannot run on Worker; Axum uses `tower-governor`, while the Worker consumes shared core's `RateLimiter` as a best-effort per-isolate limit (isolates do not share buckets). The adapters' enforcement mechanisms differ; deployed auth/rate-limit proof remains open under C8. |
 | axum | — | server adapter | Platform adapter; handlers contain no money rules (fee-terms crate + core decide). |
 | worker (workers-rs) | — | Worker adapter | Platform adapter; D1/cron/fetch only, no money rules. |
 | tracing | — | server only | Platform waiver: Worker uses platform logging. |
@@ -74,9 +74,10 @@ the facade re-export files (`crates/core/src/{lib,evm,webhook_url}.rs`),
 stale/intermediate hash literals, re-declared cap/hash constants, fee
 arithmetic outside the facade, a missing/mismatched rev pin between
 `Cargo.toml`, this file and `CONTRACTS.md`, and missing waiver rows.
-Deferred copies (HMAC, `ct_eq`, rate limiter) are asserted present
-until #62/#63 migrate them, so they cannot half-migrate silently;
-those assertions are removed by those lanes, not weakened here.
+HMAC, `ct_eq`, and the Worker rate limiter are consumed from shared core;
+Axum uses its `tower-governor` middleware adapter. The gate forbids local
+copies of shared-core primitives and records the remaining platform
+difference here rather than describing a pending migration.
 
 ## Quality gates (C13.E4)
 
@@ -95,8 +96,8 @@ proven by core evidence, so all four stay `[OPEN]`:
 | Clause | What core vectors now prove | What remains unproven (stays OPEN) |
 |---|---|---|
 | C6 payment control plane | quote/salt/CREATE2/calldata bytes (CORE-1/2), SSRF policy (CORE-3) | watcher/confirmations, relayer submission + receipt (relayer URL empty, factories zero in `wrangler.toml`), exactly-once production path on real D1/PostgreSQL |
-| C7 Cloudflare persistence | nothing (core is pure, no storage) | real D1 database id (placeholder all-zero id in `wrangler.toml`), deployed Worker cron/read/write proof |
-| C8 auth + rate limiting | rate-limit policy math exists in core (CORE-8) but is not yet consumed (deferred #63, C12.E5) | consuming core limiter/governor on both adapters, auth-separation proof on deployed routes |
+| C7 Cloudflare persistence | nothing (core is pure, no storage) | verify the configured D1 resource and deployed Worker cron/read/write path |
+| C8 auth + rate limiting | Axum uses `tower-governor`; Worker consumes core's `RateLimiter` with per-isolate buckets | deployed auth-separation and rate-limit proof; Worker limits are not a global quota |
 | C9 dust/epoch/policy honesty | dust/zero-fee refusal (CORE-1), SSRF set (CORE-3), byte-identical builder inputs | epoch monotonicity + append-only audit in real D1/PostgreSQL, both-adapter byte identity from a deployed Worker (CI only wasm-checks it) |
 
 Closing any of these needs re-audit evidence at the exact head

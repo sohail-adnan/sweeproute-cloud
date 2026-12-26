@@ -308,8 +308,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `sweeproute-core` → `sweeproute-cloud-core` (an alias alone leaves
   `cargo -p sweeproute-core` ambiguous between the two packages), while
   its library name stays `sweeproute_core` and downstream crates alias
-  the renamed package back to `sweeproute-core`, so no downstream import
-  churns against the open #59/#62/#63 train; the shared crate is
+  the renamed package back to `sweeproute-core` to preserve downstream
+  imports; the shared crate is
   depended on only through the alias `sweeproute-shared-core`
   (`package = "sweeproute-core"`, git, exact `rev` pin, never a floating
   branch) because the facade's own library name would otherwise shadow
@@ -365,11 +365,12 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   only that the tier table and resolution behaviour are unchanged
   → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`
 - **Forbidden:** `C12.E5`: webhook HMAC signing and `ct_eq` are consumed
-  from shared core through `secret_util` (C14, #62 lane: strict header
-  parsing and `SecretString`/`Zeroizing` wrapping stay cloud-side, the
-  HMAC/constant-time primitives do not); the rate limiter migrates in
-  the #63 governor lane; no second copy of any of them is introduced
-  here → `ci_shared_core_consumption_probe`
+  from shared core through `secret_util` (C14: strict header parsing and
+  `SecretString`/`Zeroizing` wrapping stay cloud-side, the
+  HMAC/constant-time primitives do not); the Worker consumes shared
+  core's rate limiter, while Axum uses its `tower-governor` middleware
+  adapter. No local copy of a shared-core primitive is introduced here
+  → `ci_shared_core_consumption_probe`
 
 ### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
 - **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
@@ -391,7 +392,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Ensures:** `C13.E2`: the native-library matrix is recorded in
   `docs/STANDARDIZATION.md` and matches node or carries an explicit
   WASM/platform waiver per divergence (alloy, tokio, sqlx-PostgreSQL,
-  tower-governor on Worker); an undocumented divergence is a defect
+  tower-governor on Axum); an undocumented divergence is a defect
   → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E3`: one vocabulary everywhere — merchant (receives
   net; cloud wire name `recipient`), invoice (one payment obligation;
@@ -441,3 +442,9 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_verify_contract_clauses`
 - **Failure/Rollback:** `C17.F1`: weakening either gate, deleting the Done-gate workflow, or removing an OPEN marker without proof at the exact head to make a check pass is a contract failure; restore the gate and the marker, and only an explicit owner-approved removal or weakening marker naming the clause exempts it
   → `ci_verify_contract_clauses`
+
+### C18. D1 backup/export drill and observability (lane D, owner-approved 2026-12-26)
+- **Ensures:** `C18.E1`: `scripts/d1_export.sh` exports D1 via wrangler (remote, testnet default) atomically (temp + rename), `0600`, with `.sha256` sidecar and one structured JSON log line; credentials come only from the vault/environment, never arguments or the repo (C15) → `ci_d1_backup_observability_probe`
+- **Ensures:** `C18.E2`: the export is treated as a secret (it contains table data incl. per-invoice webhook secrets): encrypt before off-host transfer, never commit/log/paste it; restore drill imports only into a scratch D1 database, live recovery prefers D1 Time Travel (C16.F1) → `ci_d1_backup_observability_probe`
+- **Ensures:** `C18.E3`: free-MVP health/alert/export-age rules and structured-log rules are documented in `docs/OBSERVABILITY.md`, no paid service required, health body/URL never logged (C16.E3) → `ci_d1_backup_observability_probe`
+- **Failure/Rollback:** `C18.F1`: a failed export leaves no partial final file and exits non-zero (alertable); live D1 is never a drill target → `ci_d1_backup_observability_probe`

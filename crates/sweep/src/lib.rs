@@ -624,18 +624,18 @@ where
             Ok(())
         }
         Ok(ReceiptOutcome::Reverted { to })
-            if to
+            if !to
                 .as_deref()
-                .is_some_and(|t| !t.eq_ignore_ascii_case(&format_eip55(&cfg.factory))) =>
+                .is_some_and(|t| t.eq_ignore_ascii_case(&format_eip55(&cfg.factory))) =>
         {
-            // A reverted tx to somewhere else proves nothing about our
-            // submission: keep the claim, never release for re-claim.
+            // Only a receipt to our factory proves this sweep reverted:
+            // missing or different destinations keep the claim for review.
             store
                 .record_submission_unknown(
                     batch_id,
                     &format!(
                         "reverted receipt to {} != factory {}",
-                        to.as_deref().unwrap_or(""),
+                        to.as_deref().unwrap_or("<missing>"),
                         format_eip55(&cfg.factory)
                     ),
                     cfg.now_unix,
