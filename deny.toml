@@ -24,7 +24,7 @@ wildcards = "allow"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow = ["https://github.com/sohail-adnan/sweeproute-core"]
+allow-git = ["https://github.com/sohail-adnan/sweeproute-core"]
 
 [advisories]
 version = 2
