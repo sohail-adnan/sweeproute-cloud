@@ -60,9 +60,7 @@ def probe_idempotency_update() -> None:
 
 def probe_outbound_rpc_and_hmac() -> None:
     watcher = (ADAPTER / "watcher.rs").read_text(encoding="utf-8")
-    rpc = watcher.split("pub(crate) async fn worker_rpc_call", 1)[1].split(
-        "pub(crate) async fn post_hmac_webhook", 1
-    )[0]
+    rpc = watcher.split("pub(crate) async fn worker_rpc_call", 1)[1]
     require("RequestRedirect::Manual" in rpc, "RPC redirects must not be followed")
     require(
         "".join(rpc.split()).index("status_code()") < "".join(rpc.split()).index("resp.json().await"),
@@ -77,7 +75,8 @@ def probe_outbound_rpc_and_hmac() -> None:
         rpc_config.index(".secret(key)") < rpc_config.index(".var(key)"),
         "secret RPC URL must take precedence over a plain variable",
     )
-    webhook = watcher.split("pub(crate) async fn post_hmac_webhook", 1)[1]
+    outbox = (ADAPTER / "webhook_outbox.rs").read_text(encoding="utf-8")
+    webhook = outbox.split("pub(crate) async fn post_hmac_webhook", 1)[1]
     require("RequestRedirect::Manual" in webhook, "webhook redirects must be refused")
     require(
         'headers.set("X-SweepRoute-Signature", &delivery.signature_header)' in webhook,
@@ -115,9 +114,12 @@ def probe_watcher_fail_closed() -> None:
         and ".filter(|confirmations| *confirmations > 0)" in process,
         "invalid payment data must not be coerced into a confirmation",
     )
+    outbox = (ADAPTER / "webhook_outbox.rs").read_text(encoding="utf-8")
     require(
-        "confirmation webhook failed for invoice" in process,
-        "failed webhook sends must be visible without logging secrets or payloads",
+        "ENQUEUE_WEBHOOK_DELIVERY_SQL" in process
+        and ".batch(vec![enqueue_stmt, update_stmt])" in process
+        and "webhook delivery failed; retry scheduled" in outbox,
+        "confirmation must enqueue durably in the same batch; failed sends retry visibly",
     )
     auth = (ADAPTER / "auth.rs").read_text(encoding="utf-8")
     require(
