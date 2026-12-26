@@ -510,7 +510,26 @@ mod tests {
 
     #[test]
     fn test_no_policy_default_predict_invoice_calldata_identical() {
-        let built = build("ord-default-1", None);
+        // C12.E4: default 0 operator bps + an operator collector is
+        // zero-fee unsweepable, so calldata is refused; the identical
+        // predict/invoice/calldata flow below uses no operator.
+        let with_operator = build("ord-default-operator", None);
+        assert!(
+            calldata_sweep_response(CHAIN, &factory(), &with_operator, 48_500_000).is_err(),
+            "default terms with operator collector must be unsweepable"
+        );
+        let mut no_operator = caller("ord-default-1");
+        no_operator.operator_collector = None;
+        let built = build_terms(
+            CHAIN,
+            &factory(),
+            &init_hash(),
+            &token(),
+            6,
+            &no_operator,
+            None,
+        )
+        .unwrap();
         assert_eq!(built.resolved.flat_fee_usd_micros, 1_000_000);
         assert_eq!(built.resolved.platform_fee_bps, 100);
         assert_eq!(built.resolved.operator_fee_bps, 0);
@@ -558,6 +577,9 @@ mod tests {
         assert_eq!(default_preview["platformFee"], "1500000");
         assert_eq!(default_preview["operatorFee"], "0");
         assert_eq!(default_preview["feeTerms"]["policySource"], "default");
+        // C12.E4: operator collector + default 0 operator bps = unsweepable.
+        assert_eq!(default_preview["sweepable"], false);
+        assert_eq!(default_preview["netAmount"], "0");
     }
 
     #[test]
