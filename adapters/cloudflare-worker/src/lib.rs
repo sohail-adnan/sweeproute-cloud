@@ -449,7 +449,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
 
         (Method::Put, "/admin/policies") => {
             #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct UpsertPolicyReq {
                 policy: FeePolicyConfig,
                 #[serde(default)]
@@ -457,9 +457,11 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 #[serde(default)]
                 previous_day_settled_volume_usd_micros: Option<u64>,
             }
-            let body: UpsertPolicyReq = match req.json().await {
+            // Same shared C21 validation as every other write route:
+            // sanitized 400 fieldErrors, never raw serde errors.
+            let body: UpsertPolicyReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
-                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+                Err(resp) => return Ok(resp),
             };
             if find_chain(body.policy.chain_id).is_none() {
                 return err_json(
