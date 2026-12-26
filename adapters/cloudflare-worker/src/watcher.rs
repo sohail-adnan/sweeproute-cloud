@@ -10,10 +10,50 @@ pub(crate) fn rpc_url_for_chain(env: &Env, chain_id: u64) -> Option<String> {
         97 => "BSC_TESTNET_RPC_URL",
         _ => return None,
     };
-    env.var(key)
+    // Secret first: an RPC URL carrying an API key belongs in
+    // `wrangler secret put <CHAIN>_RPC_URL`, not in wrangler.toml [vars].
+    // The deploy gate (scripts/verify_wrangler_config.py) attests the
+    // secret name when the [vars] value is empty.
+    let raw = env
+        .secret(key)
         .ok()
         .map(|v| v.to_string())
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            env.var(key)
+                .ok()
+                .map(|v| v.to_string())
+                .filter(|s| !s.trim().is_empty())
+        })?;
+    validate_outbound_url(&raw).then_some(raw)
+}
+
+/// Outbound RPC/relayer endpoints use the same shared SSRF policy as
+/// webhooks (public HTTPS, no obfuscated/internal hosts). The only
+/// exception is an exact local testnet endpoint: `http://127.0.0.1[:port]`
+/// or `http://localhost[:port]` with no userinfo — prefix lookalikes such
+/// as `http://localhost.evil.example` do not match.
+pub(crate) fn validate_outbound_url(raw: &str) -> bool {
+    if sweeproute_core::webhook_url::validate_webhook_url(raw).is_ok() {
+        return true;
+    }
+    for prefix in ["http://127.0.0.1", "http://localhost"] {
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            let rest = rest.strip_prefix(':').map_or(rest, |after_colon| {
+                let digits = after_colon
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>();
+                if digits.is_empty() {
+                    rest
+                } else {
+                    &after_colon[digits.len()..]
+                }
+            });
+            return rest.is_empty() || rest.starts_with('/');
+        }
+    }
+    false
 }
 
 pub(crate) async fn worker_rpc_call(
