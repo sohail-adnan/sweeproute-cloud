@@ -59,13 +59,44 @@ for toml in list(ROOT.glob("crates/*/Cargo.toml")) + list(ROOT.glob("adapters/*/
     if "sweeproute-evm" in toml.read_text():
         errors.append(f"{toml.relative_to(ROOT)}: references deleted sweeproute-evm crate")
 
-# 3. No stale/intermediate hash literals, no re-declared constants.
+# 3. Hash pin single source (C12.R1): the init-code hash literal lives
+# only in shared core. In cloud the sole permitted occurrence is the
+# golden assertion in crates/core/src/evm.rs tests, which this gate
+# reads to learn the value (so the gate itself carries no copy) and
+# then bans everywhere else: code, wrangler/config, CI, docs. Any
+# 64-hex literal in config/CI/docs is banned outright, which also
+# keeps every stale/intermediate pin out of those files.
+GOLDEN_FILE = "crates/core/src/evm.rs"
+gm = re.search(
+    r"VERIFIED_INIT_CODE_HASH,\s*\"(0x[0-9a-fA-F]{64})\"",
+    read(GOLDEN_FILE),
+)
+golden_hash = gm.group(1).lower() if gm else None
+if golden_hash is None:
+    errors.append(f"{GOLDEN_FILE}: golden hash assertion missing (C12.E2)")
+for base in ["crates", "adapters", "docs", ".github", "scripts"]:
+    for f in (ROOT / base).rglob("*"):
+        if not f.is_file() or f.suffix not in {".rs", ".toml", ".yml", ".yaml", ".md", ".py", ".json"}:
+            continue
+        rel = str(f.relative_to(ROOT))
+        if rel == "scripts/check_core_duplication.py":
+            continue
+        text = f.read_text(errors="ignore")
+        if golden_hash and rel != GOLDEN_FILE and golden_hash in text.lower():
+            errors.append(f"{rel}: init-code hash literal outside the golden assertion (single source is shared core, C12.R1)")
+        if re.search(r"INIT_CODE_HASH\s*=\s*\"0x[0-9a-fA-F]{64}\"", text):
+            errors.append(f"{rel}: INIT_CODE_HASH assigned a literal (single source is shared core, C12.R1)")
+        if f.suffix != ".rs" and re.search(r"0x[0-9a-fA-F]{64}", text):
+            errors.append(f"{rel}: 64-hex literal in config/CI/docs (hash pin is single-sourced in shared core, C12.R1)")
+for rel in ["CONTRACTS.md", "README.md", "Cargo.toml"]:
+    if re.search(r"0x[0-9a-fA-F]{64}", read(rel)):
+        errors.append(f"{rel}: 64-hex literal in docs/config (hash pin is single-sourced in shared core, C12.R1)")
+
+# 3b. No re-declared constants.
 for base in ["crates", "adapters"]:
     for f in (ROOT / base).rglob("*.rs"):
         rel = str(f.relative_to(ROOT))
         text = f.read_text()
-        if re.search(r"676b5e0c|767bdd18", text):
-            errors.append(f"{rel}: stale/intermediate init-code hash literal (core pin only)")
         if re.search(r"const (VERIFIED_INIT_CODE_HASH|MAX_PLATFORM_FLAT_USD_MICROS|MAX_PLATFORM_FEE_BPS|MAX_OPERATOR_FEE_BPS|MAX_BATCH_SIZE)\s*:", text):
             errors.append(f"{rel}: re-declares a shared-core constant (C12.R1)")
         # 4. Core symbol definitions outside facade re-export files.

@@ -20,8 +20,9 @@ BSC_TESTNET_USDT = ""
 # confirmed invoices stay visible unswept (never falsely swept).
 RELAYER_URL = ""
 
-# Final contracts pin, mirrored from shared sweeproute-core VERIFIED_INIT_CODE_HASH (CONTRACTS.md C12.E2). Worker code reads the constant, not this var; keep in sync or delete the var.
-INIT_CODE_HASH = "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2"
+# No INIT_CODE_HASH var: the init-code hash is single-sourced from shared
+# sweeproute-core (VERIFIED_INIT_CODE_HASH, CONTRACTS.md C12.R1/E2). Worker
+# code reads that constant; a mirrored literal here would be a second source.
 
 # Active Cloudflare D1 binding (replace database_id with output of `wrangler d1 create sweeproute-cloud`)
 [[d1_databases]]

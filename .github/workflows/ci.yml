@@ -82,7 +82,6 @@ jobs:
             echo "FAIL: stale deleted signer/EIP-712/Private claim found in README.md"
             exit 1
           fi
-          grep -q "0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2" adapters/cloudflare-worker/wrangler.toml
           grep -q "pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH" crates/core/src/lib.rs
 
       - name: ci_shared_core_consumption_probe

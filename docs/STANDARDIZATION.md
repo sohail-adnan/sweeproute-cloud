@@ -85,3 +85,19 @@ warnings denied, cargo-deny (licences/advisories/bans/sources),
 cargo-audit, contract verifier, quality ratchet, duplication gate,
 native tests, server build, and `wasm32-unknown-unknown` checks for
 both the Worker and the cloud facade crate.
+
+## OPEN clauses vs shared-core evidence (re-audit, no removal without proof)
+
+Shared core helps close OPEN clauses only where its golden vectors
+actually prove the clause. Mapped at this pin; none of C6–C9 is fully
+proven by core evidence, so all four stay `[OPEN]`:
+
+| Clause | What core vectors now prove | What remains unproven (stays OPEN) |
+|---|---|---|
+| C6 payment control plane | quote/salt/CREATE2/calldata bytes (CORE-1/2), SSRF policy (CORE-3) | watcher/confirmations, relayer submission + receipt (relayer URL empty, factories zero in `wrangler.toml`), exactly-once production path on real D1/PostgreSQL |
+| C7 Cloudflare persistence | nothing (core is pure, no storage) | real D1 database id (placeholder all-zero id in `wrangler.toml`), deployed Worker cron/read/write proof |
+| C8 auth + rate limiting | rate-limit policy math exists in core (CORE-8) but is not yet consumed (deferred #63, C12.E5) | consuming core limiter/governor on both adapters, auth-separation proof on deployed routes |
+| C9 dust/epoch/policy honesty | dust/zero-fee refusal (CORE-1), SSRF set (CORE-3), byte-identical builder inputs | epoch monotonicity + append-only audit in real D1/PostgreSQL, both-adapter byte identity from a deployed Worker (CI only wasm-checks it) |
+
+Closing any of these needs re-audit evidence at the exact head
+(deployed/testnet proof), not core vectors alone.

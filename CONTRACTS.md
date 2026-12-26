@@ -39,7 +39,7 @@
 - **Requires:**
   - `C3.R1`: Addresses (40 hex), bytes32 (64 hex), and non-empty `orderId` are validated strictly → `rejects_invalid_addresses_and_bytes32`
 - **Ensures:**
-  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2`, the final contracts pin carried only by shared core (C12.E2; supersedes the stale `0x676b5e0c…b072` pin and cloud PR #60's intermediate value); salt and calldata bytes are unchanged, the golden deposit address moves with the pin) → `golden_vector_matches_solidity_byte_for_byte`
+  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (the init-code hash is the final contracts pin carried only by shared core, single source per C12.R1/E2, superseding every earlier cloud pin including cloud PR #60's intermediate value; no hash literal appears in cloud code, config, CI or docs except the one golden assertion in `crates/core/src/evm.rs` tests; salt and calldata bytes are unchanged, the golden deposit address moves with the pin) → `golden_vector_matches_solidity_byte_for_byte`
   - `C3.E2`: Changing `chain_id`, `recipient`, `operator_fee_bps`, or `min_gross_amount` changes the derived salt → `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
 - **Failure / Rollback:** Malformed hex or empty `orderId` returns `Err(String)`. → `test_c3_malformed_hex_and_empty_order_id_err`
 
