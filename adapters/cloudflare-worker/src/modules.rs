@@ -1,0 +1,286 @@
+//! Operator module registry (CONTRACTS.md C24).
+//!
+//! Cloud is the operator-facing control plane only. Merchant and
+//! downstream applications talk only to the self-hosted operator
+//! container, which issues merchant access and webhook secrets,
+//! receives invoice calls, and sends webhooks. Merchant invoice,
+//! watcher, sweep, and webhook capability therefore has no feature
+//! flag in cloud: a flag that could re-enable it here would break
+//! the architecture rule. Those routes are frozen removal targets
+//! (see `MERCHANT_REMOVAL_TARGETS`) and are deleted in removal
+//! slices, never flagged.
+//!
+//! Flags exist only for operator-control modules that legitimately
+//! live in cloud. Each module has one Cargo feature (compile time)
+//! and one runtime variable. Runtime configuration may disable a
+//! compiled-in module; it can never enable a module whose feature
+//! was compiled out, because absent code stays absent. An invalid
+//! runtime value fails closed: the module is off.
+
+use worker::{Env, Method};
+
+/// One operator-control module: the single registry entry that ties
+/// its Cargo feature, runtime variable, routes, and D1 tables
+/// together. Adding an operator route without a registry entry, or
+/// a registry entry without a route, is a defect (C24.E2).
+// Feature and table fields are registry metadata asserted by tests
+// and read by removal slices; routing reads name, variable, routes.
+#[allow(dead_code)]
+pub(crate) struct OperatorModule {
+    pub(crate) name: &'static str,
+    pub(crate) feature: &'static str,
+    pub(crate) runtime_var: &'static str,
+    pub(crate) routes: &'static [(&'static str, &'static str)],
+    pub(crate) tables: &'static [&'static str],
+}
+
+/// Every flaggable operator-control module. Health, authentication,
+/// CORS, and cache control are core and are deliberately not here:
+/// they cannot be switched off.
+pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
+    OperatorModule {
+        name: "admin-ui",
+        feature: "mod-admin-ui",
+        runtime_var: "MODULE_ADMIN_UI_ENABLED",
+        routes: &[
+            ("GET", "/admin"),
+            ("GET", "/admin.css"),
+            ("GET", "/admin.js"),
+        ],
+        tables: &[],
+    },
+    OperatorModule {
+        name: "admin-operators",
+        feature: "mod-admin-operators",
+        runtime_var: "MODULE_ADMIN_OPERATORS_ENABLED",
+        routes: &[("GET", "/admin/operators"), ("POST", "/admin/operators")],
+        tables: &["operators"],
+    },
+    OperatorModule {
+        name: "admin-policies",
+        feature: "mod-admin-policies",
+        runtime_var: "MODULE_ADMIN_POLICIES_ENABLED",
+        routes: &[("GET", "/admin/policies"), ("PUT", "/admin/policies")],
+        tables: &["fee_policies", "fee_policy_audit_log"],
+    },
+    OperatorModule {
+        name: "admin-audit",
+        feature: "mod-admin-audit",
+        runtime_var: "MODULE_ADMIN_AUDIT_ENABLED",
+        routes: &[("GET", "/admin/audit-log")],
+        tables: &["fee_policy_audit_log"],
+    },
+    OperatorModule {
+        name: "admin-deployments",
+        feature: "mod-admin-deployments",
+        runtime_var: "MODULE_ADMIN_DEPLOYMENTS_ENABLED",
+        routes: &[("GET", "/admin/deployments"), ("PUT", "/admin/deployments")],
+        tables: &["factory_deployments"],
+    },
+    OperatorModule {
+        name: "chains",
+        feature: "mod-chains",
+        runtime_var: "MODULE_CHAINS_ENABLED",
+        routes: &[("GET", "/chains")],
+        tables: &[],
+    },
+];
+
+/// Merchant and payment-plane routes still present in cloud at the
+/// Slice 0 freeze. This list is an inventory of removal targets,
+/// not a flag: no entry here may gain a Cargo feature or a runtime
+/// variable, no new merchant route may be added, and each removal
+/// slice deletes entries from this list together with the code,
+/// its tests, and the superseded clause text. The scheduled
+/// handler (webhook outbox, sweep phase, payment watcher) and its
+/// cron trigger are removed with the last of these routes.
+#[allow(dead_code)] // Frozen inventory asserted by tests (C24.E4).
+pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] = &[
+    ("POST", "/predict"),
+    ("POST", "/fee-preview"),
+    ("POST", "/calldata/sweep"),
+    ("POST", "/calldata/sweep-many"),
+    ("GET", "/v1/sweeps"),
+    ("GET", "/v1/invoices"),
+    ("POST", "/v1/invoices"),
+];
+
+/// Whether a module's Cargo feature was compiled into this build.
+pub(crate) fn compiled_in(module: &OperatorModule) -> bool {
+    match module.name {
+        "admin-ui" => cfg!(feature = "mod-admin-ui"),
+        "admin-operators" => cfg!(feature = "mod-admin-operators"),
+        "admin-policies" => cfg!(feature = "mod-admin-policies"),
+        "admin-audit" => cfg!(feature = "mod-admin-audit"),
+        "admin-deployments" => cfg!(feature = "mod-admin-deployments"),
+        "chains" => cfg!(feature = "mod-chains"),
+        _ => false,
+    }
+}
+
+/// Runtime switch decision. An unset variable keeps the compiled
+/// default. Only an explicit true value allows the module, only an
+/// explicit false value disables it, and anything else fails
+/// closed so a mistyped variable can never widen the surface.
+pub(crate) fn runtime_allows(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(raw) => matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "on" | "yes"
+        ),
+    }
+}
+
+/// The one enablement rule: compiled in AND runtime-allowed.
+/// Runtime configuration can only subtract, never add.
+pub(crate) fn enabled(compiled: bool, runtime_value: Option<&str>) -> bool {
+    compiled && runtime_allows(runtime_value)
+}
+
+/// Whether this module is live in the current Worker environment.
+pub(crate) fn module_enabled(env: &Env, module: &OperatorModule) -> bool {
+    let runtime_value = env.var(module.runtime_var).ok().map(|v| v.to_string());
+    enabled(compiled_in(module), runtime_value.as_deref())
+}
+
+/// Whether a route belongs to a disabled operator module, in which
+/// case the router answers `404` before authentication or D1 access.
+pub(crate) fn route_disabled(env: &Env, method: &Method, path: &str) -> bool {
+    let method = match method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        _ => "",
+    };
+    route_module(method, path).is_some_and(|module| !module_enabled(env, module))
+}
+
+/// The operator module that owns a route, if any. Merchant removal
+/// targets and core routes return `None` here by design.
+pub(crate) fn route_module(method: &str, path: &str) -> Option<&'static OperatorModule> {
+    OPERATOR_MODULES
+        .iter()
+        .find(|module| module.routes.contains(&(method, path)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compiled_in, enabled, route_module, runtime_allows};
+    use super::{MERCHANT_REMOVAL_TARGETS, OPERATOR_MODULES};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn test_c24_registry_has_only_operator_modules_no_merchant_flag() {
+        let names: Vec<&str> = OPERATOR_MODULES.iter().map(|m| m.name).collect();
+        assert_eq!(
+            names,
+            [
+                "admin-ui",
+                "admin-operators",
+                "admin-policies",
+                "admin-audit",
+                "admin-deployments",
+                "chains",
+            ]
+        );
+        for module in OPERATOR_MODULES {
+            for forbidden in ["merchant", "invoice", "watcher", "sweep", "webhook"] {
+                assert!(
+                    !module.name.contains(forbidden)
+                        && !module.feature.contains(forbidden)
+                        && !module.runtime_var.to_ascii_lowercase().contains(forbidden),
+                    "merchant capability must be removed, not flagged: {}",
+                    module.name
+                );
+            }
+            assert!(module.feature.starts_with("mod-"));
+            assert!(module.runtime_var.starts_with("MODULE_"));
+            assert!(module.runtime_var.ends_with("_ENABLED"));
+            assert!(!module.routes.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_c24_registry_routes_unique_and_disjoint_from_removal_targets() {
+        let mut seen = BTreeSet::new();
+        for module in OPERATOR_MODULES {
+            for route in module.routes {
+                assert!(seen.insert(*route), "duplicate registry route {route:?}");
+                assert_eq!(
+                    route_module(route.0, route.1).map(|m| m.name),
+                    Some(module.name)
+                );
+            }
+        }
+        for target in MERCHANT_REMOVAL_TARGETS {
+            assert!(
+                !seen.contains(target),
+                "removal target {target:?} must not be an operator module route"
+            );
+            assert!(
+                route_module(target.0, target.1).is_none(),
+                "removal target {target:?} must not be flaggable"
+            );
+        }
+        // Core routes are not flaggable either.
+        assert!(route_module("GET", "/health").is_none());
+        assert!(route_module("GET", "/").is_none());
+    }
+
+    #[test]
+    fn test_c24_runtime_disable_never_enables_absent_module() {
+        // Compiled out: no runtime value can bring the module back.
+        for value in [None, Some("true"), Some("1"), Some("on"), Some("yes")] {
+            assert!(
+                !enabled(false, value),
+                "runtime {value:?} enabled absent code"
+            );
+        }
+        // Compiled in: unset or explicit true keeps it on.
+        assert!(enabled(true, None));
+        for value in ["true", " TRUE ", "1", "on", "yes"] {
+            assert!(enabled(true, Some(value)), "runtime {value:?} should allow");
+        }
+        // Explicit false disables a compiled-in module.
+        for value in ["false", "0", "off", "no"] {
+            assert!(
+                !enabled(true, Some(value)),
+                "runtime {value:?} should disable"
+            );
+        }
+    }
+
+    #[test]
+    fn test_c24_runtime_invalid_value_fails_closed() {
+        for value in ["", " ", "enabled", "tru", "2", "-1", "false;true"] {
+            assert!(
+                !runtime_allows(Some(value)),
+                "invalid runtime value {value:?} must fail closed"
+            );
+            assert!(!enabled(true, Some(value)));
+        }
+    }
+
+    #[test]
+    fn test_c24_merchant_removal_targets_are_frozen_inventory() {
+        // Slice 0 freeze: this exact inventory, shrinking only by
+        // deletion in removal slices. Growing it is a C24 defect.
+        assert_eq!(
+            MERCHANT_REMOVAL_TARGETS,
+            [
+                ("POST", "/predict"),
+                ("POST", "/fee-preview"),
+                ("POST", "/calldata/sweep"),
+                ("POST", "/calldata/sweep-many"),
+                ("GET", "/v1/sweeps"),
+                ("GET", "/v1/invoices"),
+                ("POST", "/v1/invoices"),
+            ]
+        );
+        // Every registered module reports a compile-time state; the
+        // default build compiles all of them in.
+        #[cfg(feature = "mod-admin-ui")]
+        assert!(compiled_in(&OPERATOR_MODULES[0]));
+    }
+}

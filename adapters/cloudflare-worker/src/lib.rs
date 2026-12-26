@@ -13,11 +13,14 @@
 //! policy change never alters an existing invoice.
 
 use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+#[cfg(feature = "mod-admin-policies")]
 use sweeproute_core::FeePolicyConfig;
+#[allow(unused_imports)]
 use sweeproute_core::{
     cors::{CorsAllowlist, CorsDecision},
     find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
 };
+#[allow(unused_imports)]
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
     ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint_with_webhook,
@@ -53,10 +56,6 @@ fn apply_cors_headers(resp: &mut Response, decision: &CorsDecision) -> Result<()
     Ok(())
 }
 
-fn worker_cache_control_header(method: &str, path: &str) -> Option<&'static str> {
-    sweeproute_core::cache_control::no_store_header_for(method, path)
-}
-
 /// Minimal unauthenticated health body (C20.E1): status only, no service
 /// names, versions, caps, chain IDs, URLs or counts.
 fn health_body() -> serde_json::Value {
@@ -71,42 +70,10 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
     Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
 }
 
-fn invoice_response_with_replay(
-    snapshot: &PersistedInvoiceTerms,
-    replay: Option<bool>,
-) -> serde_json::Value {
-    let mut value = invoice_response(snapshot);
-    if let (Some(replay), Some(obj)) = (replay, value.as_object_mut()) {
-        obj.insert("idempotentReplay".to_string(), serde_json::json!(replay));
-    }
-    value
-}
-
-fn idempotency_response(
-    env: &Env,
-    invoice: &PersistedInvoiceTerms,
-    stored_fingerprint: Option<&str>,
-    fingerprint: &str,
-) -> Result<Response> {
-    match sweeproute_core::invoice_idempotency::decide_idempotency(stored_fingerprint, fingerprint)
-    {
-        sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
-            let mut value = invoice_response(invoice);
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("idempotentReplay".to_string(), serde_json::json!(true));
-            }
-            ok_json(env, &value)
-        }
-        _ => err_json(
-            env,
-            409,
-            "Idempotency-Key already used with a different payload",
-        ),
-    }
-}
-
 mod admin;
 mod auth;
+mod frozen_merchant;
+mod modules;
 mod validation;
 
 use auth::{check_admin_auth, check_auth, resolve_factory, resolve_token};
@@ -114,31 +81,11 @@ use validation::{err_field_json, read_json_body};
 
 mod d1_store;
 
+#[allow(unused_imports)]
 use d1_store::{
     attach_idempotency_key, load_invoice_by_chain_order, load_invoice_by_idempotency_key,
     load_invoice_by_salt, load_policy, upsert_policy, InvoiceRow, INVOICE_COLUMNS,
 };
-
-async fn attach_key_or_resolve_race(
-    env: &Env,
-    chain_id: u64,
-    order_id: &str,
-    key: &str,
-    fingerprint: &str,
-    expected_salt: &str,
-) -> Result<Option<Response>> {
-    // attach_idempotency_key itself resolves the race: Ok(None) bound the
-    // key to this invoice; Ok(Some(existing)) is a same-salt, same-
-    // fingerprint replay; Err is a conflict or storage failure.
-    match attach_idempotency_key(env, chain_id, order_id, key, fingerprint, expected_salt).await {
-        Ok(None) => Ok(None),
-        Ok(Some(existing)) => {
-            let value = invoice_response_with_replay(&existing, Some(true));
-            Ok(Some(ok_json(env, &value)?))
-        }
-        Err((code, msg)) => Ok(Some(err_json(env, code, msg)?)),
-    }
-}
 
 /// Resolve caller identity fields against the one fee-terms source: look up
 /// the stored D1 policy and build through the shared builder. Caller fee
@@ -253,7 +200,9 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
             };
             let path = req.path();
             let mut resp = handle_request(req, env, ctx).await?;
-            if let Some(value) = worker_cache_control_header(method_str, &path) {
+            if let Some(value) =
+                sweeproute_core::cache_control::no_store_header_for(method_str, &path)
+            {
                 resp.headers_mut().set("Cache-Control", value)?;
             }
             apply_cors_headers(&mut resp, &decision)?;
@@ -267,6 +216,11 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
         return ok_json(&env, &health_body());
+    }
+
+    // C24: disabled operator routes answer 404 before auth/D1.
+    if modules::route_disabled(&env, &req.method(), req.path().as_str()) {
+        return err_json(&env, 404, format!("route not found: {}", req.path()));
     }
 
     // Embedded admin UI static assets (C23.E2): public, zero token
@@ -302,6 +256,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     }
 
     match (req.method(), req.path().as_str()) {
+        #[cfg(feature = "mod-chains")]
         (Method::Get, "/chains") => ok_json(&env, &SUPPORTED_CHAINS),
 
         (Method::Post, "/predict") => {
@@ -424,6 +379,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             }
         }
 
+        #[cfg(feature = "mod-admin-policies")]
         (Method::Get, "/admin/policies") => {
             let url = match req.url() {
                 Ok(u) => u,
@@ -475,6 +431,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             }
         }
 
+        #[cfg(feature = "mod-admin-policies")]
         (Method::Put, "/admin/policies") => {
             // Same shared C21 validation as every other write route:
             // sanitized 400 fieldErrors, never raw serde errors.
@@ -569,7 +526,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             if let Some(key) = idempotency_key.as_deref() {
                 match load_invoice_by_idempotency_key(&env, key).await {
                     Ok(Some((existing, stored_fingerprint))) => {
-                        return idempotency_response(
+                        return frozen_merchant::idempotency_response(
                             &env,
                             &existing,
                             stored_fingerprint.as_deref(),
@@ -588,7 +545,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     InvoiceCreateDecision::ReturnExisting => match existing {
                         Some(existing) => {
                             if let Some(key) = idempotency_key.as_deref() {
-                                if let Some(response) = attach_key_or_resolve_race(
+                                if let Some(response) = frozen_merchant::attach_key_or_resolve_race(
                                     &env,
                                     body.chain_id,
                                     &existing.order_id,
@@ -602,7 +559,8 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                                 }
                             }
                             let replay = idempotency_key.is_some().then_some(true);
-                            let value = invoice_response_with_replay(&existing, replay);
+                            let value =
+                                frozen_merchant::invoice_response_with_replay(&existing, replay);
                             return ok_json(&env, &value);
                         }
                         None => {
@@ -697,7 +655,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                             &fingerprint,
                         ) {
                             sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
-                                let value = invoice_response_with_replay(&existing, Some(true));
+                                let value = frozen_merchant::invoice_response_with_replay(&existing, Some(true));
                                 ok_json(&env, &value)
                             }
                             _ => err_json(
@@ -731,7 +689,10 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     .await
                     {
                         Ok(Some(existing)) => {
-                            let value = invoice_response_with_replay(&existing, Some(true));
+                            let value = frozen_merchant::invoice_response_with_replay(
+                                &existing,
+                                Some(true),
+                            );
                             return ok_json(&env, &value);
                         }
                         Ok(None) => {}
@@ -754,7 +715,8 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                                 .unwrap_or(0)
                                 == 0,
                         );
-                        let value = invoice_response_with_replay(&persisted, replay);
+                        let value =
+                            frozen_merchant::invoice_response_with_replay(&persisted, replay);
                         ok_json(&env, &value)
                     }
                 },

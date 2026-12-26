@@ -9,9 +9,20 @@ use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDR
 use sweeproute_core::find_chain;
 use worker::{Env, Response, Result};
 
+// Admin UI assets are embedded only when the module is compiled in
+// (C24); with mod-admin-ui off they leave the bundle entirely.
+#[cfg(feature = "mod-admin-ui")]
 pub(crate) const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+#[cfg(not(feature = "mod-admin-ui"))]
+pub(crate) const ADMIN_HTML: &str = "";
+#[cfg(feature = "mod-admin-ui")]
 pub(crate) const ADMIN_CSS: &str = include_str!("../assets/admin.css");
+#[cfg(not(feature = "mod-admin-ui"))]
+pub(crate) const ADMIN_CSS: &str = "";
+#[cfg(feature = "mod-admin-ui")]
 pub(crate) const ADMIN_JS: &str = include_str!("../assets/admin.js");
+#[cfg(not(feature = "mod-admin-ui"))]
+pub(crate) const ADMIN_JS: &str = "";
 
 pub(crate) fn static_asset(content_type: &str, body: &str) -> Result<Response> {
     let mut resp = Response::ok(body)?;
@@ -273,12 +284,15 @@ pub(crate) async fn handle_admin_route(
     req: &mut worker::Request,
     env: &Env,
 ) -> Result<Option<Response>> {
+    #[allow(unused_imports)]
     use worker::Method;
-    let resp = match (req.method(), req.path().as_str()) {
+    let resp: Result<Response> = match (req.method(), req.path().as_str()) {
+        #[cfg(feature = "mod-admin-operators")]
         (Method::Get, "/admin/operators") => match list_operators(env).await {
             Ok(list) => crate::ok_json(env, &serde_json::json!({ "operators": list })),
             Err((code, msg)) => crate::err_json(env, code, msg),
         },
+        #[cfg(feature = "mod-admin-operators")]
         (Method::Post, "/admin/operators") => {
             let body: CreateOperatorReq = match crate::validation::read_json_body(req, env).await? {
                 Ok(b) => b,
@@ -296,6 +310,7 @@ pub(crate) async fn handle_admin_route(
                 Err((code, msg)) => crate::err_json(env, code, msg),
             }
         }
+        #[cfg(feature = "mod-admin-audit")]
         (Method::Get, "/admin/audit-log") => {
             let raw_limit = req.url().ok().and_then(|u| {
                 u.query_pairs()
@@ -320,10 +335,12 @@ pub(crate) async fn handle_admin_route(
                 Err((code, msg)) => crate::err_json(env, code, msg),
             }
         }
+        #[cfg(feature = "mod-admin-deployments")]
         (Method::Get, "/admin/deployments") => match list_deployments(env).await {
             Ok(list) => crate::ok_json(env, &serde_json::json!({ "deployments": list })),
             Err((code, msg)) => crate::err_json(env, code, msg),
         },
+        #[cfg(feature = "mod-admin-deployments")]
         (Method::Put, "/admin/deployments") => {
             let body: FactoryDeploymentRecord =
                 match crate::validation::read_json_body(req, env).await? {

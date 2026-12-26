@@ -131,6 +131,22 @@ jobs:
           test -f adapters/cloudflare-worker/migrations/0012_d1_factory_deployments.sql
           echo "OK: cloud is Worker only, admin on Worker (C23)"
 
+      - name: ci_operator_module_registry_probe
+        run: |
+          # C24: operator modules only. Merchant capability must
+          # never gain a feature flag in cloud.
+          if grep -nE '^mod-(merchant|invoice|watcher|sweep|webhook)' adapters/cloudflare-worker/Cargo.toml; then
+            echo "FAIL: merchant module feature flag found (C24.R1)"
+            exit 1
+          fi
+          for feature in mod-admin-ui mod-admin-operators mod-admin-policies mod-admin-audit mod-admin-deployments mod-chains; do
+            grep -q "^$feature = \[\]" adapters/cloudflare-worker/Cargo.toml
+            cargo check --locked -p sweeproute-cf-worker --no-default-features --features "$feature"
+          done
+          cargo check --locked -p sweeproute-cf-worker --no-default-features
+          cargo check --locked -p sweeproute-cf-worker
+          echo "OK: operator module feature matrix builds (C24.E2)"
+
       - name: ci_cargo_test
         run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-cf-worker
 
