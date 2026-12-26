@@ -258,8 +258,7 @@ fn test_mismatched_stored_policy_fails_closed() {
     .is_err());
     // A policy for another operator must not be silently applied.
     let mut wrong_operator = stored_policy();
-    wrong_operator.operator_collector =
-        "0x000000000000000000000000000000000000B003".to_string();
+    wrong_operator.operator_collector = "0x000000000000000000000000000000000000B003".to_string();
     assert!(resolve_fee_terms(Some(wrong_operator), CHAIN, OPERATOR, RECIPIENT,).is_err());
     // Policy stored for another chain must not be silently applied.
     let mut wrong_chain = stored_policy();
