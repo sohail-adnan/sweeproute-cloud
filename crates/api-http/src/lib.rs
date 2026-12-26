@@ -68,6 +68,10 @@ pub struct AppState {
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
+    build_router_with_timeout(state, Duration::from_secs(30))
+}
+
+fn build_router_with_timeout(state: Arc<AppState>, request_timeout: Duration) -> Router {
     // Strict CORS (CONTRACTS.md C4.R4/C4.E3): exact allowlist only, never a
     // wildcard, never credentials. `allowed_origin` holds the raw
     // comma-separated `ALLOWED_ORIGIN` value.
@@ -94,19 +98,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin.css", get(admin_css))
         .route("/admin.js", get(admin_js))
         // Innermost first: per-key governor, global governor (rotating-token
-        // flood ceiling), 64 KiB body cap, 30 s timeout.
-        // Strict CORS stays outermost (below) so preflights are never
-        // rate-limited or body-capped.
+        // flood ceiling), 64 KiB body cap. Strict CORS stays outermost (below)
+        // so preflights are never rate-limited or body-capped.
         .layer(rate_limit::governor_layer(state.rate_limit_burst))
         .layer(rate_limit::global_governor_layer(state.rate_limit_burst))
-        .layer(RequestBodyLimitLayer::new(64 * 1024))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(30),
-        ));
+        .layer(RequestBodyLimitLayer::new(64 * 1024));
     Router::new()
         .route("/health", get(health))
         .merge(api)
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            request_timeout,
+        ))
         .layer(middleware::from_fn_with_state(cors_allowlist, strict_cors))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
