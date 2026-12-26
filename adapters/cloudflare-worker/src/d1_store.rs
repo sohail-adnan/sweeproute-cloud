@@ -173,7 +173,7 @@ pub(crate) async fn attach_idempotency_key(
     order_id: &str,
     key: &str,
     fingerprint: &str,
-) -> std::result::Result<(), (u16, String)> {
+) -> std::result::Result<bool, (u16, String)> {
     let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
     let stmt = db
         .prepare(
@@ -187,6 +187,11 @@ pub(crate) async fn attach_idempotency_key(
             order_id.into(),
         ])
         .map_err(|e| (500, e.to_string()))?;
-    stmt.run().await.map_err(|e| (500, e.to_string()))?;
-    Ok(())
+    let result = stmt.run().await.map_err(|e| (500, e.to_string()))?;
+    let changes = result
+        .meta()
+        .map_err(|e| (500, e.to_string()))?
+        .and_then(|meta| meta.changes)
+        .ok_or_else(|| (500, "D1 update did not report affected rows".to_string()))?;
+    Ok(changes > 0)
 }

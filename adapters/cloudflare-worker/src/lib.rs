@@ -59,6 +59,29 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
     Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
 }
 
+fn idempotency_response(
+    env: &Env,
+    invoice: &PersistedInvoiceTerms,
+    stored_fingerprint: Option<&str>,
+    fingerprint: &str,
+) -> Result<Response> {
+    match sweeproute_core::invoice_idempotency::decide_idempotency(stored_fingerprint, fingerprint)
+    {
+        sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+            let mut value = invoice_response(invoice);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("idempotentReplay".to_string(), serde_json::json!(true));
+            }
+            ok_json(env, &value)
+        }
+        _ => err_json(
+            env,
+            409,
+            "Idempotency-Key already used with a different payload",
+        ),
+    }
+}
+
 mod auth;
 
 use auth::{check_auth, resolve_factory, resolve_token};
@@ -69,6 +92,41 @@ use d1_store::{
     attach_idempotency_key, load_invoice_by_chain_order, load_invoice_by_idempotency_key,
     load_invoice_by_salt, load_policy, InvoiceRow, INVOICE_COLUMNS,
 };
+
+async fn attach_key_or_resolve_race(
+    env: &Env,
+    chain_id: u64,
+    order_id: &str,
+    key: &str,
+    fingerprint: &str,
+) -> Result<Option<Response>> {
+    match attach_idempotency_key(env, chain_id, order_id, key, fingerprint).await {
+        Ok(true) => Ok(None),
+        Ok(false) => match load_invoice_by_idempotency_key(env, key).await {
+            Ok(Some((invoice, stored_fingerprint))) => Ok(Some(idempotency_response(
+                env,
+                &invoice,
+                stored_fingerprint.as_deref(),
+                fingerprint,
+            )?)),
+            Ok(None) => Ok(Some(err_json(
+                env,
+                409,
+                "invoice already has a different Idempotency-Key",
+            )?)),
+            Err((code, msg)) => Ok(Some(err_json(env, code, msg)?)),
+        },
+        Err((code, msg)) => match load_invoice_by_idempotency_key(env, key).await {
+            Ok(Some((invoice, stored_fingerprint))) => Ok(Some(idempotency_response(
+                env,
+                &invoice,
+                stored_fingerprint.as_deref(),
+                fingerprint,
+            )?)),
+            _ => Ok(Some(err_json(env, code, msg)?)),
+        },
+    }
+}
 
 /// Resolve caller identity fields against the one fee-terms source: look up
 /// the stored D1 policy and build through the shared builder. Caller fee
@@ -365,26 +423,12 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             if let Some(key) = idempotency_key.as_deref() {
                 match load_invoice_by_idempotency_key(&env, key).await {
                     Ok(Some((existing, stored_fingerprint))) => {
-                        return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                        return idempotency_response(
+                            &env,
+                            &existing,
                             stored_fingerprint.as_deref(),
                             &fingerprint,
-                        ) {
-                            sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
-                                let mut value = invoice_response(&existing);
-                                if let Some(obj) = value.as_object_mut() {
-                                    obj.insert(
-                                        "idempotentReplay".to_string(),
-                                        serde_json::json!(true),
-                                    );
-                                }
-                                ok_json(&env, &value)
-                            }
-                            _ => err_json(
-                                &env,
-                                409,
-                                "Idempotency-Key already used with a different payload",
-                            ),
-                        };
+                        );
                     }
                     Ok(None) => {}
                     Err((code, msg)) => return err_json(&env, code, msg),
@@ -398,44 +442,16 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     InvoiceCreateDecision::ReturnExisting => match existing {
                         Some(existing) => {
                             if let Some(key) = idempotency_key.as_deref() {
-                                if let Err((code, msg)) = attach_idempotency_key(
+                                if let Some(response) = attach_key_or_resolve_race(
                                     &env,
                                     body.chain_id,
                                     &existing.order_id,
                                     key,
                                     &fingerprint,
                                 )
-                                .await
+                                .await?
                                 {
-                                    // Key race: another invoice owns the key.
-                                    match load_invoice_by_idempotency_key(&env, key).await {
-                                        Ok(Some((key_existing, stored_fingerprint)))
-                                            if key_existing.salt != existing.salt =>
-                                        {
-                                            return match sweeproute_core::invoice_idempotency::decide_idempotency(
-                                                stored_fingerprint.as_deref(),
-                                                &fingerprint,
-                                            ) {
-                                                sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
-                                                    let mut value =
-                                                        invoice_response(&key_existing);
-                                                    if let Some(obj) = value.as_object_mut() {
-                                                        obj.insert(
-                                                            "idempotentReplay".to_string(),
-                                                            serde_json::json!(true),
-                                                        );
-                                                    }
-                                                    ok_json(&env, &value)
-                                                }
-                                                _ => err_json(
-                                                    &env,
-                                                    409,
-                                                    "Idempotency-Key already used with a different payload",
-                                                ),
-                                            };
-                                        }
-                                        _ => return err_json(&env, code, msg),
-                                    }
+                                    return response;
                                 }
                             }
                             let mut value = invoice_response(&existing);
@@ -506,26 +522,12 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     if let Ok(Some((existing, stored_fingerprint))) =
                         load_invoice_by_idempotency_key(&env, key).await
                     {
-                        return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                        return idempotency_response(
+                            &env,
+                            &existing,
                             stored_fingerprint.as_deref(),
                             &fingerprint,
-                        ) {
-                            sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
-                                let mut value = invoice_response(&existing);
-                                if let Some(obj) = value.as_object_mut() {
-                                    obj.insert(
-                                        "idempotentReplay".to_string(),
-                                        serde_json::json!(true),
-                                    );
-                                }
-                                ok_json(&env, &value)
-                            }
-                            _ => err_json(
-                                &env,
-                                409,
-                                "Idempotency-Key already used with a different payload",
-                            ),
-                        };
+                        );
                     }
                 }
                 return err_json(&env, 500, e.to_string());
@@ -567,6 +569,7 @@ use watcher::{
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
+        console_log!("scheduled watcher skipped: D1 binding unavailable");
         return;
     };
     // Exactly-once sweep phase runs even when no invoice is pending:
@@ -577,14 +580,17 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         .prepare(
             "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
                     confirmations_required, status, webhook_url, webhook_secret \
-             FROM invoices WHERE status IN ('pending', 'confirming') LIMIT 100",
+             FROM invoices WHERE status IN ('pending', 'confirming') \
+             ORDER BY created_at, id LIMIT 100",
         )
         .all()
         .await
     else {
+        console_log!("scheduled watcher skipped: invoice query failed");
         return;
     };
     let Ok(rows) = res.results::<ScheduledInvoiceRow>() else {
+        console_log!("scheduled watcher skipped: invoice rows were invalid");
         return;
     };
 
@@ -597,27 +603,35 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
 
     for (chain_id, invoices) in by_chain {
         let Some(rpc_url) = rpc_url_for_chain(&env, chain_id) else {
+            console_log!(
+                "scheduled watcher skipped: RPC endpoint unavailable for chain {chain_id}"
+            );
             continue;
         };
         let Ok(cid_val) = worker_rpc_call(&rpc_url, "eth_chainId", serde_json::json!([])).await
         else {
+            console_log!("scheduled watcher RPC chain-id check failed for chain {chain_id}");
             continue;
         };
         let Ok(got_chain) =
             sweeproute_core::payment_plane::parse_hex_u64(cid_val.as_str().unwrap_or("0x0"))
         else {
+            console_log!("scheduled watcher returned invalid RPC chain id for chain {chain_id}");
             continue;
         };
         if got_chain != chain_id {
+            console_log!("scheduled watcher RPC chain mismatch for chain {chain_id}");
             continue;
         }
         let Ok(blk_val) = worker_rpc_call(&rpc_url, "eth_blockNumber", serde_json::json!([])).await
         else {
+            console_log!("scheduled watcher block-height query failed for chain {chain_id}");
             continue;
         };
         let Ok(latest_block) =
             sweeproute_core::payment_plane::parse_hex_u64(blk_val.as_str().unwrap_or("0x0"))
         else {
+            console_log!("scheduled watcher returned invalid block height for chain {chain_id}");
             continue;
         };
         let from_block = latest_block.saturating_sub(200);
@@ -631,56 +645,61 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             "topics": [sweeproute_core::payment_plane::ERC20_TRANSFER_TOPIC, serde_json::Value::Null, addr_topics]
         }]);
         let Ok(logs_val) = worker_rpc_call(&rpc_url, "eth_getLogs", filter).await else {
+            console_log!("scheduled watcher log query failed for chain {chain_id}");
             continue;
         };
-        if let Some(arr) = logs_val.as_array() {
-            for raw in arr {
-                let Some(topics) = raw.get("topics").and_then(|v| v.as_array()) else {
-                    continue;
-                };
-                if topics.len() < 3 {
-                    continue;
-                }
-                let (
-                    Some(t0),
-                    Some(t2),
-                    Some(data),
-                    Some(tx_hash),
-                    Some(log_idx),
-                    Some(blk_hex),
-                    Some(tok_addr),
-                ) = (
-                    topics[0].as_str(),
-                    topics[2].as_str(),
-                    raw.get("data").and_then(|v| v.as_str()),
-                    raw.get("transactionHash").and_then(|v| v.as_str()),
-                    raw.get("logIndex").and_then(|v| v.as_str()),
-                    raw.get("blockNumber").and_then(|v| v.as_str()),
-                    raw.get("address").and_then(|v| v.as_str()),
-                )
-                else {
-                    continue;
-                };
-                let removed = raw
-                    .get("removed")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let Some(parsed) = sweeproute_core::payment_plane::parse_erc20_transfer_fields(
-                    chain_id, t0, t2, data, tx_hash, log_idx, blk_hex, removed,
-                ) else {
-                    continue;
-                };
-                let Some(inv) = invoices.iter().find(|i| {
-                    i.deposit_address.eq_ignore_ascii_case(&parsed.to_address)
-                        && i.token_address.eq_ignore_ascii_case(tok_addr)
-                }) else {
-                    continue;
-                };
-                let ev_id = format!(
-                    "{}-{}-{}",
-                    parsed.chain_id, parsed.tx_hash, parsed.log_index
-                );
-                if let Ok(stmt) = db
+        let Some(logs) = logs_val.as_array() else {
+            console_log!("scheduled watcher received invalid logs for chain {chain_id}");
+            continue;
+        };
+        let mut event_write_failed = false;
+        for raw in logs {
+            let Some(topics) = raw.get("topics").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            if topics.len() < 3 {
+                continue;
+            }
+            let (
+                Some(t0),
+                Some(t2),
+                Some(data),
+                Some(tx_hash),
+                Some(log_idx),
+                Some(blk_hex),
+                Some(tok_addr),
+            ) = (
+                topics[0].as_str(),
+                topics[2].as_str(),
+                raw.get("data").and_then(|v| v.as_str()),
+                raw.get("transactionHash").and_then(|v| v.as_str()),
+                raw.get("logIndex").and_then(|v| v.as_str()),
+                raw.get("blockNumber").and_then(|v| v.as_str()),
+                raw.get("address").and_then(|v| v.as_str()),
+            )
+            else {
+                continue;
+            };
+            let removed = raw
+                .get("removed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let Some(parsed) = sweeproute_core::payment_plane::parse_erc20_transfer_fields(
+                chain_id, t0, t2, data, tx_hash, log_idx, blk_hex, removed,
+            ) else {
+                continue;
+            };
+            let Some(inv) = invoices.iter().find(|i| {
+                i.deposit_address.eq_ignore_ascii_case(&parsed.to_address)
+                    && i.token_address.eq_ignore_ascii_case(tok_addr)
+            }) else {
+                continue;
+            };
+            let ev_id = format!(
+                "{}-{}-{}",
+                parsed.chain_id, parsed.tx_hash, parsed.log_index
+            );
+            let stmt = db
                     .prepare(
                         "INSERT INTO deposit_events (id, invoice_id, chain_id, tx_hash, log_index, block_number, amount, removed) \
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
@@ -696,42 +715,105 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                         (parsed.block_number as f64).into(),
                         parsed.amount.to_string().into(),
                         (if parsed.removed { 1 } else { 0 }).into(),
-                    ])
-                {
-                    let _ = stmt.run().await;
+                    ]);
+            match stmt {
+                Ok(stmt) => {
+                    if stmt.run().await.is_err() {
+                        event_write_failed = true;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    event_write_failed = true;
+                    break;
                 }
             }
+        }
+        if event_write_failed {
+            console_log!("scheduled watcher D1 event write failed for chain {chain_id}");
+            continue;
         }
 
         // Reconcile totals & block-height confirmations from active D1 events and dispatch HMAC webhook.
         for inv in &invoices {
-            let Ok(ev_stmt) = db
+            let ev_stmt = db
                 .prepare("SELECT amount, block_number FROM deposit_events WHERE invoice_id = ?1 AND removed = 0")
-                .bind(&[inv.id.clone().into()])
-            else { continue; };
+                .bind(&[inv.id.clone().into()]);
+            let Ok(ev_stmt) = ev_stmt else {
+                console_log!(
+                    "scheduled watcher event query setup failed for invoice {}",
+                    inv.id
+                );
+                continue;
+            };
             let Ok(ev_res) = ev_stmt.all().await else {
+                console_log!("scheduled watcher event read failed for invoice {}", inv.id);
                 continue;
             };
             let Ok(evs) = ev_res.results::<ActiveEventRow>() else {
+                console_log!(
+                    "scheduled watcher event rows invalid for invoice {}",
+                    inv.id
+                );
                 continue;
             };
             let mut total: u128 = 0;
             let mut max_blk: u64 = 0;
+            let mut invalid_event = false;
             for ev in &evs {
-                total = total.saturating_add(ev.amount.parse::<u128>().unwrap_or(0));
+                let Ok(amount) = ev.amount.parse::<u128>() else {
+                    console_log!(
+                        "scheduled watcher found invalid event amount for invoice {}",
+                        inv.id
+                    );
+                    invalid_event = true;
+                    break;
+                };
+                let Some(updated_total) = total.checked_add(amount) else {
+                    console_log!(
+                        "scheduled watcher event total overflow for invoice {}",
+                        inv.id
+                    );
+                    invalid_event = true;
+                    break;
+                };
+                total = updated_total;
                 let b = ev.block_number.max(0) as u64;
                 if b > max_blk {
                     max_blk = b;
                 }
             }
+            if invalid_event {
+                continue;
+            }
             let confs =
                 sweeproute_core::payment_plane::compute_confirmations(latest_block, max_blk);
-            let expected: u128 = inv.expected_amount.parse().unwrap_or(0);
+            let Ok(expected) = inv.expected_amount.parse::<u128>() else {
+                console_log!(
+                    "scheduled watcher found invalid expected amount for invoice {}",
+                    inv.id
+                );
+                continue;
+            };
+            if expected == 0 {
+                console_log!(
+                    "scheduled watcher found zero expected amount for invoice {}",
+                    inv.id
+                );
+                continue;
+            }
+            if inv.confirmations_required <= 0 {
+                console_log!(
+                    "scheduled watcher found invalid confirmation requirement for invoice {}",
+                    inv.id
+                );
+                continue;
+            }
             let next = sweeproute_core::payment_plane::next_invoice_status(
                 total,
                 expected,
                 confs,
-                inv.confirmations_required.max(1) as u64,
+                inv.confirmations_required as u64,
             );
             let next_str = match next {
                 sweeproute_core::payment_plane::InvoiceStatus::Pending => "pending",
@@ -739,16 +821,24 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                 sweeproute_core::payment_plane::InvoiceStatus::Confirmed => "confirmed",
                 sweeproute_core::payment_plane::InvoiceStatus::Swept => "swept",
             };
-            if let Ok(up) = db
+            let update = db
                 .prepare("UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3 WHERE id = ?4")
                 .bind(&[
                     total.to_string().into(),
                     (confs as f64).into(),
                     next_str.into(),
                     inv.id.clone().into(),
-                ])
-            {
-                let _ = up.run().await;
+                ]);
+            let update_succeeded = match update {
+                Ok(up) => up.run().await.is_ok(),
+                Err(_) => false,
+            };
+            if !update_succeeded {
+                console_log!(
+                    "scheduled watcher invoice update failed for invoice {}",
+                    inv.id
+                );
+                continue;
             }
             if next_str == "confirmed" && inv.status != "confirmed" {
                 if let (Some(wurl), Some(wsec)) =
@@ -764,7 +854,12 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                             wsec,
                             now_ts,
                         );
-                        let _ = post_hmac_webhook(wurl, &delivery).await;
+                        if post_hmac_webhook(wurl, &delivery).await.is_err() {
+                            console_log!(
+                                "scheduled watcher webhook delivery failed for invoice {}",
+                                inv.id
+                            );
+                        }
                     }
                 }
             }

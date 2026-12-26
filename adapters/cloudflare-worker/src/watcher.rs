@@ -68,9 +68,16 @@ pub(crate) async fn worker_rpc_call(
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
+        .with_redirect(RequestRedirect::Manual)
         .with_body(Some(body.into()));
     let req = Request::new_with_init(rpc_url, &init)?;
     let mut resp = Fetch::Request(req).send().await?;
+    let status = resp.status_code();
+    if !(200..300).contains(&status) {
+        return Err(Error::RustError(format!(
+            "RPC request rejected or redirected (HTTP {status}, method {method})"
+        )));
+    }
     let val: serde_json::Value = resp.json().await?;
     if let Some(err) = val.get("error") {
         return Err(Error::RustError(format!("RPC error ({method}): {err}")));
