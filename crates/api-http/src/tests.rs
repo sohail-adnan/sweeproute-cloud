@@ -117,6 +117,8 @@ struct FakeStore {
     invoices: Mutex<Vec<PersistedInvoiceTerms>>,
     // idempotency key -> (request fingerprint, invoice salt)
     idempotency_keys: Mutex<HashMap<String, (String, String)>>,
+    operators: Mutex<Vec<OperatorRecord>>,
+    deployments: Mutex<Vec<FactoryDeploymentRecord>>,
     policy_delay: Option<Duration>,
     health_delay: Option<Duration>,
 }
@@ -289,13 +291,23 @@ impl CloudStore for FakeStore {
     }
     fn create_operator(
         &self,
-        _name: &str,
-        _operator_collector: &str,
+        name: &str,
+        operator_collector: &str,
     ) -> BoxFuture<'_, Result<OperatorRecord, String>> {
-        Box::pin(async { Err("not implemented in FakeStore".to_string()) })
+        let rec: OperatorRecord = serde_json::from_value(json!({
+            "id": "00000000-0000-0000-0000-000000000001",
+            "name": name,
+            "operatorCollector": operator_collector,
+            "status": "active",
+            "policyEpoch": 0,
+            "createdAt": "1970-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        self.operators.lock().unwrap().push(rec.clone());
+        Box::pin(async move { Ok(rec) })
     }
     fn list_operators(&self) -> BoxFuture<'_, Result<Vec<OperatorRecord>, String>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async { Ok(self.operators.lock().unwrap().clone()) })
     }
     fn upsert_policy(
         &self,
@@ -303,6 +315,9 @@ impl CloudStore for FakeStore {
         _actor: &str,
         _reason: Option<&str>,
     ) -> BoxFuture<'_, Result<Result<(), CoreError>, String>> {
+        if let Err(e) = policy.validate() {
+            return Box::pin(async move { Ok(Err(e)) });
+        }
         self.set_policy(policy.clone());
         Box::pin(async { Ok(Ok(())) })
     }
@@ -310,12 +325,13 @@ impl CloudStore for FakeStore {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<FactoryDeploymentRecord>, String>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async { Ok(self.deployments.lock().unwrap().clone()) })
     }
     fn upsert_deployment(
         &self,
-        _rec: &FactoryDeploymentRecord,
+        rec: &FactoryDeploymentRecord,
     ) -> BoxFuture<'_, Result<(), String>> {
+        self.deployments.lock().unwrap().push(rec.clone());
         Box::pin(async { Ok(()) })
     }
 }
@@ -391,7 +407,7 @@ async fn test_shared_builder_and_axum_responses_byte_for_byte() {
     let predict = predict(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller.clone(),
         }),
@@ -407,7 +423,7 @@ async fn test_shared_builder_and_axum_responses_byte_for_byte() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller.clone(),
         }),
@@ -426,7 +442,7 @@ async fn test_shared_builder_and_axum_responses_byte_for_byte() {
     let calldata = calldata_sweep(
         State(state.clone()),
         api_auth(),
-        Json(SweepReq {
+        ValidatedJson(SweepReq {
             chain_id: CHAIN,
             item: SweepItemInput {
                 terms: Some(caller),
@@ -461,7 +477,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-1"),
         }),
@@ -483,7 +499,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let calldata_before = calldata_sweep(
         State(state.clone()),
         api_auth(),
-        Json(SweepReq {
+        ValidatedJson(SweepReq {
             chain_id: CHAIN,
             item: SweepItemInput {
                 terms: None,
@@ -508,7 +524,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let calldata_after = calldata_sweep(
         State(state.clone()),
         api_auth(),
-        Json(SweepReq {
+        ValidatedJson(SweepReq {
             chain_id: CHAIN,
             item: SweepItemInput {
                 terms: None,
@@ -529,7 +545,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let recreated = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-1"),
         }),
@@ -554,7 +570,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: conflicting,
         }),
@@ -567,7 +583,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let fresh = predict(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-2"),
         }),
@@ -583,7 +599,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let preview = fee_preview(
         State(state.clone()),
         api_auth(),
-        Json(
+        ValidatedJson(
             serde_json::from_value(json!({
                 "chainId": CHAIN,
                 "amount": "50000000",
@@ -615,7 +631,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-def-operator"),
         }),
@@ -629,7 +645,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let predict = predict(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: default_terms.clone(),
         }),
@@ -646,7 +662,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: default_terms,
         }),
@@ -660,7 +676,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let calldata = calldata_sweep(
         State(state.clone()),
         api_auth(),
-        Json(SweepReq {
+        ValidatedJson(SweepReq {
             chain_id: CHAIN,
             item: SweepItemInput {
                 terms: None,
@@ -685,7 +701,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let written = upsert_policy(
         State(state.clone()),
         admin_auth,
-        Json(UpsertPolicyReq {
+        ValidatedJson(UpsertPolicyReq {
             policy,
             reason: Some("daily volume tier".to_string()),
             previous_day_settled_volume_usd_micros: Some(1_000_000_000_000),
@@ -701,7 +717,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let predict = predict(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-tier-axum-1"),
         }),
@@ -716,7 +732,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-tier-axum-1"),
         }),
@@ -735,7 +751,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let calldata = calldata_sweep(
         State(state.clone()),
         api_auth(),
-        Json(SweepReq {
+        ValidatedJson(SweepReq {
             chain_id: CHAIN,
             item: SweepItemInput {
                 terms: None,
@@ -765,7 +781,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let first = create_invoice(
         State(state.clone()),
         headers.clone(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-1"),
         }),
@@ -786,7 +802,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let replay = create_invoice(
         State(state.clone()),
         headers.clone(),
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-1"),
         }),
@@ -804,7 +820,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let conflict = create_invoice(
         State(state.clone()),
         headers,
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-2"),
         }),
@@ -819,7 +835,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let rejected = create_invoice(
         State(state.clone()),
         bad,
-        Json(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-3"),
         }),
@@ -1480,6 +1496,388 @@ async fn test_authenticated_responses_send_cache_control_no_store() {
             "public {path} must not be forced Cache-Control: no-store"
         );
     }
+}
+
+async fn send_raw_write(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: &str,
+) -> (StatusCode, String) {
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    (status, String::from_utf8_lossy(&bytes).to_string())
+}
+
+fn assert_400_field_error(
+    status: StatusCode,
+    raw_body: &str,
+    expected_field: Option<&str>,
+    ctx: &str,
+) {
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{ctx}: expected 400 Bad Request, got {status} body={raw_body}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(raw_body)
+        .unwrap_or_else(|e| panic!("{ctx}: expected JSON error body, got {raw_body:?} ({e})"));
+    assert!(
+        parsed["error"].as_str().is_some_and(|s| !s.is_empty()),
+        "{ctx}: missing non-empty error string in {parsed}"
+    );
+    let fields = parsed["fieldErrors"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{ctx}: missing fieldErrors object in {parsed}"));
+    assert!(
+        !fields.is_empty(),
+        "{ctx}: fieldErrors must not be empty in {parsed}"
+    );
+    if let Some(field) = expected_field {
+        assert!(
+            fields.contains_key(field),
+            "{ctx}: expected fieldErrors[{field}] in {parsed}"
+        );
+    }
+    let lower = raw_body.to_lowercase();
+    for forbidden in [
+        "panicked at",
+        "stack backtrace",
+        "at line ",
+        "crates/",
+        "sqlx",
+        "predictreq",
+        "feepreviewreq",
+        "sweepreq",
+        "sweepmanyreq",
+        "createoperatorreq",
+        "upsertpolicyreq",
+    ] {
+        assert!(
+            !lower.contains(forbidden),
+            "{ctx}: error body leaked internal string {forbidden:?}: {raw_body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_c21_write_routes_malformed_and_invalid_inputs_return_400_field_errors() {
+    let store = Arc::new(FakeStore::default());
+    let state = test_state_with_burst(store.clone(), 500);
+    let app = build_router(state);
+
+    let write_routes = [
+        "/predict",
+        "/fee-preview",
+        "/calldata/sweep",
+        "/calldata/sweep-many",
+        "/v1/invoices",
+    ];
+
+    for uri in write_routes {
+        for bad_json in ["{not valid json", "", "null", "[]"] {
+            let (st, body) = send_raw_write(&app, "POST", uri, "api-secret", bad_json).await;
+            assert_400_field_error(st, &body, None, &format!("{uri} malformed {bad_json:?}"));
+        }
+        let (st, body) =
+            send_raw_write(&app, "POST", uri, "api-secret", r#"{"chainId":"84532"}"#).await;
+        assert_400_field_error(st, &body, Some("chainId"), &format!("{uri} wrong type"));
+
+        let (st, body) = send_raw_write(&app, "POST", uri, "api-secret", "{}").await;
+        assert_400_field_error(st, &body, None, &format!("{uri} missing fields"));
+    }
+
+    for (uri, payload) in [
+        (
+            "/fee-preview",
+            json!({"chainId": CHAIN, "amount": "50000000", "unexpectedExtra": 1}).to_string(),
+        ),
+        (
+            "/calldata/sweep",
+            json!({"chainId": CHAIN, "item": {"invoiceId": "0x00"}, "unexpectedExtra": 1})
+                .to_string(),
+        ),
+        (
+            "/calldata/sweep-many",
+            json!({"chainId": CHAIN, "items": [], "unexpectedExtra": 1}).to_string(),
+        ),
+    ] {
+        let (st, body) = send_raw_write(&app, "POST", uri, "api-secret", &payload).await;
+        assert_400_field_error(
+            st,
+            &body,
+            Some("unexpectedExtra"),
+            &format!("{uri} extra field"),
+        );
+    }
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/predict",
+        "api-secret",
+        &json!({
+            "chainId": 999_999,
+            "terms": { "recipient": RECIPIENT, "orderId": "ord-1" }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("chainId"), "/predict bad chainId");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/v1/invoices",
+        "api-secret",
+        &json!({
+            "chainId": CHAIN,
+            "terms": {
+                "recipient": "0x0000000000000000000000000000000000000000",
+                "orderId": "ord-1",
+                "minGrossAmount": "50000000"
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(
+        st,
+        &body,
+        Some("terms.recipient"),
+        "/v1/invoices zero recipient",
+    );
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/v1/invoices",
+        "api-secret",
+        &json!({
+            "chainId": CHAIN,
+            "terms": {
+                "recipient": RECIPIENT,
+                "orderId": "ord-1",
+                "minGrossAmount": "not-a-uint"
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(
+        st,
+        &body,
+        Some("terms.minGrossAmount"),
+        "/v1/invoices invalid amount",
+    );
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/fee-preview",
+        "api-secret",
+        &json!({ "chainId": CHAIN, "amount": "-1" }).to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("amount"), "/fee-preview negative amount");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/fee-preview",
+        "api-secret",
+        &json!({ "chainId": CHAIN, "amount": "not-a-uint" }).to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("amount"), "/fee-preview non-numeric amount");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/calldata/sweep-many",
+        "api-secret",
+        &json!({ "chainId": CHAIN, "items": [] }).to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("items"), "/calldata/sweep-many empty items");
+
+    let too_many: Vec<serde_json::Value> = (0..51)
+        .map(|i| {
+            json!({
+                "terms": {
+                    "recipient": RECIPIENT,
+                    "orderId": format!("ord-{i}"),
+                    "minGrossAmount": "50000000"
+                }
+            })
+        })
+        .collect();
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/calldata/sweep-many",
+        "api-secret",
+        &json!({ "chainId": CHAIN, "items": too_many }).to_string(),
+    )
+    .await;
+    assert_400_field_error(
+        st,
+        &body,
+        Some("items"),
+        "/calldata/sweep-many > MAX_BATCH_SIZE",
+    );
+
+    assert!(store.invoices.lock().unwrap().is_empty());
+    assert!(store.policies.lock().unwrap().is_empty());
+    assert!(store.idempotency_keys.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_c21_admin_write_routes_reject_invalid_inputs_no_state_change() {
+    let store = Arc::new(FakeStore::default());
+    let state = test_state_with_burst(store.clone(), 500);
+    let app = build_router(state);
+
+    for (method, uri) in [
+        ("POST", "/admin/operators"),
+        ("PUT", "/admin/policies"),
+        ("PUT", "/admin/deployments"),
+    ] {
+        let (st, body) = send_raw_write(&app, method, uri, "admin-secret", "{bad").await;
+        assert_400_field_error(st, &body, None, &format!("{method} {uri} malformed"));
+    }
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/admin/operators",
+        "admin-secret",
+        &json!({ "name": "   ", "operatorCollector": OPERATOR }).to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("name"), "empty operator name");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/admin/operators",
+        "admin-secret",
+        &json!({ "name": "Op", "operatorCollector": "not-hex" }).to_string(),
+    )
+    .await;
+    assert_400_field_error(
+        st,
+        &body,
+        Some("operatorCollector"),
+        "invalid operatorCollector",
+    );
+
+    let (st, body) = send_raw_write(
+        &app,
+        "POST",
+        "/admin/operators",
+        "admin-secret",
+        &json!({ "name": "Op", "operatorCollector": OPERATOR, "extraField": true }).to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("extraField"), "extra field on operator");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "PUT",
+        "/admin/policies",
+        "admin-secret",
+        &json!({
+            "policy": {
+                "chainId": CHAIN,
+                "operatorCollector": OPERATOR,
+                "recipient": RECIPIENT,
+                "flatFeeUsdMicros": 2_000_000,
+                "platformFeeBps": 100,
+                "operatorFeeBps": 50,
+                "epoch": 1
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("policy.flatFeeUsdMicros"), "flat fee > cap");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "PUT",
+        "/admin/policies",
+        "admin-secret",
+        &json!({
+            "policy": {
+                "chainId": 999_999,
+                "operatorCollector": OPERATOR,
+                "recipient": RECIPIENT,
+                "flatFeeUsdMicros": 1_000_000,
+                "platformFeeBps": 100,
+                "operatorFeeBps": 50,
+                "epoch": 1
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("policy.chainId"), "bad chainId on policy");
+
+    let sample_hash = format!("0x{}", "11".repeat(32));
+    let deployed_at = [2026, 360, 0, 0, 0, 0, 0, 0, 0];
+    let (st, body) = send_raw_write(
+        &app,
+        "PUT",
+        "/admin/deployments",
+        "admin-secret",
+        &json!({
+            "chainId": 999_999,
+            "factoryAddress": FACTORY,
+            "initCodeHash": sample_hash,
+            "feePolicySigner": "0x0000000000000000000000000000000000000000",
+            "platformCollector": RECIPIENT,
+            "deployedAt": deployed_at
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("chainId"), "bad chainId on deployment");
+
+    let (st, body) = send_raw_write(
+        &app,
+        "PUT",
+        "/admin/deployments",
+        "admin-secret",
+        &json!({
+            "chainId": CHAIN,
+            "factoryAddress": "bad-addr",
+            "initCodeHash": sample_hash,
+            "feePolicySigner": "0x0000000000000000000000000000000000000000",
+            "platformCollector": RECIPIENT,
+            "deployedAt": deployed_at
+        })
+        .to_string(),
+    )
+    .await;
+    assert_400_field_error(st, &body, Some("factoryAddress"), "bad factoryAddress");
+
+    assert!(store.operators.lock().unwrap().is_empty());
+    assert!(store.policies.lock().unwrap().is_empty());
+    assert!(store.deployments.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
