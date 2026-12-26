@@ -3,9 +3,10 @@
 #
 # Rules enforced here:
 # - Deploy runs ONLY on workflow_dispatch from main, with a typed
-#   confirmation, behind the `cloudflare-testnet` GitHub Environment
-#   (required reviewer + branch restriction are configured by Sohail in
-#   Settings -> Environments; this file only names the environment).
+#   confirmation, behind the `cloudflare-testnet` GitHub Environment.
+#   A first-step API preflight verifies required reviewers and a custom
+#   branch policy; a nonexistent environment would otherwise be created
+#   without protection.
 # - Secret VALUES never appear in this file, in prompts, or in logs.
 #   CI reads exactly two GitHub secrets: CLOUDFLARE_API_TOKEN and
 #   CLOUDFLARE_ACCOUNT_ID (environment secrets, entered by Sohail in the
@@ -33,11 +34,15 @@ name: Cloudflare deploy (manual, testnet)
         description: "Deployed Worker base URL for the /health smoke check (no trailing slash)"
         required: true
         type: string
-      apply_migrations:
-        description: "Apply D1 migrations (--remote) before deploy"
+      migrations_mode:
+        description: "D1 migration handling before deploy"
         required: true
-        type: boolean
-        default: false
+        type: choice
+        options:
+          - none
+          - dry-run
+          - apply
+        default: none
 
 permissions:
   contents: read
@@ -77,6 +82,9 @@ jobs:
       inputs.confirm == 'deploy-testnet'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     environment:
       name: cloudflare-testnet
       url: ${{ inputs.worker_url }}
@@ -85,6 +93,72 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
+      # A named but nonexistent environment is auto-created without
+      # protection, so verify its rules instead of trusting the name alone.
+      - name: Preflight - environment approval and branch protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! response="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/environments/cloudflare-testnet" \
+            2>/dev/null)"; then
+            echo "FAIL: unable to read environment protection rules"
+            exit 1
+          fi
+          printf '%s' "$response" | python3 -c '
+          import json
+          import sys
+
+          try:
+              environment = json.load(sys.stdin)
+              rules = environment.get("protection_rules", [])
+              reviewers = any(
+                  rule.get("type") == "required_reviewers"
+                  and isinstance(rule.get("reviewers"), list)
+                  and len(rule["reviewers"]) >= 1
+                  for rule in rules
+              )
+              branch_policy = environment.get("deployment_branch_policy") or {}
+              if not reviewers:
+                  raise ValueError("required reviewer is not configured")
+              if branch_policy.get("custom_branch_policies") is not True:
+                  raise ValueError("custom deployment branch policy is not enabled")
+          except (json.JSONDecodeError, TypeError, AttributeError, ValueError) as error:
+              print(f"FAIL: {error}")
+              sys.exit(1)
+
+          print("OK: environment requires a reviewer and custom branch policy")
+          '
+          if ! policies="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/environments/cloudflare-testnet/deployment-branch-policies" \
+            2>/dev/null)"; then
+            echo "FAIL: unable to read deployment branch policies"
+            exit 1
+          fi
+          printf '%s' "$policies" | python3 -c '
+          import json
+          import sys
+
+          try:
+              data = json.load(sys.stdin)
+              names = sorted(
+                  (policy.get("name"), policy.get("type"))
+                  for policy in data.get("branch_policies", [])
+              )
+              if names != [("main", "branch")]:
+                  raise ValueError("deployment branch policy is not exactly main")
+          except (json.JSONDecodeError, TypeError, AttributeError, ValueError) as error:
+              print(f"FAIL: {error}")
+              sys.exit(1)
+
+          print("OK: deployment branch policy is exactly main")
+          '
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -112,7 +186,8 @@ jobs:
           echo "OK: deploy-profile gate present"
 
       - name: Install Rust toolchain (same pin as CI)
-        uses: dtolnay/rust-toolchain@1.95.0
+        # The action's 1.95.0 branch action.yml hardcodes toolchain 1.95.0.
+        uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
         with:
           targets: wasm32-unknown-unknown
 
@@ -137,26 +212,79 @@ jobs:
           echo "Attested Worker secret names: $SWEEPROUTE_ATTESTED_SECRETS"
           python3 scripts/verify_wrangler_config.py --deploy-profile
 
-      - name: Apply D1 migrations (remote, only when requested)
-        if: inputs.apply_migrations
+      - name: List D1 migrations (remote dry-run)
+        if: inputs.migrations_mode == 'dry-run' || inputs.migrations_mode == 'apply'
+        working-directory: adapters/cloudflare-worker
+        run: wrangler d1 migrations list sweeproute-cloud --remote
+
+      - name: Stop after D1 migration dry-run
+        if: inputs.migrations_mode == 'dry-run'
+        run: "echo 'OK: dry-run complete; stopping before deploy'"
+
+      - name: Apply D1 migrations (remote)
+        if: inputs.migrations_mode == 'apply'
         working-directory: adapters/cloudflare-worker
         run: wrangler d1 migrations apply sweeproute-cloud --remote
 
       - name: Deploy Worker (via #59 wrapper; no --env/--var/--name overrides)
+        if: inputs.migrations_mode != 'dry-run'
         run: bash scripts/deploy_worker.sh
 
       - name: Smoke check - GET /health (unauthenticated route only)
+        if: inputs.migrations_mode != 'dry-run'
         env:
           WORKER_URL: ${{ inputs.worker_url }}
         run: |
-          case "$WORKER_URL" in
-            https://*) ;;
-            *) echo "FAIL: worker_url must start with https://"; exit 1 ;;
-          esac
-          body="$(curl --fail --silent --show-error --max-time 30 "$WORKER_URL/health")"
-          printf '%s\n' "$body"
-          printf '%s' "$body" | grep -q '"status":"ok"' || {
-            echo "FAIL: /health did not report status ok"
+          set -euo pipefail
+          python3 -c '
+          import sys
+          from urllib.parse import urlsplit
+
+          url = sys.argv[1]
+          try:
+              parsed = urlsplit(url)
+              valid = (
+                  parsed.scheme == "https"
+                  and parsed.hostname is not None
+                  and parsed.username is None
+                  and parsed.password is None
+                  and parsed.path == ""
+                  and parsed.query == ""
+                  and parsed.fragment == ""
+                  and "?" not in url
+                  and "#" not in url
+                  and "\\" not in url
+                  and not parsed.netloc.endswith(":")
+                  and not any(character.isspace() for character in url)
+              )
+              parsed.port
+          except ValueError:
+              valid = False
+          if not valid:
+              print("FAIL: worker_url must be an HTTPS origin without userinfo, path, query, or fragment")
+              sys.exit(1)
+          ' "$WORKER_URL"
+
+          if ! body="$(curl --proto '=https' --fail --silent --show-error \
+            --max-time 30 --max-redirs 0 "$WORKER_URL/health" 2>/dev/null)"; then
+            echo "FAIL: /health request failed"
             exit 1
-          }
-          echo "OK: /health smoke check passed"
+          fi
+          printf '%s' "$body" | python3 -c '
+          import json
+          import sys
+
+          try:
+              health = json.load(sys.stdin)
+              valid = (
+                  health.get("status") == "ok"
+                  and type(health.get("signingKeysHeld")) is int
+                  and health["signingKeysHeld"] == 0
+              )
+          except (json.JSONDecodeError, AttributeError, TypeError):
+              valid = False
+          if not valid:
+              print("FAIL: /health response did not meet the expected checks")
+              sys.exit(1)
+          print("OK: /health smoke check passed")
+          '

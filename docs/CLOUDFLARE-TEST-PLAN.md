@@ -97,29 +97,46 @@ Sohail supplies the values because only he can create the resources.
 - **Deploy job** runs only on manual `workflow_dispatch` from `main`,
   only when the operator types `deploy-testnet`, and only after the scan
   job passes. It is bound to the GitHub Environment
-  `cloudflare-testnet`, so Sohail's required-reviewer approval and the
-  environment's branch restriction apply before any secret is released
-  to the job.
+  `cloudflare-testnet`. Its first step queries the GitHub API and fails
+  unless the environment has at least one required reviewer and a custom
+  deployment branch policy whose only entry is the `main` branch. This is necessary because referencing a
+  nonexistent environment auto-creates it without protection; the name
+  alone is not an approval gate. Create and protect the environment
+  before the first dispatch, with Sohail as required reviewer and `main`
+  as the only deployment branch, or the preflight fails.
 - The job references `secrets.CLOUDFLARE_API_TOKEN` and
   `secrets.CLOUDFLARE_ACCOUNT_ID` only. No step echoes a secret; the
-  preflight prints missing **names** only. `persist-credentials: false`
-  on checkout; workflow permissions are `contents: read`.
-- Order inside the job: secret-name preflight → #59 gate files must exist
-  (fail closed until #59 merges) → Rust/Node/wrangler pinned installs →
+  preflight prints missing **names** only. The environment check's
+  `GH_TOKEN` is the job's `github.token`, with job permissions limited to
+  `contents: read` and `actions: read`. `persist-credentials: false` on
+  checkout. Do not require prevent-self-review: the sole operator
+  dispatches and approves, so that setting would block the intended flow.
+- All workflow actions are pinned by full commit SHA, including the Rust
+  toolchain action; its `targets` input remains `wasm32-unknown-unknown`.
+- Order inside the job: environment-protection API preflight → checkout →
+  secret-name preflight → #59 gate files must exist (fail closed until
+  #59 merges) → Rust/Node/wrangler pinned installs →
   `verify_wrangler_config.py --deploy-profile` with secret names attested
-  from `wrangler secret list` → optional D1 migrations (`--remote`, only
-  when the dispatch input is ticked) → `scripts/deploy_worker.sh` (which
-  re-runs the gate and refuses `--env`/`--var`/`--config`/`--name`
-  overrides) → `GET /health` smoke check.
+  from `wrangler secret list` → migrations mode: `none` skips migrations,
+  `dry-run` lists remote pending migrations and stops before deploy, and
+  `apply` lists then applies remote migrations → `scripts/deploy_worker.sh`
+  (which re-runs the gate and refuses `--env`/`--var`/`--config`/`--name`
+  overrides) → `GET /health` smoke check. The smoke check accepts only an
+  HTTPS origin (no userinfo, path, query, fragment, or trailing slash),
+  disallows redirects, validates `status == "ok"` and
+  `signingKeysHeld == 0`, and never logs the response body or URL.
 - Known limit, by design of #59: `[env.*]` overrides and `--name` are
   refused, so there is no separate "preview environment" of this Worker.
   Preview means a `wrangler versions upload` preview URL or the local
   `wrangler dev` run in section 3 — not a second deployed config.
 
-Environment protection Sohail must configure once in the GitHub UI
-(the workflow file cannot set these): environment `cloudflare-testnet`,
-required reviewer = Sohail, deployment branches = `main` only, and the two
-environment secrets from section 1a.
+Environment protection Sohail must configure before the first dispatch
+in the GitHub UI (the workflow file cannot set these): create environment
+`cloudflare-testnet`, required reviewer = Sohail, deployment branches =
+`main` only, and the two environment secrets from section 1a. The API
+preflight fails if the environment is missing a reviewer or custom
+branch policy, and that the only deployment branch policy is exactly
+`main`.
 
 ## 3. Test plan (in order; each step names its pass evidence)
 
@@ -155,15 +172,21 @@ environment secrets from section 1a.
    If preview URLs are not enabled on the account, record that and rely
    on step 1 + step 5 instead — do not invent a second config to work
    around #59's override ban.
-5. **Manual deploy.** Dispatch the workflow from `main`, type
-   `deploy-testnet`, tick migrations on the first run, approve the
-   environment gate. Pass: scan job green, deploy-profile gate green,
-   migrations applied, deploy succeeds, `/health` smoke check green.
-   Evidence: workflow run URL + deployed version id from the log.
-6. **D1 migration proof.** `wrangler d1 migrations list
-   sweeproute-cloud --remote` shows `0001`–`0005` applied; a read-only
-   `wrangler d1 execute` count query on `invoices` succeeds. Pass:
-   output recorded; re-running migrations is a no-op.
+5. **D1 migration dry-run.** After the environment and all gates are
+   configured, dispatch from `main` with confirmation
+   `deploy-testnet` and migrations mode `dry-run`; approve the
+   environment. Pass: scan, environment preflight and deploy-profile
+   gate are green; remote migration list is recorded; workflow explicitly
+   stops before deploy and smoke check.
+6. **Apply and deploy.** Dispatch again with migrations mode `apply`;
+   approve the environment. Pass: remote migration list runs first,
+   migrations apply, deployment succeeds, and `/health` passes without
+   logging its response body. Evidence: workflow run URL + deployed
+   version id from the log. A separate
+   `wrangler d1 migrations list sweeproute-cloud --remote` shows
+   `0001`–`0005` applied; a read-only `wrangler d1 execute` count query
+   on `invoices` succeeds. Record the output; re-running migrations is a
+   no-op.
 7. **Invoice → testnet payment → webhook.** With the API bearer token
    (supplied to the test client by Sohail, never committed): create an
    invoice on Base Sepolia (84532) via `POST /v1/invoices` with an
@@ -218,8 +241,12 @@ Sohail puts it himself.
       secret `CLOUDFLARE_API_TOKEN`.
 - [ ] Paste the account id into the same environment as secret
       `CLOUDFLARE_ACCOUNT_ID`.
-- [ ] Create that environment with required reviewer = Sohail and
-      deployment branch = `main` only.
+- [ ] Before the first dispatch, create `cloudflare-testnet` with
+      required reviewer = Sohail and deployment branch = `main` only.
+      The workflow preflight fails if the environment is missing its
+      reviewer or custom branch policy; a nonexistent named environment
+      would otherwise be auto-created without protection. Do not enable
+      prevent-self-review: the sole operator must dispatch and approve.
 - [ ] Run `wrangler d1 create sweeproute-cloud`; give the builder the
       resulting `database_id` (plain identifier, safe to share) for the
       `wrangler.toml` PR.
@@ -238,9 +265,9 @@ Sohail puts it himself.
       password manager for the step-7 test client. It must differ from
       any `ADMIN_API_TOKEN` used by the server adapter.
 - [ ] Decide `ALLOWED_ORIGIN` (exact origins or stay empty).
-- [ ] Approve, in order: this PR merge, then each manual
-      workflow dispatch + environment approval. No merge and no deploy
-      happens without that approval.
+- [ ] Approve, in order: this PR merge, then the migration dry-run
+      dispatch and the apply/deploy dispatch, each with environment
+      approval. No merge and no deploy happens without that approval.
 - [ ] For Antigravity runs: authorise dispatching this workflow / using
       the vault-injected token in its run environment. Values are never
       pasted into its prompts; if it ever prints one, rotate it.
