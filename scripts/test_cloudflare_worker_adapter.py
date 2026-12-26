@@ -47,12 +47,15 @@ def probe_idempotency_update() -> None:
     ).fetchone()
     require(row == ("key-a", "a" * 64), f"existing key was overwritten: {row}")
     require(
-        "meta()" in source and "meta.changes" in source and "Ok(changes > 0)" in source,
-        "D1 attach must return whether the conditional update affected a row",
+        "meta()" in source
+        and "m.changes" in source
+        and "existing.salt.eq_ignore_ascii_case(expected_salt)" in source
+        and "decide_idempotency" in source,
+        "D1 attach must check affected rows and resolve races by salt+fingerprint",
     )
     request = (ADAPTER / "lib.rs").read_text(encoding="utf-8")
     require(
-        "invoice already has a different Idempotency-Key" in request
+        "Idempotency-Key already used with a different payload" in source
         and "idempotency_response(" in request,
         "zero-row attach must resolve a replay or return conflict",
     )

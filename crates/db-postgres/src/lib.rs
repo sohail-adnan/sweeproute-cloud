@@ -544,26 +544,33 @@ impl PgStore {
                     .bind(&snapshot.order_id)
                     .execute(&self.pool)
                     .await;
-                    if matches!(&attached, Ok(result) if result.rows_affected() == 1) {
-                        return Ok(Ok((existing, true)));
+                    let attach_error = match attached {
+                        Ok(result) if result.rows_affected() > 0 => None,
+                        Ok(_) => Some(None),
+                        Err(error) => Some(Some(error)),
+                    };
+                    if let Some(attach_error) = attach_error {
+                        if let Some((key_existing, stored_fingerprint)) =
+                            self.get_invoice_by_idempotency_key(key).await?
+                        {
+                            let replay_matches =
+                                decide_idempotency(stored_fingerprint.as_deref(), fingerprint)
+                                    == IdempotencyDecision::Replay
+                                    && key_existing.salt.eq_ignore_ascii_case(&existing.salt);
+                            return Ok(if replay_matches {
+                                Ok((key_existing, true))
+                            } else {
+                                Err("Idempotency-Key already used with a different payload"
+                                    .to_string())
+                            });
+                        }
+                        if let Some(error) = attach_error {
+                            return Err(error);
+                        }
+                        return Ok(Err(
+                            "Idempotency-Key cannot be bound to an existing invoice".to_string(),
+                        ));
                     }
-
-                    if let Some((key_existing, stored_fingerprint)) =
-                        self.get_invoice_by_idempotency_key(key).await?
-                    {
-                        return Ok(
-                            match decide_idempotency(stored_fingerprint.as_deref(), fingerprint) {
-                                IdempotencyDecision::Replay => Ok((key_existing, true)),
-                                _ => Err("Idempotency-Key already used with a different payload"
-                                    .to_string()),
-                            },
-                        );
-                    }
-                    attached?;
-                    return Ok(Err(
-                        "Idempotency-Key could not be associated with the existing invoice"
-                            .to_string(),
-                    ));
                 }
                 Ok(Ok((existing, idempotency.is_some())))
             }

@@ -11,6 +11,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `(snapshot, idempotent_replay)` or a conflict message.
 pub type InvoiceCreateResult = Result<(PersistedInvoiceTerms, bool), String>;
 
+/// `(persisted invoice, stored request fingerprint)` for an idempotency key.
+pub type IdempotencyLookup = Option<(PersistedInvoiceTerms, Option<String>)>;
+
 /// Storage boundary for the Axum adapter. Production uses PostgreSQL
 /// (`PgStore`); tests drive the real handlers against an in-memory store.
 pub trait CloudStore: Send + Sync {
@@ -27,6 +30,15 @@ pub trait CloudStore: Send + Sync {
         snapshot: &PersistedInvoiceTerms,
         idempotency: Option<(&str, &str)>,
     ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>>;
+    fn get_invoice_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> BoxFuture<'_, Result<IdempotencyLookup, String>>;
+    fn get_invoice_by_chain_order(
+        &self,
+        chain_id: u64,
+        order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>>;
     fn get_invoice_by_salt(
         &self,
         salt: &str,
@@ -86,6 +98,29 @@ impl CloudStore for PgStore {
             )
             .await
             .map_err(|e| e.to_string())
+        })
+    }
+    fn get_invoice_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> BoxFuture<'_, Result<IdempotencyLookup, String>> {
+        let key = key.to_string();
+        Box::pin(async move {
+            PgStore::get_invoice_by_idempotency_key(self, &key)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn get_invoice_by_chain_order(
+        &self,
+        chain_id: u64,
+        order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>> {
+        let order_id = order_id.to_string();
+        Box::pin(async move {
+            PgStore::get_invoice_by_chain_order(self, chain_id, &order_id)
+                .await
+                .map_err(|e| e.to_string())
         })
     }
     fn get_invoice_by_salt(

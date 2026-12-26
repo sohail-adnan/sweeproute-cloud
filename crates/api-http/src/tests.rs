@@ -209,14 +209,65 @@ impl CloudStore for FakeStore {
             InvoiceCreateDecision::ReturnExisting => {
                 let existing = existing.unwrap();
                 if let Some((key, fingerprint)) = &idempotency {
-                    keys.entry(key.clone())
-                        .or_insert_with(|| (fingerprint.clone(), existing.salt.clone()));
+                    if let Some((stored_fingerprint, salt)) = keys.get(key) {
+                        if salt != &existing.salt
+                            || sweeproute_core::invoice_idempotency::decide_idempotency(
+                                Some(stored_fingerprint),
+                                fingerprint,
+                            )
+                                != sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay
+                        {
+                            return Box::pin(async {
+                                Ok(Err("Idempotency-Key already used with a different payload"
+                                    .to_string()))
+                            });
+                        }
+                    } else if keys.values().any(|(_, salt)| salt == &existing.salt) {
+                        return Box::pin(async {
+                            Ok(Err(
+                                "Idempotency-Key cannot be bound to an existing invoice"
+                                    .to_string(),
+                            ))
+                        });
+                    } else {
+                        keys.insert(key.clone(), (fingerprint.clone(), existing.salt.clone()));
+                    }
                 }
                 Ok((existing, idempotency.is_some()))
             }
             InvoiceCreateDecision::Conflict(msg) => Err(msg),
         };
         Box::pin(async move { Ok(result) })
+    }
+    fn get_invoice_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> BoxFuture<'_, Result<Option<(PersistedInvoiceTerms, Option<String>)>, String>> {
+        let key_entry = self.idempotency_keys.lock().unwrap().get(key).cloned();
+        let found = key_entry.and_then(|(fingerprint, salt)| {
+            self.invoices
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|invoice| invoice.salt == salt)
+                .cloned()
+                .map(|invoice| (invoice, Some(fingerprint)))
+        });
+        Box::pin(async move { Ok(found) })
+    }
+    fn get_invoice_by_chain_order(
+        &self,
+        chain_id: u64,
+        order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>> {
+        let found = self
+            .invoices
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|invoice| invoice.chain_id == chain_id && invoice.order_id == order_id)
+            .cloned();
+        Box::pin(async move { Ok(found) })
     }
     fn get_invoice_by_salt(
         &self,
@@ -782,7 +833,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let mut bad = api_auth();
     bad.insert("idempotency-key", HeaderValue::from_static("has space"));
     let rejected = create_invoice(
-        State(state),
+        State(state.clone()),
         bad,
         ValidatedJson(PredictReq {
             chain_id: CHAIN,
@@ -792,6 +843,176 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     .await;
     assert!(matches!(rejected, Err((StatusCode::BAD_REQUEST, _))));
     assert_eq!(store.invoices.lock().unwrap().len(), 1);
+
+    let mut duplicate = api_auth();
+    duplicate.append(
+        "idempotency-key",
+        HeaderValue::from_static("merchant-key-1"),
+    );
+    duplicate.append(
+        "idempotency-key",
+        HeaderValue::from_static("merchant-key-2"),
+    );
+    let rejected = create_invoice(
+        State(state.clone()),
+        duplicate,
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-idem-duplicate-header"),
+        }),
+    )
+    .await;
+    assert!(matches!(rejected, Err((StatusCode::BAD_REQUEST, _))));
+    assert_eq!(store.invoices.lock().unwrap().len(), 1);
+
+    let mut invalid_bytes = api_auth();
+    invalid_bytes.insert("idempotency-key", HeaderValue::from_bytes(&[0x80]).unwrap());
+    let rejected = create_invoice(
+        State(state.clone()),
+        invalid_bytes,
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-idem-invalid-bytes"),
+        }),
+    )
+    .await;
+    assert!(matches!(rejected, Err((StatusCode::BAD_REQUEST, _))));
+    assert_eq!(store.invoices.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_axum_invoice_does_not_claim_unbound_second_key() {
+    let store = Arc::new(FakeStore::default());
+    store.set_policy(stored_policy());
+    let state = test_state(store.clone());
+
+    let mut first_key = api_auth();
+    first_key.insert(
+        "idempotency-key",
+        HeaderValue::from_static("merchant-key-first"),
+    );
+    let _ = create_invoice(
+        State(state.clone()),
+        first_key,
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-two-keys"),
+        }),
+    )
+    .await
+    .unwrap();
+
+    let mut second_key = api_auth();
+    second_key.insert(
+        "idempotency-key",
+        HeaderValue::from_static("merchant-key-second"),
+    );
+    let rejected = create_invoice(
+        State(state.clone()),
+        second_key.clone(),
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-two-keys"),
+        }),
+    )
+    .await;
+    assert!(matches!(rejected, Err((StatusCode::CONFLICT, _))));
+
+    let created = create_invoice(
+        State(state),
+        second_key,
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-second-key-new-order"),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(created["idempotentReplay"], false);
+    assert_eq!(store.invoices.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn test_axum_invoice_replay_survives_policy_becoming_unsweepable() {
+    let store = Arc::new(FakeStore::default());
+    store.set_policy(stored_policy());
+    let state = test_state(store.clone());
+    let mut headers = api_auth();
+    headers.insert(
+        "idempotency-key",
+        HeaderValue::from_static("merchant-key-unsweepable-replay"),
+    );
+
+    let first = create_invoice(
+        State(state.clone()),
+        headers.clone(),
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-idem-unsweepable"),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+
+    let mut unsweepable_policy = stored_policy();
+    unsweepable_policy.operator_fee_bps = 0;
+    unsweepable_policy.epoch = 8;
+    store.set_policy(unsweepable_policy);
+
+    let replay = create_invoice(
+        State(state.clone()),
+        headers,
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-idem-unsweepable"),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(replay["idempotentReplay"], true);
+    assert_eq!(replay["id"], first["id"]);
+    assert_eq!(replay["feeTerms"], first["feeTerms"]);
+    assert_eq!(store.invoices.lock().unwrap().len(), 1);
+
+    let keyless_replay = create_invoice(
+        State(state.clone()),
+        api_auth(),
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-idem-unsweepable"),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(keyless_replay["id"], first["id"]);
+    assert_eq!(keyless_replay["feeTerms"], first["feeTerms"]);
+    assert_eq!(store.invoices.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_axum_invoice_creation_rejects_dust_before_persisting() {
+    let store = Arc::new(FakeStore::default());
+    store.set_policy(stored_policy());
+    let state = test_state(store.clone());
+    let mut dust = caller_terms("ord-dust-1");
+    dust.min_gross_amount = Some("1".to_string());
+
+    let err = create_invoice(
+        State(state),
+        api_auth(),
+        ValidatedJson(PredictReq {
+            chain_id: CHAIN,
+            terms: dust,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert!(store.invoices.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

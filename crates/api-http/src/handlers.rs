@@ -104,13 +104,93 @@ pub(crate) async fn create_invoice(
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     // Merchant-key idempotency (C10): invalid key rejected before any row.
-    let raw_key = headers.get("idempotency-key").and_then(|v| v.to_str().ok());
+    let mut key_values = headers.get_all("idempotency-key").iter();
+    let raw_key = match (key_values.next(), key_values.next()) {
+        (None, None) => None,
+        (Some(value), None) => Some(value.to_str().map_err(|_| {
+            api_err(
+                StatusCode::BAD_REQUEST,
+                "Idempotency-Key must be printable ASCII without whitespace",
+            )
+        })?),
+        _ => {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "Idempotency-Key must be supplied at most once",
+            ));
+        }
+    };
     let idempotency_key =
         validate_idempotency_key(raw_key).map_err(|e| api_field_err("idempotencyKey", e))?;
     let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
+    let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
+    if let Some(key) = idempotency_key.as_deref() {
+        if let Some((snapshot, stored_fingerprint)) = state
+            .db
+            .get_invoice_by_idempotency_key(key)
+            .await
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        {
+            return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                stored_fingerprint.as_deref(),
+                &fingerprint,
+            ) {
+                sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+                    let mut value = invoice_response(&snapshot);
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("idempotentReplay".to_string(), json!(true));
+                    }
+                    Ok(Json(value))
+                }
+                _ => Err(api_err(
+                    StatusCode::CONFLICT,
+                    "Idempotency-Key already used with a different payload",
+                )),
+            };
+        }
+    }
+    if let Some(existing) = state
+        .db
+        .get_invoice_by_chain_order(built.snapshot.chain_id, &built.snapshot.order_id)
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        return match sweeproute_fee_terms::decide_invoice_creation(Some(&existing), &built.snapshot)
+        {
+            sweeproute_fee_terms::InvoiceCreateDecision::ReturnExisting => {
+                if idempotency_key.is_some() {
+                    let result = state
+                        .db
+                        .create_invoice(
+                            &built.snapshot,
+                            idempotency_key
+                                .as_deref()
+                                .map(|key| (key, fingerprint.as_str())),
+                        )
+                        .await
+                        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                        .map_err(|conflict| api_err(StatusCode::CONFLICT, conflict))?;
+                    let (snapshot, replay) = result;
+                    let mut value = invoice_response(&snapshot);
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("idempotentReplay".to_string(), json!(replay));
+                    }
+                    return Ok(Json(value));
+                }
+                let value = invoice_response(&existing);
+                Ok(Json(value))
+            }
+            sweeproute_fee_terms::InvoiceCreateDecision::Conflict(msg) => {
+                Err(api_err(StatusCode::CONFLICT, msg))
+            }
+            sweeproute_fee_terms::InvoiceCreateDecision::Create => Err(api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "invoice lookup returned an inconsistent result",
+            )),
+        };
+    }
     ensure_invoice_sweepable(body.chain_id, &built)
         .map_err(|e| api_field_err("terms.minGrossAmount", e))?;
-    let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
     match state
         .db
         .create_invoice(

@@ -63,6 +63,17 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
     Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
 }
 
+fn invoice_response_with_replay(
+    snapshot: &PersistedInvoiceTerms,
+    replay: Option<bool>,
+) -> serde_json::Value {
+    let mut value = invoice_response(snapshot);
+    if let (Some(replay), Some(obj)) = (replay, value.as_object_mut()) {
+        obj.insert("idempotentReplay".to_string(), serde_json::json!(replay));
+    }
+    value
+}
+
 fn idempotency_response(
     env: &Env,
     invoice: &PersistedInvoiceTerms,
@@ -105,32 +116,18 @@ async fn attach_key_or_resolve_race(
     order_id: &str,
     key: &str,
     fingerprint: &str,
+    expected_salt: &str,
 ) -> Result<Option<Response>> {
-    match attach_idempotency_key(env, chain_id, order_id, key, fingerprint).await {
-        Ok(true) => Ok(None),
-        Ok(false) => match load_invoice_by_idempotency_key(env, key).await {
-            Ok(Some((invoice, stored_fingerprint))) => Ok(Some(idempotency_response(
-                env,
-                &invoice,
-                stored_fingerprint.as_deref(),
-                fingerprint,
-            )?)),
-            Ok(None) => Ok(Some(err_json(
-                env,
-                409,
-                "invoice already has a different Idempotency-Key",
-            )?)),
-            Err((code, msg)) => Ok(Some(err_json(env, code, msg)?)),
-        },
-        Err((code, msg)) => match load_invoice_by_idempotency_key(env, key).await {
-            Ok(Some((invoice, stored_fingerprint))) => Ok(Some(idempotency_response(
-                env,
-                &invoice,
-                stored_fingerprint.as_deref(),
-                fingerprint,
-            )?)),
-            _ => Ok(Some(err_json(env, code, msg)?)),
-        },
+    // attach_idempotency_key itself resolves the race: Ok(None) bound the
+    // key to this invoice; Ok(Some(existing)) is a same-salt, same-
+    // fingerprint replay; Err is a conflict or storage failure.
+    match attach_idempotency_key(env, chain_id, order_id, key, fingerprint, expected_salt).await {
+        Ok(None) => Ok(None),
+        Ok(Some(existing)) => {
+            let value = invoice_response_with_replay(&existing, Some(true));
+            Ok(Some(ok_json(env, &value)?))
+        }
+        Err((code, msg)) => Ok(Some(err_json(env, code, msg)?)),
     }
 }
 
@@ -430,9 +427,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Err((400, msg)) => return err_field_json(&env, "terms", msg),
                 Err((code, msg)) => return err_json(&env, code, msg),
             };
-            if let Err(e) = ensure_invoice_sweepable(body.chain_id, &built) {
-                return err_field_json(&env, "terms.minGrossAmount", e);
-            }
+            // Dust/sweepable check runs after idempotent replay and
+            // existing-invoice returns (below), so replay survives a
+            // policy becoming unsweepable; only new invoices are refused.
             let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
             if let Some(key) = idempotency_key.as_deref() {
                 match load_invoice_by_idempotency_key(&env, key).await {
@@ -462,21 +459,15 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                                     &existing.order_id,
                                     key,
                                     &fingerprint,
+                                    &existing.salt,
                                 )
                                 .await?
                                 {
                                     return Ok(response);
                                 }
                             }
-                            let mut value = invoice_response(&existing);
-                            if idempotency_key.is_some() {
-                                if let Some(obj) = value.as_object_mut() {
-                                    obj.insert(
-                                        "idempotentReplay".to_string(),
-                                        serde_json::json!(true),
-                                    );
-                                }
-                            }
+                            let replay = idempotency_key.is_some().then_some(true);
+                            let value = invoice_response_with_replay(&existing, replay);
                             return ok_json(&env, &value);
                         }
                         None => {
@@ -489,6 +480,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     InvoiceCreateDecision::Create => {}
                 },
                 Err((code, msg)) => return err_json(&env, code, msg),
+            }
+            if let Err(e) = ensure_invoice_sweepable(body.chain_id, &built) {
+                return err_field_json(&env, "terms.minGrossAmount", e);
             }
             let snap = &built.snapshot;
             let db = env.d1("DB")?;
@@ -529,22 +523,61 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(s) => s,
                 Err(e) => return err_json(&env, 500, e.to_string()),
             };
-            if let Err(e) = bound.run().await {
-                // Unique idempotency-key race: replay/conflict, never 500
-                // for a concurrent duplicate (C10.F1).
-                if let Some(key) = idempotency_key.as_deref() {
-                    if let Ok(Some((existing, stored_fingerprint))) =
-                        load_invoice_by_idempotency_key(&env, key).await
-                    {
-                        return idempotency_response(
-                            &env,
-                            &existing,
+            let insert_result = match bound.run().await {
+                Ok(result) => result,
+                Err(e) => {
+                    // Unique idempotency-key race: replay/conflict, never 500
+                    // for a concurrent duplicate (C10.F1).
+                    if let Some(key) = idempotency_key.as_deref() {
+                        if let Ok(Some((existing, stored_fingerprint))) =
+                            load_invoice_by_idempotency_key(&env, key).await
+                        {
+                            return match sweeproute_core::invoice_idempotency::decide_idempotency(
                             stored_fingerprint.as_deref(),
                             &fingerprint,
-                        );
+                        ) {
+                            sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+                                let value = invoice_response_with_replay(&existing, Some(true));
+                                ok_json(&env, &value)
+                            }
+                            _ => err_json(
+                                &env,
+                                409,
+                                "Idempotency-Key already used with a different payload",
+                            ),
+                        };
+                        }
+                    }
+                    return err_json(&env, 500, e.to_string());
+                }
+            };
+            if insert_result
+                .meta()
+                .ok()
+                .flatten()
+                .and_then(|m| m.changes)
+                .unwrap_or(0)
+                == 0
+            {
+                if let Some(key) = idempotency_key.as_deref() {
+                    match attach_idempotency_key(
+                        &env,
+                        body.chain_id,
+                        &snap.order_id,
+                        key,
+                        &fingerprint,
+                        &snap.salt,
+                    )
+                    .await
+                    {
+                        Ok(Some(existing)) => {
+                            let value = invoice_response_with_replay(&existing, Some(true));
+                            return ok_json(&env, &value);
+                        }
+                        Ok(None) => {}
+                        Err((code, msg)) => return err_json(&env, code, msg),
                     }
                 }
-                return err_json(&env, 500, e.to_string());
             }
             // Return the persisted row (covers a concurrent create winning
             // the insert race with the same order).
@@ -552,15 +585,16 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(Some(persisted)) => match decide_invoice_creation(Some(&persisted), snap) {
                     InvoiceCreateDecision::Conflict(msg) => err_json(&env, 409, msg),
                     _ => {
-                        let mut value = invoice_response(&persisted);
-                        if idempotency_key.is_some() {
-                            if let Some(obj) = value.as_object_mut() {
-                                obj.insert(
-                                    "idempotentReplay".to_string(),
-                                    serde_json::json!(false),
-                                );
-                            }
-                        }
+                        let replay = idempotency_key.is_some().then_some(
+                            insert_result
+                                .meta()
+                                .ok()
+                                .flatten()
+                                .and_then(|m| m.changes)
+                                .unwrap_or(0)
+                                == 0,
+                        );
+                        let value = invoice_response_with_replay(&persisted, replay);
                         ok_json(&env, &value)
                     }
                 },
