@@ -890,9 +890,11 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let rejected = create_invoice(
         State(state.clone()),
         duplicate,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-duplicate-header"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await;
@@ -904,9 +906,11 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let rejected = create_invoice(
         State(state.clone()),
         invalid_bytes,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-invalid-bytes"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await;
@@ -928,9 +932,11 @@ async fn test_axum_invoice_does_not_claim_unbound_second_key() {
     let _ = create_invoice(
         State(state.clone()),
         first_key,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-two-keys"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -944,9 +950,11 @@ async fn test_axum_invoice_does_not_claim_unbound_second_key() {
     let rejected = create_invoice(
         State(state.clone()),
         second_key.clone(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-two-keys"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await;
@@ -955,9 +963,11 @@ async fn test_axum_invoice_does_not_claim_unbound_second_key() {
     let created = create_invoice(
         State(state),
         second_key,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-second-key-new-order"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -981,9 +991,11 @@ async fn test_axum_invoice_replay_survives_policy_becoming_unsweepable() {
     let first = create_invoice(
         State(state.clone()),
         headers.clone(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-unsweepable"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -998,9 +1010,11 @@ async fn test_axum_invoice_replay_survives_policy_becoming_unsweepable() {
     let replay = create_invoice(
         State(state.clone()),
         headers,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-unsweepable"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -1014,9 +1028,11 @@ async fn test_axum_invoice_replay_survives_policy_becoming_unsweepable() {
     let keyless_replay = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-unsweepable"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -1038,9 +1054,11 @@ async fn test_axum_invoice_creation_rejects_dust_before_persisting() {
     let err = create_invoice(
         State(state),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: dust,
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
