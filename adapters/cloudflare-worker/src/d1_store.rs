@@ -190,7 +190,7 @@ pub(crate) async fn attach_idempotency_key(
         .map_err(|e| (500, e.to_string()))?;
     let result = stmt.run().await;
     if let Ok(result) = &result {
-        if result.meta.changes > 0 {
+        if result.meta().ok().flatten().and_then(|m| m.changes).unwrap_or(0) > 0 {
             return Ok(None);
         }
     }
