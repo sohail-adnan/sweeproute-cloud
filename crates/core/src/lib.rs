@@ -27,6 +27,8 @@ pub mod cors;
 pub mod evm;
 pub mod invoice_idempotency;
 pub mod payment_plane;
+#[cfg(test)]
+mod payment_plane_tests;
 pub mod secret_util;
 pub mod webhook_url;
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live SQLite execution test for Cloudflare D1 migrations (0001 + 0002 + 0003_d1_invoice_fee_terms.sql).
+"""Live SQLite execution test for Cloudflare D1 migrations.
 
 Proves at runtime that:
 - `invoices` CHECK rejects unsupported chain IDs (e.g. chain_id=1).
@@ -8,10 +8,14 @@ Proves at runtime that:
 - `fee_policies` trigger rejects equal or decreasing `epoch` and accepts strictly increasing `epoch`.
 - Invoice fee-terms snapshot columns (0003) round-trip, survive a later
   policy change unchanged, and `salt` is unique when present.
+- Webhook confirmation/enqueue is atomic; delivery retries retain the same
+  payload and signature across restart, with leases and successful completion.
 """
 import pathlib
+import re
 import sqlite3
 import sys
+import tempfile
 
 
 def main() -> int:
@@ -21,6 +25,7 @@ def main() -> int:
     sql_0002 = (mig_dir / "0002_d1_payment_plane.sql").read_text(encoding="utf-8")
     sql_0003 = (mig_dir / "0003_d1_invoice_fee_terms.sql").read_text(encoding="utf-8")
     sql_0006 = (mig_dir / "0006_d1_policy_integrity_hardening.sql").read_text(encoding="utf-8")
+    sql_0008 = (mig_dir / "0008_d1_webhook_outbox.sql").read_text(encoding="utf-8")
 
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -28,6 +33,7 @@ def main() -> int:
     conn.executescript(sql_0002)
     conn.executescript(sql_0006)
     conn.executescript(sql_0003)
+    conn.executescript(sql_0008)
 
     # 1. Unsupported chain_id MUST fail CHECK constraint.
     try:
@@ -169,11 +175,155 @@ def main() -> int:
     except sqlite3.IntegrityError:
         pass
 
+    # 6. Webhook confirmation and durable enqueue use the exact production
+    # SQL; failed deliveries retain identical bytes and can retry after restart.
+    watcher_rs = (
+        root / "adapters" / "cloudflare-worker" / "src" / "watcher.rs"
+    ).read_text(encoding="utf-8")
+    outbox_rs = (
+        root / "adapters" / "cloudflare-worker" / "src" / "webhook_outbox.rs"
+    ).read_text(encoding="utf-8")
+    worker_rs = (
+        root / "adapters" / "cloudflare-worker" / "src" / "lib.rs"
+    ).read_text(encoding="utf-8")
+
+    def raw_sql_const(source, name, declaration):
+        match = re.search(
+            rf"{declaration} {name}: &str = r#\"(.*?)\"#;",
+            source,
+            re.S,
+        )
+        assert match, f"{name} SQL constant not found"
+        return match.group(1)
+
+    def bind_sql(sql, *params):
+        return conn.execute(sql, {str(i + 1): value for i, value in enumerate(params)})
+
+    enqueue_sql = raw_sql_const(
+        outbox_rs, "ENQUEUE_WEBHOOK_DELIVERY_SQL", r"pub\(crate\) const"
+    )
+    select_sql = raw_sql_const(outbox_rs, "SELECT_WEBHOOK_DELIVERIES_SQL", "const")
+    claim_sql = raw_sql_const(outbox_rs, "CLAIM_WEBHOOK_DELIVERY_SQL", "const")
+    retry_sql = raw_sql_const(outbox_rs, "RETRY_WEBHOOK_DELIVERY_SQL", "const")
+    delivered_sql = raw_sql_const(outbox_rs, "MARK_WEBHOOK_DELIVERY_SENT_SQL", "const")
+    reconcile_sql = raw_sql_const(
+        watcher_rs, "UPDATE_INVOICE_RECONCILIATION_SQL", "const"
+    )
+    conn.execute(
+        """INSERT INTO invoices
+           (id, chain_id, order_id, deposit_address, recipient, operator_collector,
+            token_address, token_decimals, expected_amount)
+           VALUES ('inv-wh-1', 84532, 'ord-wh-1', '0x4444', '0xa001', '0x09e2',
+                   '0x3333', 6, '50000000')"""
+    )
+    conn.commit()
+    try:
+        with conn:
+            bind_sql(
+                enqueue_sql,
+                "payment.confirmed:rollback",
+                "inv-wh-1",
+                "https://merchant.example/hook",
+                "payment.confirmed",
+                "{}",
+                "t=1700000000,v1=" + "00" * 32,
+                1700000000,
+            )
+            bind_sql(reconcile_sql, "50000000", 6, "invalid-status", "inv-wh-1", "pending")
+        raise AssertionError("failed invoice transition must roll back webhook enqueue")
+    except sqlite3.IntegrityError:
+        pass
+    rollback_status = conn.execute(
+        "SELECT status FROM invoices WHERE id = 'inv-wh-1'"
+    ).fetchone()
+    assert rollback_status == ("pending",), rollback_status
+    rollback_outbox = conn.execute(
+        "SELECT COUNT(*) FROM webhook_deliveries WHERE id = 'payment.confirmed:rollback'"
+    ).fetchone()
+    assert rollback_outbox == (0,), rollback_outbox
+
+    event_id = "payment.confirmed:inv-wh-1"
+    body = '{"eventId":"payment.confirmed:inv-wh-1","event":"payment.confirmed"}'
+    signature = "t=1700000000,v1=" + "ab" * 32
+    with conn:
+        bind_sql(
+            enqueue_sql,
+            event_id,
+            "inv-wh-1",
+            "https://merchant.example/hook",
+            "payment.confirmed",
+            body,
+            signature,
+            1700000000,
+        )
+        bind_sql(reconcile_sql, "50000000", 6, "confirmed", "inv-wh-1", "pending")
+    outbox = conn.execute(
+        """SELECT id, status, attempts, payload_json, signature_header
+           FROM webhook_deliveries WHERE id = ?""",
+        (event_id,),
+    ).fetchone()
+    assert outbox == (event_id, "pending", 0, body, signature), outbox
+    outbox_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(webhook_deliveries)")
+    }
+    assert not any("secret" in column.lower() for column in outbox_columns), outbox_columns
+    bind_sql(
+        enqueue_sql,
+        "payment.confirmed:duplicate",
+        "inv-wh-1",
+        "https://merchant.example/hook",
+        "payment.confirmed",
+        body,
+        signature,
+        1700000000,
+    )
+    assert conn.execute(
+        "SELECT COUNT(*) FROM webhook_deliveries WHERE invoice_id = 'inv-wh-1'"
+    ).fetchone() == (1,), "confirmed invoice must not enqueue a second event"
+    assert bind_sql(select_sql, 1700000000).fetchall()[0][0] == event_id
+
+    claimed = bind_sql(claim_sql, event_id, 1700000300, 1700000000)
+    assert claimed.rowcount == 1, "first webhook worker must claim delivery"
+    duplicate_claim = bind_sql(claim_sql, event_id, 1700000300, 1700000000)
+    assert duplicate_claim.rowcount == 0, "active lease must block duplicate send"
+    bind_sql(retry_sql, event_id, 1700000060)
+    assert bind_sql(select_sql, 1700000059).fetchall() == [], "retry must honor backoff"
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db_path = pathlib.Path(temp_dir) / "webhook-retry.sqlite"
+        conn.commit()
+        disk_conn = sqlite3.connect(db_path)
+        conn.backup(disk_conn)
+        disk_conn.close()
+        conn.close()
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA foreign_keys = ON;")
+        row = conn.execute(
+            "SELECT payload_json, signature_header, attempts FROM webhook_deliveries WHERE id = ?",
+            (event_id,),
+        ).fetchone()
+        assert row == (body, signature, 1), f"retry bytes/attempt not durable: {row}"
+        assert bind_sql(select_sql, 1700000060).fetchall()[0][0] == event_id
+        assert bind_sql(claim_sql, event_id, 1700000360, 1700000060).rowcount == 1
+        assert bind_sql(delivered_sql, event_id, 1700000061).rowcount == 1
+        final = conn.execute(
+            "SELECT status, delivered_at_unix FROM webhook_deliveries WHERE id = ?",
+            (event_id,),
+        ).fetchone()
+        assert final == ("delivered", 1700000061), final
+        assert bind_sql(select_sql, 1700001000).fetchall() == [], "delivered event must not resend"
+        conn.commit()
+        reopened_db = sqlite3.connect(":memory:")
+        conn.backup(reopened_db)
+        conn.close()
+        conn = reopened_db
+    conn.execute("DELETE FROM webhook_deliveries WHERE id = ?", (event_id,))
+    conn.execute("DELETE FROM invoices WHERE id = 'inv-wh-1'")
+    conn.commit()
+
     print("OK: D1 migrations verified against real SQLite (UNIQUE, CHECK, append-only audit, monotonic epoch, persisted invoice fee terms)")
     # 5. P0-2 exactly-once sweep (migration 0003 + production SQL constants
     #    extracted from crates/sweep/src/lib.rs, executed for real).
-    import re
-
     mig_0003 = mig_dir / "0005_d1_sweep_exactly_once.sql"
     if not mig_0003.exists():
         print("FAIL: 0005_d1_sweep_exactly_once.sql missing (confirmed payments never swept)", file=sys.stderr)

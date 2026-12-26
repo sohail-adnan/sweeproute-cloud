@@ -1811,6 +1811,7 @@ dependencies = [
  "hex",
  "secrecy",
  "serde",
+ "serde_json",
  "sha2",
  "sweeproute-core",
  "thiserror 2.0.24",
