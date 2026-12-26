@@ -38,7 +38,12 @@ jobs:
         continue-on-error: true
         env:
           HEALTH_ALERT_SIMULATE_FAIL: ${{ inputs.simulate && '1' || '0' }}
-        run: python3 scripts/health_alert.py | tee health-summary.json
+        # pipefail is load-bearing: without it tee masks the checker's
+        # exit 1 and a down target silently passes (found live 2026-12-26,
+        # run 52000374363: simulated down, no alert issue, job green).
+        run: |
+          set -o pipefail
+          python3 scripts/health_alert.py | tee health-summary.json
       - name: Alert on failure (open or update the one alert issue)
         if: steps.health.outcome == 'failure'
         env:
