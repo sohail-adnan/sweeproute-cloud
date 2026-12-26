@@ -95,7 +95,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 4. **Contract before code.** For each clause: write/keep the clause first,
    then the failing test, then the fix. Do not edit the clause to fit the fix.
 
-### C6. Payment control plane exists `[OPEN]`
+### C6. Payment control plane exists
 - **Ensures:** `C6.E1`: invoice creation, chain watcher (`eth_getLogs`),
   block confirmations, HMAC webhook and unsigned `sweepMany` builder exist
   end-to-end; invoice creation resolves the fee terms exactly once from the
@@ -170,8 +170,16 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   health/predict/fee/calldata → `test_invoice_watcher_webhook_end_to_end`
 - **Failure/Rollback:** `C6.F1`: watcher/RPC failure leaves invoices pending,
   never falsely paid → `test_watcher_failure_never_marks_paid`
+- **Deployed proof (2026-12-26):** the production scheduled path above
+  ran on the deployed testnet Worker at head fbc107a (deploy run
+  51976327383, success): cron confirmed a paid invoice, the sweep split
+  merchant/operator/platform exactly, the HMAC webhook arrived exactly
+  once with a valid signature, and an extra cron run produced no
+  duplicate; C6 is closed on that deployed evidence plus the named
+  tests passing in CI at the exact head, and C8/C9 below stay open
+  until their own deployed proof exists
 
-### C7. Cloudflare persistence is real `[OPEN]`
+### C7. Cloudflare persistence is real
 - **Ensures:** `C7.E1`: D1 (or Hyperdrive) binding is active in
   `wrangler.toml` (not commented), Worker code reads/writes it, cron trigger
   runs the watcher → `ci_wrangler_binding_probe`
@@ -195,7 +203,15 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   factory's RPC either a public HTTPS `[vars]` URL or an attested secret
   of the same name (read secret-first at runtime). Live deploy proof
   still needs Sohail's Cloudflare credentials, real D1 id and deployed
-  testnet factories, so C7 stays open → `ci_wrangler_binding_probe`
+  testnet factories, so C7 stays open was the earlier state; that proof
+  now exists and is recorded here so the clause is closed on evidence,
+  not on hope: Cloudflare deploy run 51976327383 succeeded at head
+  fbc107a on 2026-12-26 with the real D1 binding and five-minute cron
+  active, the deployed Worker cron confirmed a paid testnet invoice,
+  swept the exact merchant/operator/platform split, delivered the
+  signed webhook exactly once with a valid signature, and an extra
+  cron run created no duplicate sweep or webhook
+  → `ci_wrangler_binding_probe`
 
 ### C8. Auth separation and rate limiting `[OPEN]`
 - **Requires:** `C8.R1`: `API_AUTH_TOKEN` never defaults to the admin token;
