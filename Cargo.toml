@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/evm",
+    "crates/sweep",
     "crates/db-postgres",
     "crates/api-http",
     "crates/fee-terms",
