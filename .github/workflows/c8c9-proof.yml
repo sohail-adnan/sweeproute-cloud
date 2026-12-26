@@ -1,0 +1,53 @@
+# C8.E3 deployed auth-separation proof (testnet only, status codes only).
+# Manual dispatch from main with typed confirmation; the
+# cloudflare-testnet environment approval (Sohail) gates secret release.
+# Never runs on pull_request or push. Token values are masked and the
+# proof script prints status codes only, never tokens or bodies.
+name: C8/C9 deployed proof (testnet)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type prove-c8c9-testnet to confirm this dispatch"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c8c9-proof
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    name: c8c9 deployed proof (status codes only)
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'prove-c8c9-testnet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: cloudflare-testnet
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Mask vault tokens (values never printed)
+        env:
+          API_AUTH_TOKEN: ${{ secrets.API_AUTH_TOKEN }}
+          ADMIN_AUTH_TOKEN: ${{ secrets.ADMIN_AUTH_TOKEN }}
+        run: |
+          echo "::add-mask::$API_AUTH_TOKEN"
+          echo "::add-mask::$ADMIN_AUTH_TOKEN"
+          echo "OK: tokens masked by name only"
+
+      - name: C9.I2 migration uniqueness and trigger proof
+        run: python3 scripts/test_c8c9_proof.py
+
+      - name: C8.E3 deployed auth separation (status codes only)
+        env:
+          API_AUTH_TOKEN: ${{ secrets.API_AUTH_TOKEN }}
+          ADMIN_AUTH_TOKEN: ${{ secrets.ADMIN_AUTH_TOKEN }}
+        run: python3 scripts/c8c9_deployed_proof.py

@@ -93,6 +93,9 @@ jobs:
           grep -q -- '--env' scripts/deploy_worker.sh
           grep -q 'SWEEPROUTE_ATTESTED_SECRETS' scripts/deploy_worker.sh
 
+      - name: ci_c8c9_proof_probe
+        run: python3 scripts/test_c8c9_proof.py
+
       - name: ci_d1_migration_integrity_probe
         run: |
           python3 scripts/test_d1_migrations.py

@@ -244,6 +244,14 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   the Worker → `test_rate_limit_enforced`
 - **Forbidden:** API-token holder silently holding admin
   → `test_api_token_never_defaults_to_admin`
+- **Ensures:** `C8.E3`: deployed separation is proven, not only unit
+  tested: an environment-gated (`cloudflare-testnet`, Sohail approval),
+  main-only, manually dispatched job uses the vault `API_AUTH_TOKEN`
+  against the deployed testnet Worker and asserts status codes only
+  (API token on `/admin/policies` is `401`, API token on `/chains` is
+  `200`, admin token on `/chains` is `401`, no token is `401`, the two
+  vault tokens differ); token values are masked and never printed, and
+  the job never runs on pull requests → `ci_c8c9_proof_probe`
 
 ### C9. Dust, epoch, policy honesty `[OPEN]`
 - **Forbidden:** `C9.E1`: calldata builders refuse dust / `minNetAmount = 0`
@@ -262,6 +270,12 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `test_stored_policy_is_consumed`,
   `test_no_policy_default_predict_invoice_calldata_identical`,
   `test_fee_preview_uses_stored_policy_not_caller_fees`
+- **Invariants:** `C9.I2`: D1 migration versions are unique (no
+  duplicate numeric prefix such as two `0006` files, the defect class
+  removed with the PostgreSQL path), every migration applies in order
+  to a fresh SQLite/D1 database, and the epoch-monotonic,
+  epoch-nonnegative and audit append-only triggers reject violations
+  at runtime → `ci_c8c9_proof_probe`
 - **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted
   signer/EIP-712 surface advertised) → `ci_docs_match_code_probe`
 - **Forbidden:** `C9.E4`: outbound webhook senders reject non-HTTPS URLs,
