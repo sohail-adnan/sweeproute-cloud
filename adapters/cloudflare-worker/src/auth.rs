@@ -21,7 +21,6 @@ fn rate_limited(key: &str) -> bool {
     !(global_ok && key_ok)
 }
 use sweeproute_core::evm::parse_address;
-use sweeproute_core::find_chain;
 use worker::*;
 
 pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {

@@ -1,7 +1,7 @@
 //! Portable non-custodial payment control plane primitives shared by server & Cloudflare Worker.
 //! Zero cloud SDK dependencies, zero private keys, strict idempotency & dust/rate-limit guards.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
