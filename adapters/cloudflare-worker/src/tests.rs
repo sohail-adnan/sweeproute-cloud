@@ -57,3 +57,11 @@ fn test_admin_auth_separation_never_api_token() {
         AdminAuth::NotConfigured
     );
 }
+
+#[test]
+fn health_returns_minimal_body_only() {
+    let body = super::health_body();
+    let obj = body.as_object().expect("health body must be a JSON object");
+    assert_eq!(obj.len(), 1);
+    assert_eq!(obj.get("status").and_then(|v| v.as_str()), Some("ok"));
+}

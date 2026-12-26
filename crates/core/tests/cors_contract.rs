@@ -1,8 +1,8 @@
 //! Production-path CORS contract tests (issue #16, CONTRACTS.md C4.R4/C4.E3).
 //!
-//! These exercise `sweeproute_core::cors`, the single decision function both
-//! production adapters call: the axum middleware in `crates/api-http` and the
-//! fetch wrapper in `adapters/cloudflare-worker`.
+//! These exercise `sweeproute_core::cors`, the single decision function the
+//! production adapter calls: the fetch wrapper in `adapters/cloudflare-worker`
+//! (Axum middleware removed under C23).
 
 use sweeproute_core::cors::{CorsAllowlist, CorsDecision};
 

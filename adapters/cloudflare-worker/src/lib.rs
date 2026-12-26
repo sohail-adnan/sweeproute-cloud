@@ -255,11 +255,15 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 }
 
+fn health_body() -> serde_json::Value {
+    serde_json::json!({ "status": "ok" })
+}
+
 async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
-        return ok_json(&env, &serde_json::json!({ "status": "ok" }));
+        return ok_json(&env, &health_body());
     }
 
     // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only

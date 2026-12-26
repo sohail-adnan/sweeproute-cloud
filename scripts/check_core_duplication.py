@@ -122,7 +122,7 @@ for rel, needle in [
 
 # 6. Waiver rows + vocabulary record present.
 std_doc = read("docs/CLOUD-STANDARD-RECORD.md")
-for needle in ["alloy", "tokio", "sqlx", "tower-governor", "WASM waiver",
+for needle in ["alloy", "tokio", "WASM waiver",
                "merchant", "invoice", "operator", "CORE-1", "CORE-9"]:
     if needle not in std_doc:
         errors.append(f"docs/CLOUD-STANDARD-RECORD.md: missing standardization record: {needle}")

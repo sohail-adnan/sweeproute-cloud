@@ -5,5 +5,5 @@
 # Cargo.lock only as sqlx 0.8 optional deps for sqlite/mysql features that
 # are NOT enabled; `cargo tree -i rsa --target all` prints nothing.
 # cargo-deny advisories (graph-aware) passes without these ignores.
-# Revisit on sqlx/worker upgrade; do not add new ignores without that proof.
+# Revisit on worker upgrade; do not add new ignores without that proof.
 ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0459", "RUSTSEC-2023-0071"]

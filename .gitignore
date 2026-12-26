@@ -1,7 +1,6 @@
 /target
 .env
 .env.*
-!.env.example
 .wrangler/
 dist/
 *.log

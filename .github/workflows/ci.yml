@@ -53,7 +53,7 @@ jobs:
 
       - name: ci_static_zero_price_override
         run: |
-          if grep -rnE "price_usd" crates/core/ crates/api-http/ adapters/; then
+          if grep -rnE "price_usd" crates/core/ adapters/; then
             echo "FAIL: caller price_usd override found"
             exit 1
           fi
@@ -80,9 +80,7 @@ jobs:
           test -f adapters/cloudflare-worker/migrations/0004_d1_invoice_idempotency.sql
           grep -rq 'FROM fee_policies' adapters/cloudflare-worker/src/
           grep -q 'sweeproute_fee_terms' adapters/cloudflare-worker/src/lib.rs
-          grep -rq 'sweeproute_fee_terms' crates/api-http/src/
           grep -q 'flat_fee_usd_micros' adapters/cloudflare-worker/migrations/0003_d1_invoice_fee_terms.sql
-          grep -q 'flat_fee_usd_micros' migrations/0003_invoice_fee_terms.sql
           test -f adapters/cloudflare-worker/migrations/0005_d1_sweep_exactly_once.sql
           grep -rq 'run_sweep_cycle' adapters/cloudflare-worker/src/
           grep -q 'submission_unknown' adapters/cloudflare-worker/migrations/0005_d1_sweep_exactly_once.sql
@@ -110,12 +108,14 @@ jobs:
       - name: ci_shared_core_consumption_probe
         run: python3 scripts/check_core_duplication.py
 
+      - name: ci_cloud_only_worker_probe
+        run: python3 scripts/test_cloud_only_worker.py
+
       - name: ci_cargo_test
-        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
+        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep
 
       - name: ci_wasm_and_server_build
         run: |
-          cargo check -p sweeproute-cloud-server
           cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
           cargo check --target wasm32-unknown-unknown -p sweeproute-cloud-core
 
@@ -128,7 +128,7 @@ jobs:
 
       - name: ci_clippy_pedantic
         run: |
-          cargo clippy --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --all-targets -- -D warnings -W clippy::pedantic -A clippy::module_name_repetitions -A clippy::must_use_candidate -A clippy::missing_errors_doc -A clippy::missing_panics_doc -A clippy::cast_possible_truncation -A clippy::cast_sign_loss -A clippy::cast_possible_wrap -A clippy::cast_precision_loss -A clippy::too_many_lines -A clippy::too_many_arguments -A clippy::similar_names -A clippy::many_single_char_names -A clippy::doc_markdown -A clippy::needless_pass_by_value -A clippy::redundant_closure_for_method_calls -A clippy::match_same_arms -A clippy::if_not_else -A clippy::unused_self -A clippy::struct_excessive_bools -A clippy::fn_params_excessive_bools -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic
+          cargo clippy --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep --all-targets -- -D warnings -W clippy::pedantic -A clippy::module_name_repetitions -A clippy::must_use_candidate -A clippy::missing_errors_doc -A clippy::missing_panics_doc -A clippy::cast_possible_truncation -A clippy::cast_sign_loss -A clippy::cast_possible_wrap -A clippy::cast_precision_loss -A clippy::too_many_lines -A clippy::too_many_arguments -A clippy::similar_names -A clippy::many_single_char_names -A clippy::doc_markdown -A clippy::needless_pass_by_value -A clippy::redundant_closure_for_method_calls -A clippy::match_same_arms -A clippy::if_not_else -A clippy::unused_self -A clippy::struct_excessive_bools -A clippy::fn_params_excessive_bools -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic
 
       - name: ci_cargo_audit
         run: |
@@ -138,7 +138,7 @@ jobs:
       - name: ci_coverage_gate
         run: |
           cargo install --locked cargo-llvm-cov
-          cargo llvm-cov --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --fail-under-lines 30 --summary-only
+          cargo llvm-cov --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep --fail-under-lines 30 --summary-only
 
       - name: ci_d1_backup_observability_probe
         run: python3 scripts/observability_probe.py

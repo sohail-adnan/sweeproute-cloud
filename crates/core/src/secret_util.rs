@@ -166,4 +166,15 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn bearer_auth_fails_closed_on_empty_or_wrong_token() {
+        let configured = SecretString::from("expected-token-value".to_string());
+        let empty = SecretString::from(String::new());
+        assert!(constant_time_eq_secret("expected-token-value", &configured));
+        assert!(!constant_time_eq_secret("", &configured));
+        assert!(!constant_time_eq_secret("wrong-token", &configured));
+        assert!(!constant_time_eq_secret("expected-token-value", &empty));
+        assert!(!constant_time_eq_secret("", &empty));
+    }
 }

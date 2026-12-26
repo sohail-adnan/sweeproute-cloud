@@ -490,4 +490,12 @@ mod tests {
             CoreError::OperatorFeeWithoutCollector
         );
     }
+
+    #[test]
+    fn batch_size_cap_and_fee_caps_match_solidity() {
+        assert_eq!(MAX_BATCH_SIZE, 50);
+        assert_eq!(MAX_PLATFORM_FLAT_USD_MICROS, 1_000_000);
+        assert_eq!(MAX_PLATFORM_FEE_BPS, 100);
+        assert_eq!(MAX_OPERATOR_FEE_BPS, 1_500);
+    }
 }

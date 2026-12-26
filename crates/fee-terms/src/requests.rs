@@ -1,5 +1,5 @@
-//! Wire request shapes shared by both production adapters (Axum and
-//! Cloudflare Worker) so the two cannot drift. Caller-supplied fee fields
+//! Wire request shapes for the Cloudflare Worker (Axum adapter removed
+//! under C23). Caller-supplied fee fields
 //! are accepted for wire compatibility and never used: fee terms come
 //! from the stored policy or the launch default only.
 
@@ -288,5 +288,63 @@ mod tests {
             assert!(!msg.contains("at line"));
             assert!(!msg.contains("FeePreviewReq"));
         }
+    }
+
+    #[test]
+    fn request_structs_reject_caller_factory_or_hash_fields_gracefully() {
+        // PredictReq tolerates unknown fields for wire compatibility, but a
+        // caller factory/hash is never read: only chainId + terms survive.
+        let predict_factory = parse_json_body::<PredictReq>(
+            br#"{"chainId":84532,"factory":"0x0000000000000000000000000000000000000001","initCodeHash":"0x00","terms":{"amount":"100","recipient":"0x0000000000000000000000000000000000000002","operatorCollector":"0x0000000000000000000000000000000000000003","orderId":"o1"}}"#,
+        )
+        .expect("predict ignores caller factory/hash fields");
+        assert_eq!(predict_factory.chain_id, 84532);
+
+        let fee_preview_factory = parse_json_body::<FeePreviewReq>(
+            br#"{"chainId":84532,"factory":"0x01","terms":{"recipient":"0x0000000000000000000000000000000000000002","orderId":"o1"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            fee_preview_factory
+                .field_errors
+                .get("factory")
+                .map(String::as_str),
+            Some("unknown field")
+        );
+
+        let sweep_factory =
+            parse_json_body::<SweepReq>(br#"{"chainId":84532,"factory":"0x01","item":{}}"#)
+                .unwrap_err();
+        assert_eq!(
+            sweep_factory
+                .field_errors
+                .get("factory")
+                .map(String::as_str),
+            Some("unknown field")
+        );
+
+        let sweep_many_hash = parse_json_body::<SweepManyReq>(
+            br#"{"chainId":84532,"initCodeHash":"0x01","items":[]}"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            sweep_many_hash
+                .field_errors
+                .get("initCodeHash")
+                .map(String::as_str),
+            Some("unknown field")
+        );
+
+        let create_invoice_factory = parse_json_body::<CreateInvoiceReq>(
+            br#"{"chainId":84532,"factory":"0x01","terms":{"recipient":"0x0000000000000000000000000000000000000002","orderId":"o1"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            create_invoice_factory
+                .field_errors
+                .get("factory")
+                .map(String::as_str),
+            Some("unknown field")
+        );
     }
 }

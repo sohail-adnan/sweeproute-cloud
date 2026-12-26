@@ -66,12 +66,10 @@ list`, names only), which is what the #59 gate checks.
 Not Worker secrets, despite appearing elsewhere — do **not** put these on
 the Worker:
 
-- `ADMIN_API_TOKEN` — read only by the portable server adapter
-  (`adapters/server`), not by the Worker. PR #59's description lists it,
-  but no Worker code reads it; setting it on the Worker would be a spare
-  credential with no purpose. It must still differ from `API_AUTH_TOKEN`
-  wherever the server adapter runs.
-- `DATABASE_URL`, `PORT` — server adapter only.
+- `ADMIN_API_TOKEN` — formerly read by the removed server adapter
+  (deleted under C23), not by the Worker. The Worker uses
+  `ADMIN_AUTH_TOKEN` for `/admin/policies`.
+- `DATABASE_URL`, `PORT` — removed server adapter only (deleted under C23).
   The Worker uses the D1 binding `DB`; there is no database password.
 - Webhook secrets — per-invoice values stored in D1 (`webhook_secret`
   column), generated per merchant/invoice, never an environment variable.
@@ -296,7 +294,7 @@ Sohail puts it himself.
 - [ ] Generate a strong `API_AUTH_TOKEN` and set it with
       `wrangler secret put API_AUTH_TOKEN`; keep the value in his own
       password manager for the step-7 test client. It must differ from
-      any `ADMIN_API_TOKEN` used by the server adapter.
+      `ADMIN_AUTH_TOKEN`.
 - [ ] Decide `ALLOWED_ORIGIN` (exact origins or stay empty).
 - [ ] Approve, in order: this PR merge, then the migration dry-run
       dispatch and the apply/deploy dispatch, each with environment
