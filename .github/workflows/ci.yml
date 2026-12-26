@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Fresh checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # Full history so verify_contracts.py can compare clause IDs
           # against the base revision (clause-deletion protection).
@@ -26,10 +26,16 @@ jobs:
           /tmp/gitleaks dir . --redact=100 --no-banner
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.95.0
+        # SHA of the action's 1.95.0 branch (its action.yml hardcodes 1.95.0).
+        uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+
+      - name: ci_cloudflare_deploy_gate_probe
+        run: |
+          python3 scripts/verify_environment_protection.py --self-test
+          python3 scripts/test_cloudflare_deploy_workflow.py
 
       - name: ci_cargo_deny_licenses
         run: |
