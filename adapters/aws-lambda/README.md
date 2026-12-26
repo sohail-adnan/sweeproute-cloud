@@ -1,5 +1,3 @@
-# AWS Lambda & Azure Functions Failover Adapters
+# Container hosting notes
 
-The shared `sweeproute-api-http` (`axum` Router) and `sweeproute-cloud-server` binary run directly on:
-- **AWS Lambda:** Wrap `build_router(state)` with `lambda_http::run(router)` or run the distroless `Dockerfile` on AWS App Runner / ECS Fargate with **AWS Secrets Manager** + **AWS KMS** implementing `PolicySigner`.
-- **Azure Functions / Container Apps:** Deploy the exact same distroless `Dockerfile` with **Azure Key Vault** implementing `PolicySigner` and **Azure Database for PostgreSQL Flexible Server**.
+The repository provides a Dockerfile for the `sweeproute-cloud-server` Axum binary. It does not include an AWS Lambda or Azure Functions adapter, nor a `PolicySigner`/KMS integration. Container hosting on services such as AWS App Runner, ECS, or Azure Container Apps is a deployment option, not a deployment verified by this repository. Supply the server's required environment settings (`DATABASE_URL`, `ADMIN_API_TOKEN`, and a distinct `API_AUTH_TOKEN`) through the hosting platform's secret store.
