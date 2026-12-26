@@ -548,9 +548,7 @@ impl PgStore {
                             },
                         );
                     }
-                    if let Err(error) = attached {
-                        return Err(error);
-                    }
+                    attached?;
                     return Ok(Err(
                         "Idempotency-Key could not be associated with the existing invoice"
                             .to_string(),
