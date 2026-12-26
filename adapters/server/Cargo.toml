@@ -11,9 +11,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 axum.workspace = true
 sweeproute-api-http = { path = "../../crates/api-http" }
-sweeproute-core = { path = "../../crates/core" }
+sweeproute-core = { package = "sweeproute-cloud-core", path = "../../crates/core" }
 sweeproute-db-postgres = { path = "../../crates/db-postgres" }
-sweeproute-evm = { path = "../../crates/evm" }
 
 [lints]
 workspace = true

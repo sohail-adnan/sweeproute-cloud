@@ -1,20 +1,20 @@
 //! Constant-time secret comparisons, redacted secrets, and HMAC verification
-//! using native `subtle`, `secrecy`, and `zeroize` crates (issue #33, C12.E1).
+//! (issue #33, C14.E1). The HMAC-SHA256 and constant-time primitives are
+//! shared core's (`webhook::sign_webhook` / `webhook::ct_eq`, CORE-4, built
+//! on `subtle`); this module adds only the cloud-side strict header parsing
+//! and `secrecy::SecretString` / `zeroize::Zeroizing` wrapping, so no
+//! money/security primitive is reimplemented in cloud (C12.E5/C13.E1).
 
-use hmac::{Hmac, Mac};
 use secrecy::ExposeSecret;
 
 /// Re-exported so adapters wrap secrets without taking a direct dependency.
 pub use secrecy::SecretString;
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// Constant-time byte-slice equality delegated directly to `subtle::ConstantTimeEq`.
+/// Constant-time byte-slice equality delegated to shared core `ct_eq`
+/// (`subtle::ConstantTimeEq`).
 pub fn constant_time_eq_str(a: &str, b: &str) -> bool {
-    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+    sweeproute_shared_core::webhook::ct_eq(a.as_bytes(), b.as_bytes())
 }
 
 /// Constant-time match of a presented token against a wrapped secret.
@@ -25,22 +25,16 @@ pub fn constant_time_eq_secret(presented: &str, expected: &SecretString) -> bool
     !expected.is_empty() && constant_time_eq_str(presented, expected)
 }
 
-/// Computes `t=<timestamp>,v1=<hex>` HMAC-SHA256 using a redacted `SecretString`
-/// with zeroized intermediate key bytes.
+/// Computes `t=<timestamp>,v1=<hex>` HMAC-SHA256 via shared core
+/// `sign_webhook`, from a redacted `SecretString` with zeroized
+/// intermediate key bytes.
 pub fn sign_webhook_hmac_secret(secret: &SecretString, timestamp: u64, body: &str) -> String {
     let key = Zeroizing::new(secret.expose_secret().as_bytes().to_vec());
-    let Ok(mut mac) = HmacSha256::new_from_slice(&key) else {
-        return String::new();
-    };
-    mac.update(timestamp.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(body.as_bytes());
-    let tag = Zeroizing::new(mac.finalize().into_bytes().to_vec());
-    format!("t={timestamp},v1={}", hex::encode(&*tag))
+    sweeproute_shared_core::webhook::sign_webhook(&key, timestamp, body.as_bytes())
 }
 
 /// Verifies an `X-SweepRoute-Signature` header (`t=<ts>,v1=<hex>`) in constant time
-/// using `subtle::ConstantTimeEq`, rejecting tampered bodies, wrong secrets, malformed
+/// via shared core `ct_eq`, rejecting tampered bodies, wrong secrets, malformed
 /// headers, and timestamps outside `tolerance_secs`.
 pub fn verify_webhook_hmac(
     secret: &SecretString,

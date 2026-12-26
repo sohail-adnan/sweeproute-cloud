@@ -1,20 +1,24 @@
 [package]
-name = "sweeproute-core"
+name = "sweeproute-cloud-core"
+description = "Cloud facade over the shared sweeproute-core crate plus cloud-only domain types. Package renamed from sweeproute-core to end the name collision with the shared crate (CONTRACTS.md C12.R1); the library name below is kept so downstream `sweeproute_core::` imports do not churn against the open train."
+
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "sweeproute_core"
+path = "src/lib.rs"
+
 [dependencies]
 hex.workspace = true
-hmac.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 sha2 = "0.10"
-subtle.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
-url.workspace = true
+sweeproute-shared-core.workspace = true
 
 [lints]
 workspace = true

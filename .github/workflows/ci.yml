@@ -82,16 +82,19 @@ jobs:
             echo "FAIL: stale deleted signer/EIP-712/Private claim found in README.md"
             exit 1
           fi
-          grep -q "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072" adapters/cloudflare-worker/wrangler.toml
-          grep -q "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072" crates/core/src/lib.rs
+          grep -q "pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH" crates/core/src/lib.rs
+
+      - name: ci_shared_core_consumption_probe
+        run: python3 scripts/check_core_duplication.py
 
       - name: ci_cargo_test
-        run: cargo test --locked -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
+        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
 
       - name: ci_wasm_and_server_build
         run: |
           cargo check -p sweeproute-cloud-server
           cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
+          cargo check --target wasm32-unknown-unknown -p sweeproute-cloud-core
 
 
       - name: ci_rust_quality_gate
@@ -102,7 +105,7 @@ jobs:
 
       - name: ci_clippy_pedantic
         run: |
-          cargo clippy --locked -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --all-targets -- -D warnings -W clippy::pedantic -A clippy::module_name_repetitions -A clippy::must_use_candidate -A clippy::missing_errors_doc -A clippy::missing_panics_doc -A clippy::cast_possible_truncation -A clippy::cast_sign_loss -A clippy::cast_possible_wrap -A clippy::cast_precision_loss -A clippy::too_many_lines -A clippy::too_many_arguments -A clippy::similar_names -A clippy::many_single_char_names -A clippy::doc_markdown -A clippy::needless_pass_by_value -A clippy::redundant_closure_for_method_calls -A clippy::match_same_arms -A clippy::if_not_else -A clippy::unused_self -A clippy::struct_excessive_bools -A clippy::fn_params_excessive_bools -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic
+          cargo clippy --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --all-targets -- -D warnings -W clippy::pedantic -A clippy::module_name_repetitions -A clippy::must_use_candidate -A clippy::missing_errors_doc -A clippy::missing_panics_doc -A clippy::cast_possible_truncation -A clippy::cast_sign_loss -A clippy::cast_possible_wrap -A clippy::cast_precision_loss -A clippy::too_many_lines -A clippy::too_many_arguments -A clippy::similar_names -A clippy::many_single_char_names -A clippy::doc_markdown -A clippy::needless_pass_by_value -A clippy::redundant_closure_for_method_calls -A clippy::match_same_arms -A clippy::if_not_else -A clippy::unused_self -A clippy::struct_excessive_bools -A clippy::fn_params_excessive_bools -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic
 
       - name: ci_cargo_audit
         run: |
@@ -112,7 +115,7 @@ jobs:
       - name: ci_coverage_gate
         run: |
           cargo install --locked cargo-llvm-cov
-          cargo llvm-cov --locked -p sweeproute-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --fail-under-lines 30 --summary-only
+          cargo llvm-cov --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --fail-under-lines 30 --summary-only
 
       - name: ci_verify_contract_clauses
         run: python3 scripts/verify_contracts.py --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"

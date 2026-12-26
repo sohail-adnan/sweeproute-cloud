@@ -7,9 +7,9 @@ use axum::{
     Json,
 };
 use serde_json::json;
+use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32};
 use sweeproute_core::find_chain;
 use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
-use sweeproute_evm::{format_eip55, parse_address, parse_bytes32};
 use sweeproute_fee_terms::{build_terms, parse_caller_addresses, BuiltTerms, CallerTerms};
 
 use crate::{ApiError, AppState};
@@ -82,7 +82,7 @@ pub(crate) fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20
             format!("factory not pinned for chainId {chain_id}"),
         )
     })?;
-    parse_address(raw).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+    parse_address(raw).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 pub(crate) fn resolve_pinned_token(
@@ -95,13 +95,14 @@ pub(crate) fn resolve_pinned_token(
             format!("pinned token missing for chainId {chain_id}"),
         )
     })?;
-    let addr =
-        parse_address(addr_str).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let addr = parse_address(addr_str)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((addr, *dec))
 }
 
 pub(crate) fn init_hash(state: &AppState) -> Result<[u8; 32], ApiError> {
-    parse_bytes32(&state.init_code_hash).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+    parse_bytes32(&state.init_code_hash)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// Resolve caller identity fields against the one fee-terms source: look up
