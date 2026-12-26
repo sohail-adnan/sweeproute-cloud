@@ -848,4 +848,30 @@ async fn test_tower_governor_429_isolation_and_body_cap() {
         "first rotating-token requests should pass the limiter"
     );
     assert!(saw_429, "global governor must bound rotating-token floods");
+
+    // Missing and malformed bearer headers share the same unauthenticated
+    // bucket, while an actual presented key retains an isolated bucket.
+    let unauth_app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 2));
+    let request = |authorization: Option<&str>| {
+        let mut builder = Request::builder().uri("/chains");
+        if let Some(value) = authorization {
+            builder = builder.header("authorization", value);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    for authorization in [None, Some("not-bearer api-secret")] {
+        let resp = unauth_app
+            .clone()
+            .oneshot(request(authorization))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let resp = unauth_app.clone().oneshot(request(None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let resp = unauth_app
+        .oneshot(request(Some("Bearer api-secret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }
