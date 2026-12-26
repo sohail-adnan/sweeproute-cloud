@@ -74,6 +74,29 @@ fn invoice_response_with_replay(
     value
 }
 
+fn idempotency_response(
+    env: &Env,
+    invoice: &PersistedInvoiceTerms,
+    stored_fingerprint: Option<&str>,
+    fingerprint: &str,
+) -> Result<Response> {
+    match sweeproute_core::invoice_idempotency::decide_idempotency(stored_fingerprint, fingerprint)
+    {
+        sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
+            let mut value = invoice_response(invoice);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("idempotentReplay".to_string(), serde_json::json!(true));
+            }
+            ok_json(env, &value)
+        }
+        _ => err_json(
+            env,
+            409,
+            "Idempotency-Key already used with a different payload",
+        ),
+    }
+}
+
 mod auth;
 mod validation;
 
@@ -86,6 +109,27 @@ use d1_store::{
     attach_idempotency_key, load_invoice_by_chain_order, load_invoice_by_idempotency_key,
     load_invoice_by_salt, load_policy, InvoiceRow, INVOICE_COLUMNS,
 };
+
+async fn attach_key_or_resolve_race(
+    env: &Env,
+    chain_id: u64,
+    order_id: &str,
+    key: &str,
+    fingerprint: &str,
+    expected_salt: &str,
+) -> Result<Option<Response>> {
+    // attach_idempotency_key itself resolves the race: Ok(None) bound the
+    // key to this invoice; Ok(Some(existing)) is a same-salt, same-
+    // fingerprint replay; Err is a conflict or storage failure.
+    match attach_idempotency_key(env, chain_id, order_id, key, fingerprint, expected_salt).await {
+        Ok(None) => Ok(None),
+        Ok(Some(existing)) => {
+            let value = invoice_response_with_replay(&existing, Some(true));
+            Ok(Some(ok_json(env, &value)?))
+        }
+        Err((code, msg)) => Ok(Some(err_json(env, code, msg)?)),
+    }
+}
 
 /// Resolve caller identity fields against the one fee-terms source: look up
 /// the stored D1 policy and build through the shared builder. Caller fee
@@ -390,20 +434,12 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             if let Some(key) = idempotency_key.as_deref() {
                 match load_invoice_by_idempotency_key(&env, key).await {
                     Ok(Some((existing, stored_fingerprint))) => {
-                        return match sweeproute_core::invoice_idempotency::decide_idempotency(
+                        return idempotency_response(
+                            &env,
+                            &existing,
                             stored_fingerprint.as_deref(),
                             &fingerprint,
-                        ) {
-                            sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay => {
-                                let value = invoice_response_with_replay(&existing, Some(true));
-                                ok_json(&env, &value)
-                            }
-                            _ => err_json(
-                                &env,
-                                409,
-                                "Idempotency-Key already used with a different payload",
-                            ),
-                        };
+                        );
                     }
                     Ok(None) => {}
                     Err((code, msg)) => return err_json(&env, code, msg),
@@ -417,7 +453,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     InvoiceCreateDecision::ReturnExisting => match existing {
                         Some(existing) => {
                             if let Some(key) = idempotency_key.as_deref() {
-                                match attach_idempotency_key(
+                                if let Some(response) = attach_key_or_resolve_race(
                                     &env,
                                     body.chain_id,
                                     &existing.order_id,
@@ -425,15 +461,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                                     &fingerprint,
                                     &existing.salt,
                                 )
-                                .await
+                                .await?
                                 {
-                                    Ok(Some(key_existing)) => {
-                                        let value =
-                                            invoice_response_with_replay(&key_existing, Some(true));
-                                        return ok_json(&env, &value);
-                                    }
-                                    Ok(None) => {}
-                                    Err((code, msg)) => return err_json(&env, code, msg),
+                                    return Ok(response);
                                 }
                             }
                             let replay = idempotency_key.is_some().then_some(true);
@@ -583,6 +613,7 @@ mod watcher;
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
+        console_log!("scheduled watcher skipped: D1 binding unavailable");
         return;
     };
     // Exactly-once sweep phase runs even when no invoice is pending:

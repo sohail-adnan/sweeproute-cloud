@@ -95,6 +95,7 @@ jobs:
         run: |
           python3 scripts/test_d1_migrations.py
           python3 scripts/test_invoice_idempotency_migration.py
+          python3 scripts/test_cloudflare_worker_adapter.py
 
       - name: ci_docs_match_code_probe
         run: |
