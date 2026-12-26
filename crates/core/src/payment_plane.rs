@@ -1,7 +1,7 @@
 //! Portable non-custodial payment control plane primitives shared by server & Cloudflare Worker.
 //! Zero cloud SDK dependencies, zero private keys, strict idempotency & dust/rate-limit guards.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -295,39 +295,11 @@ impl AuditTrail {
     }
 }
 
-/// Fixed-window per-key rate limiter (pure Rust; works identically in Tokio and Workers WASM).
-#[derive(Debug, Clone)]
-pub struct RateLimiter {
-    limit: u32,
-    window_secs: u64,
-    buckets: HashMap<String, (u64, u32)>,
-}
-
-impl RateLimiter {
-    pub fn new(limit: u32, window_secs: u64) -> Self {
-        Self {
-            limit,
-            window_secs: window_secs.max(1),
-            buckets: HashMap::new(),
-        }
-    }
-
-    pub fn allow(&mut self, key: &str, now_secs: u64) -> bool {
-        let window_start = now_secs / self.window_secs;
-        let entry = self
-            .buckets
-            .entry(key.to_string())
-            .or_insert((window_start, 0));
-        if entry.0 != window_start {
-            *entry = (window_start, 0);
-        }
-        if entry.1 >= self.limit {
-            return false;
-        }
-        entry.1 += 1;
-        true
-    }
-}
+/// Fixed-window per-key rate limiter: shared core's policy math
+/// (`ratelimit::RateLimiter`, CORE-8, with stale-bucket eviction),
+/// re-exported so Worker/Axum callers keep one import path. The local
+/// copy is deleted (C12.E5, #63 lane).
+pub use sweeproute_shared_core::ratelimit::RateLimiter;
 
 /// Idempotent payment ledger implementing invoice -> watch -> confirm -> webhook -> exact-once sweep.
 #[derive(Debug, Default)]

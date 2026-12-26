@@ -1,7 +1,26 @@
 //! Bearer auth and pinned factory/token resolution for the Worker.
 
-use sweeproute_core::evm::parse_address;
+use std::cell::RefCell;
+
 use sweeproute_core::find_chain;
+use sweeproute_core::payment_plane::RateLimiter;
+
+thread_local! {
+    /// Best-effort per-isolate rate limit (C8.E2 residual: Cloudflare
+    /// isolates do not share buckets, so this is not a global quota).
+    static RATE_LIMITER: RefCell<RateLimiter> = RefCell::new(RateLimiter::new(120, 60));
+    /// Global per-isolate ceiling so rotating fake tokens cannot mint
+    /// unlimited fresh per-token buckets.
+    static GLOBAL_RATE_LIMITER: RefCell<RateLimiter> = RefCell::new(RateLimiter::new(600, 60));
+}
+
+fn rate_limited(key: &str) -> bool {
+    let now = worker::Date::now().as_millis() / 1000;
+    let global_ok = GLOBAL_RATE_LIMITER.with(|rl| rl.borrow_mut().allow("__global__", now));
+    let key_ok = RATE_LIMITER.with(|rl| rl.borrow_mut().allow(key, now));
+    !(global_ok && key_ok)
+}
+use sweeproute_core::evm::parse_address;
 use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
 use worker::*;
 
@@ -20,6 +39,19 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
         .flatten()
         .unwrap_or_default();
     let token = header.strip_prefix("Bearer ").unwrap_or("");
+    // Bucket by a hash of the presented token; never key on, or compare
+    // against, the secret itself before the constant-time check below.
+    let bucket = {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        (!token.is_empty()).hash(&mut hasher);
+        token.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    };
+    if rate_limited(&bucket) {
+        return Err((429, "rate limit exceeded".to_string()));
+    }
     if !constant_time_eq_secret(token, &expected) {
         return Err((401, "invalid bearer token".to_string()));
     }
