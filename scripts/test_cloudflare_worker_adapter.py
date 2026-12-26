@@ -15,49 +15,22 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def probe_idempotency_update() -> None:
-    source = (ADAPTER / "d1_store.rs").read_text(encoding="utf-8")
-    match = re.search(
-        r'\.prepare\(\s*"(UPDATE invoices SET idempotency_key = .*?)"\s*,?\s*\)',
-        source,
-        re.DOTALL,
-    )
-    require(match is not None, "idempotency attachment SQL missing")
-    sql = re.sub(r"\\\n\s*", " ", match.group(1))
-
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(
-        """
-        CREATE TABLE invoices (
-            chain_id INTEGER NOT NULL,
-            order_id TEXT NOT NULL,
-            idempotency_key TEXT UNIQUE,
-            request_fingerprint TEXT,
-            UNIQUE (chain_id, order_id)
-        );
-        INSERT INTO invoices (chain_id, order_id) VALUES (84532, 'order-a');
-        """
-    )
-    conn.execute(sql, ("key-a", "a" * 64, 84532, "order-a"))
-    require(conn.execute("SELECT changes()").fetchone()[0] == 1, "first key attach must update")
-    conn.execute(sql, ("key-b", "b" * 64, 84532, "order-a"))
-    require(conn.execute("SELECT changes()").fetchone()[0] == 0, "second key attach must be a no-op")
-    row = conn.execute(
-        "SELECT idempotency_key, request_fingerprint FROM invoices"
-    ).fetchone()
-    require(row == ("key-a", "a" * 64), f"existing key was overwritten: {row}")
+def probe_merchant_write_deleted() -> None:
+    # C24.E7: invoice creation is deleted from cloud. No code path may
+    # insert or update invoices here; the merchant POST paths are 410
+    # tombstones in modules.rs, and the operator container owns writes.
+    for name in ("lib.rs", "d1_store.rs"):
+        source = (ADAPTER / name).read_text(encoding="utf-8")
+        require("INSERT INTO invoices" not in source, f"{name} still creates invoices")
+        require(
+            "UPDATE invoices SET idempotency_key" not in source,
+            f"{name} still attaches idempotency keys",
+        )
+    modules = (ADAPTER / "modules.rs").read_text(encoding="utf-8")
+    require("MERCHANT_WRITE_TOMBSTONES" in modules, "410 tombstones missing")
     require(
-        "meta()" in source
-        and "m.changes" in source
-        and "existing.salt.eq_ignore_ascii_case(expected_salt)" in source
-        and "decide_idempotency" in source,
-        "D1 attach must check affected rows and resolve races by salt+fingerprint",
-    )
-    request = (ADAPTER / "lib.rs").read_text(encoding="utf-8")
-    require(
-        "Idempotency-Key already used with a different payload" in source
-        and "idempotency_response(" in request,
-        "zero-row attach must resolve a replay or return conflict",
+        "MERCHANT_WRITE_FROZEN_STATUS: u16 = 410" in modules,
+        "merchant write freeze must stay 410",
     )
 
 
@@ -135,7 +108,7 @@ def probe_watcher_fail_closed() -> None:
 
 def main() -> int:
     try:
-        probe_idempotency_update()
+        probe_merchant_write_deleted()
         probe_outbound_rpc_and_hmac()
         probe_watcher_fail_closed()
     except (AssertionError, sqlite3.Error) as exc:

@@ -119,13 +119,18 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         self.assertNotIn("API_AUTH_TOKEN", variables)
         for method, path in (
             ("GET", "/health"),
-            ("POST", "/calldata/sweep"),
             ("GET", "/v1/invoices"),
-            ("POST", "/v1/invoices"),
             ("GET", "/v1/sweeps"),
         ):
             self.assertIn(f"{method} {path}", plan)
             self.assertIn((method, path), worker_routes(self.worker_source))
+        # C24.E7: merchant write handlers are deleted; their paths are
+        # 410 tombstones in modules.rs, never dispatch arms in lib.rs.
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        for path in ("/predict", "/fee-preview", "/calldata/sweep",
+                     "/calldata/sweep-many", "/v1/invoices"):
+            self.assertIn(f'("POST", "{path}")', modules)
+            self.assertNotIn(("POST", path), worker_routes(self.worker_source))
 
     def test_open_contracts_remain_open_and_stale_limiter_notes_are_gone(self) -> None:
         contracts = (ROOT / "CONTRACTS.md").read_text()

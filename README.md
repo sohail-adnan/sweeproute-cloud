@@ -18,7 +18,8 @@ Non-custodial payment control plane for **SweepRoute** on Cloudflare Workers. Th
 - `CONTRACTS.md` & `scripts/verify_contracts.py` — Rattle contract specification and strict verifier.
 
 ## HTTP Routes
-- **Cloudflare Worker:** public `GET /` and `GET /health`; static admin UI `GET /admin`, `GET /admin.css`, `GET /admin.js`; API-token `GET /chains`; merchant writes frozen `410 Gone` (C24.E6, owner is the self-hosted operator container) `POST /predict`, `POST /fee-preview`, `POST /calldata/sweep`, `POST /calldata/sweep-many`, `POST /v1/invoices`; drain-only merchant reads `GET /v1/sweeps`, `GET /v1/invoices`; admin-token `GET /admin/operators`, `POST /admin/operators`, `GET /admin/policies`, `PUT /admin/policies`, `GET /admin/audit-log`, `GET /admin/deployments`, `PUT /admin/deployments` (C23 admin moved to Worker). The gas-only testnet relayer service lives in `relayer/relayer.py`. Merchant reads and the scheduled handler remain only to drain existing work until their deletion slices; no secret or table is deleted by the freeze slice.
+- **Cloudflare Worker:** public `GET /` and `GET /health`; static admin UI `GET /admin`, `GET /admin.css`, `GET /admin.js`; API-token `GET /chains`; drain-only merchant reads `GET /v1/sweeps`, `GET /v1/invoices`; admin-token `GET /admin/operators`, `POST /admin/operators`, `GET /admin/policies`, `PUT /admin/policies`, `GET /admin/audit-log`, `GET /admin/deployments`, `PUT /admin/deployments` (C23 admin moved to Worker). The gas-only testnet relayer service lives in `relayer/relayer.py`.
+- Merchant write handlers are deleted (C24.E7); their POST paths answer 410 Gone tombstones naming the self-hosted operator container as owner. Merchant reads and the scheduled handler remain only to drain existing work until their deletion slices; no secret or table is deleted by this slice.
 
 ## Verify Locally
 ```bash
