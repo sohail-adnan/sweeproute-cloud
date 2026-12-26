@@ -5,11 +5,17 @@ Modes:
 - default: structural template check (required top-level fields, active D1 binding DB, non-empty
   cron trigger, verified INIT_CODE_HASH matching crates/core/src/lib.rs, all 4 RPC vars declared).
 - --deploy-profile: strict pre-deploy gate invoked by scripts/deploy_worker.sh before wrangler deploy.
-  Rejects placeholder/invalid D1 UUID, malformed or all-zero factories, missing/invalid HTTPS RPC URLs.
-- --self-test: proves --deploy-profile catches bad UUID, bad address, http RPC, wrong hash, empty crons,
-  and placeholder template, while accepting a valid populated deploy config.
+  Rejects placeholder/invalid D1 UUID, malformed or all-zero factories, missing/invalid/obfuscated-host
+  HTTPS RPC and relayer URLs, secrets committed in [vars], and missing secret attestation: the NAMES
+  (never values) of Worker secrets present, supplied via SWEEPROUTE_ATTESTED_SECRETS (deploy_worker.sh
+  fills it from `wrangler secret list`). API_AUTH_TOKEN and RELAYER_AUTH_TOKEN must be attested; an
+  active factory's RPC URL may come from [vars] or from an attested secret of the same name.
+- --self-test: proves --deploy-profile catches bad UUID, bad address, http/obfuscated-host RPC and
+  relayer URLs, wrong hash, empty crons, placeholder template, and missing secret attestation,
+  while accepting a valid populated deploy config with attested secrets.
 """
 import datetime
+import os
 import ipaddress
 import pathlib
 import re
@@ -47,7 +53,28 @@ def load_verified_init_hash() -> str:
     return m.group(1).lower()
 
 
+BLOCKED_TLDS = {
+    "localhost", "local", "localdomain", "internal", "intranet", "corp",
+    "home", "lan", "private", "arpa", "onion", "invalid", "test",
+    "example", "alt",
+}
+LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+
+
+def _numeric_ish_label(label: str) -> bool:
+    if label.startswith(("0x", "0X")):
+        return len(label) > 2 and all(c in "0123456789abcdefABCDEF" for c in label[2:])
+    return label.isdigit()
+
+
 def is_valid_https_url(val: str) -> bool:
+    """Public HTTPS URL only; obfuscated/internal hosts rejected outright.
+
+    Mirrors crates/core/src/webhook_url.rs (shared SSRF policy): trailing-dot
+    hosts, userinfo, percent/non-ASCII hosts, single-label and reserved-TLD
+    names, and shorthand/hex/octal/single-integer IPv4 forms are refused, as
+    are non-global IPs and IPv4-embedding IPv6 forms.
+    """
     if not isinstance(val, str) or val != val.strip() or any(c.isspace() for c in val):
         return False
     try:
@@ -56,14 +83,29 @@ def is_valid_https_url(val: str) -> bool:
     except ValueError:
         return False
     host = u.hostname
-    if u.scheme != "https" or not host or u.username or u.password or "_" in host:
+    if u.scheme != "https" or not host or u.username or u.password:
         return False
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+    if "%" in host or not host.isascii() or host.endswith("."):
         return False
+    host = host.lower()
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return "." in host  # single-label names are internal-only
+        labels = host.split(".")
+        if len(labels) < 2 or not all(LABEL_RE.match(x) for x in labels):
+            return False
+        if labels[-1] in BLOCKED_TLDS or host.endswith(".home.arpa"):
+            return False
+        # Any all-numeric-ish label set is an obfuscated IPv4 (127.1,
+        # 0177.0.0.1, 0x7f.0.0.1, 2130706433): a canonical dotted quad
+        # would have parsed as an IP above.
+        if all(_numeric_ish_label(x) for x in labels):
+            return False
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and (
+        ip.ipv4_mapped is not None or ip.sixtofour is not None or ip.teredo is not None
+    ):
+        return False
     return ip.is_global
 
 
@@ -89,7 +131,8 @@ def is_valid_cron(expr: str) -> bool:
     return True
 
 
-def check_config(text: str, deploy_profile: bool, verified_hash: str) -> list[str]:
+def check_config(text: str, deploy_profile: bool, verified_hash: str,
+                 attested_secrets: frozenset = frozenset()) -> list[str]:
     errors: list[str] = []
     try:
         cfg = tomllib.loads(text)
@@ -176,6 +219,22 @@ def check_config(text: str, deploy_profile: bool, verified_hash: str) -> list[st
         not ADDR_RE.match(usdt.strip()) or usdt.strip().lower() == ZERO_ADDR
     ):
         errors.append(f"invalid BSC_TESTNET_USDT address: {usdt!r}")
+    for key, val in v.items():
+        if isinstance(val, str) and val.strip() and key.endswith(("_TOKEN", "_SECRET", "_KEY")):
+            errors.append(f"[vars] {key} looks like a secret; use `wrangler secret put {key}`, never wrangler.toml")
+    relayer = v.get("RELAYER_URL", "")
+    relayer = relayer.strip() if isinstance(relayer, str) else ""
+    if relayer and not is_valid_https_url(relayer):
+        errors.append("RELAYER_URL must be a valid public https:// URL without credentials or obfuscated/internal host")
+    elif deploy_profile and not relayer:
+        errors.append("deploy-profile: RELAYER_URL is empty (sweeps could never be submitted)")
+    if deploy_profile:
+        for secret_name in ("API_AUTH_TOKEN", "RELAYER_AUTH_TOKEN"):
+            if secret_name not in attested_secrets:
+                errors.append(
+                    f"deploy-profile: secret {secret_name} not attested "
+                    "(set it via `wrangler secret put` and attest names via SWEEPROUTE_ATTESTED_SECRETS)"
+                )
     init_hash = v.get("INIT_CODE_HASH", "").strip() if isinstance(v.get("INIT_CODE_HASH"), str) else ""
     if not HEX32_RE.match(init_hash):
         errors.append(f"invalid INIT_CODE_HASH format: {init_hash!r}")
@@ -202,8 +261,10 @@ def check_config(text: str, deploy_profile: bool, verified_hash: str) -> list[st
             # is only tolerated in the committed template, never at deploy.
             if rpc_val and not is_valid_https_url(rpc_val):
                 errors.append(f"{rpc_key} must be a valid https:// URL without credentials")
-            elif deploy_profile and not rpc_val:
-                errors.append(f"deploy-profile: {fac_key} active but {rpc_key} is empty")
+            elif deploy_profile and not rpc_val and rpc_key not in attested_secrets:
+                errors.append(
+                    f"deploy-profile: {fac_key} active but {rpc_key} is empty and not an attested secret"
+                )
             if deploy_profile and fac_key == "BSC_TESTNET_FACTORY" and not str(
                 v.get("BSC_TESTNET_USDT", "")
             ).strip():
@@ -284,9 +345,39 @@ def self_test(verified_hash: str) -> None:
     ]:
         errs = "\n".join(check_config(mutated, False, verified_hash))
         require(needle in errs, f"missed {label}: {errs}")
-    good = bad_rpc.replace("http://insecure.rpc", "https://sepolia.base.org")
-    good_errs = check_config(good, deploy_profile=True, verified_hash=verified_hash)
+    good = (
+        bad_rpc.replace("http://insecure.rpc", "https://sepolia.base.org")
+        .replace('RELAYER_URL = ""', 'RELAYER_URL = "https://relayer.example.org/submit"')
+    )
+    attested = frozenset({"API_AUTH_TOKEN", "RELAYER_AUTH_TOKEN"})
+    good_errs = check_config(good, deploy_profile=True, verified_hash=verified_hash,
+                             attested_secrets=attested)
     require(not good_errs, f"valid populated config rejected unexpectedly: {good_errs}")
+    # Secret attestation is mandatory at deploy: names only, never values.
+    no_attest = "\n".join(check_config(good, True, verified_hash))
+    require("API_AUTH_TOKEN not attested" in no_attest, f"missed missing API attestation: {no_attest}")
+    require("RELAYER_AUTH_TOKEN not attested" in no_attest, f"missed missing relayer attestation: {no_attest}")
+    # RPC supplied as attested secret instead of a [vars] URL is accepted.
+    rpc_secret = good.replace('BASE_SEPOLIA_RPC_URL = "https://sepolia.base.org"', 'BASE_SEPOLIA_RPC_URL = ""')
+    rpc_secret_errs = check_config(rpc_secret, True, verified_hash,
+                                   attested_secrets=attested | {"BASE_SEPOLIA_RPC_URL"})
+    require(not rpc_secret_errs, f"attested-secret RPC rejected: {rpc_secret_errs}")
+    # Obfuscated / internal hosts and placeholder relayer fail closed.
+    for label, mutated, needle in [
+        ("octal RPC host", good.replace("sepolia.base.org", "0177.0.0.1"), "must be a valid https:// URL"),
+        ("hex RPC host", good.replace("sepolia.base.org", "0x7f.0.0.1"), "must be a valid https:// URL"),
+        ("shorthand RPC host", good.replace("sepolia.base.org", "127.1"), "must be a valid https:// URL"),
+        ("integer RPC host", good.replace("sepolia.base.org", "2130706433"), "must be a valid https:// URL"),
+        ("trailing-dot RPC host", good.replace("sepolia.base.org", "sepolia.base.org."), "must be a valid https:// URL"),
+        ("internal RPC host", good.replace("sepolia.base.org", "metadata.google.internal"), "must be a valid https:// URL"),
+        ("mapped-v6 RPC host", good.replace("https://sepolia.base.org", "https://[::ffff:127.0.0.1]"), "must be a valid https:// URL"),
+        ("empty relayer", good.replace('RELAYER_URL = "https://relayer.example.org/submit"', 'RELAYER_URL = ""'), "RELAYER_URL is empty"),
+        ("obfuscated relayer", good.replace("relayer.example.org", "0177.0.0.1"), "RELAYER_URL must be"),
+        ("http relayer", good.replace("https://relayer.example.org", "http://relayer.example.org"), "RELAYER_URL must be"),
+        ("secret in vars", good.replace('RELAYER_URL =', 'API_AUTH_TOKEN = "x"\nRELAYER_URL ='), "looks like a secret"),
+    ]:
+        errs = "\n".join(check_config(mutated, True, verified_hash, attested_secrets=attested))
+        require(needle in errs, f"missed {label}: {errs}")
     print("[PASS] verify_wrangler_config.py --self-test (tomllib section-aware; UUID/addr/hash/cron/https RPC/deploy-profile all verified)")
 
 
@@ -296,7 +387,13 @@ def main() -> None:
         self_test(verified_hash)
         return
     deploy_profile = "--deploy-profile" in sys.argv
-    errs = check_config(WRANGLER_PATH.read_text(), deploy_profile=deploy_profile, verified_hash=verified_hash)
+    attested = frozenset(
+        name.strip()
+        for name in os.environ.get("SWEEPROUTE_ATTESTED_SECRETS", "").split(",")
+        if name.strip()
+    )
+    errs = check_config(WRANGLER_PATH.read_text(), deploy_profile=deploy_profile,
+                        verified_hash=verified_hash, attested_secrets=attested)
     if errs:
         print("WRANGLER CONFIG CHECK FAILED:")
         for e in errs:

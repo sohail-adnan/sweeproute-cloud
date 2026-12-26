@@ -16,6 +16,7 @@ pub const MAX_BATCH_SIZE: usize = 50;
 pub mod cors;
 pub mod invoice_idempotency;
 pub mod payment_plane;
+pub mod webhook_url;
 
 pub const VERIFIED_INIT_CODE_HASH: &str =
     "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072";

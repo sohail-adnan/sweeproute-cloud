@@ -14,6 +14,11 @@ BASE_SEPOLIA_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_USDT = ""
+# Exactly-once sweep relayer (external gas-only submitter, testnet).
+# Set RELAYER_URL to the relayer HTTPS endpoint and the bearer token via
+# `wrangler secret put RELAYER_AUTH_TOKEN`. Empty = sweep phase skipped,
+# confirmed invoices stay visible unswept (never falsely swept).
+RELAYER_URL = ""
 
 # RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`)
 BASE_RPC_URL = ""
