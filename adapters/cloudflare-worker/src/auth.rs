@@ -1,7 +1,7 @@
 //! Bearer auth and pinned factory/token resolution for the Worker.
 
+use sweeproute_core::evm::parse_address;
 use sweeproute_core::find_chain;
-use sweeproute_evm::parse_address;
 use worker::*;
 
 pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
@@ -44,7 +44,7 @@ pub(crate) fn resolve_factory(
         find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
     let raw = env_non_zero(env, chain.factory_env_var)
         .ok_or_else(|| (503, format!("factory not pinned for chainId {chain_id}")))?;
-    parse_address(&raw).map_err(|e| (500, e))
+    parse_address(&raw).map_err(|e| (500, e.to_string()))
 }
 
 pub(crate) fn resolve_token(
@@ -59,6 +59,6 @@ pub(crate) fn resolve_token(
         env_non_zero(env, "BSC_TESTNET_USDT")
             .ok_or_else(|| (503, format!("pinned token missing for chainId {chain_id}")))?
     };
-    let token = parse_address(&token_str).map_err(|e| (500, e))?;
+    let token = parse_address(&token_str).map_err(|e| (500, e.to_string()))?;
     Ok((token, chain.token_decimals))
 }

@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/core",
-    "crates/evm",
     "crates/sweep",
     "crates/db-postgres",
     "crates/api-http",
@@ -19,10 +18,15 @@ publish = false
 license = "LicenseRef-Proprietary"
 
 [workspace.dependencies]
+# Shared pure core (sweeproute-core repo), consumed ONLY through this
+# alias (CONTRACTS.md C12.R1): cloud's facade crate keeps the library
+# name `sweeproute_core` for import stability, so the shared crate
+# needs a distinct extern name inside it. Exact rev pin, never a
+# floating branch: bump deliberately.
+sweeproute-shared-core = { package = "sweeproute-core", git = "https://github.com/sohail-adnan/sweeproute-core", rev = "6973276c08514d70d8dd02615e8b47ff5c1e1c23" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
-tiny-keccak = { version = "2.0", features = ["keccak"] }
 thiserror = "2"
 url = "2.5.9"
 uuid = { version = "1", features = ["v4", "serde"] }

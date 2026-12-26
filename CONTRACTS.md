@@ -5,7 +5,7 @@
 ---
 
 ## C1. Zero Custody / Zero Signing Keys
-- **Path:** Workspace dependencies, `adapters/cloudflare-worker`, `adapters/server`, `crates/evm`
+- **Path:** Workspace dependencies, `adapters/cloudflare-worker`, `adapters/server`, shared `sweeproute-core` (aliased, see C12)
 - **Requires:**
   - `C1.R1`: Zero private signing key libraries (`k256`), key env vars (`POLICY_SIGNER_KEY`), or signing endpoints (`/admin/policies/sign`) exist anywhere in the workspace → `ci_static_zero_signing_keys`
 - **Ensures:**
@@ -35,11 +35,11 @@
 ---
 
 ## C3. Byte-for-Byte CREATE2 Salt & ABI Parity
-- **Path:** `crates/evm/src/lib.rs` (`derive_salt`, `compute_create2_address`, `encode_sweep_many`)
+- **Path:** shared `sweeproute-core` `evm` module via the `crates/core` facade (`derive_salt`, `compute_create2_address`, `encode_sweep_many_calldata`); local `crates/evm` is deleted (C12)
 - **Requires:**
   - `C3.R1`: Addresses (40 hex), bytes32 (64 hex), and non-empty `orderId` are validated strictly → `rejects_invalid_addresses_and_bytes32`
 - **Ensures:**
-  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072`) → `golden_vector_matches_solidity_byte_for_byte`
+  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (the init-code hash is the final contracts pin carried only by shared core, single source per C12.R1/E2, superseding every earlier cloud pin including cloud PR #60's intermediate value; no hash literal appears in cloud code, config, CI or docs except the one golden assertion in `crates/core/src/evm.rs` tests; salt and calldata bytes are unchanged, the golden deposit address moves with the pin) → `golden_vector_matches_solidity_byte_for_byte`
   - `C3.E2`: Changing `chain_id`, `recipient`, `operator_fee_bps`, or `min_gross_amount` changes the derived salt → `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
 - **Failure / Rollback:** Malformed hex or empty `orderId` returns `Err(String)`. → `test_c3_malformed_hex_and_empty_order_id_err`
 
@@ -269,3 +269,106 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Forbidden:** `C11.E2`: new production `unsafe`, `unwrap`, `expect`, `panic!`, `todo!`, oversized modules or duplicated blocks beyond the frozen ratchet baseline → `ci_rust_quality_gate`
 - **Invariants:** `C11.I1`: quality baseline counts and file-line caps only ratchet down; raising them requires explicit owner approval in the commit message → `ci_rust_quality_gate`
 - **Failure/Rollback:** `C11.F1`: a quality-gate failure blocks merge; fix code or split modules, never weaken the gate to fit the change → `ci_rust_quality_gate`
+
+### C12. Shared pure core is consumed, not duplicated
+- **Path:** `crates/core` facade over the aliased shared-core dependency;
+  `crates/fee-terms` (cloud-only remainder, C12.F1)
+- **Requires:** `C12.R1`: the name collision is resolved both ways, each
+  where it bites: cloud's internal package is renamed
+  `sweeproute-core` → `sweeproute-cloud-core` (an alias alone leaves
+  `cargo -p sweeproute-core` ambiguous between the two packages), while
+  its library name stays `sweeproute_core` and downstream crates alias
+  the renamed package back to `sweeproute-core`, so no downstream import
+  churns against the open #59/#62/#63 train; the shared crate is
+  depended on only through the alias `sweeproute-shared-core`
+  (`package = "sweeproute-core"`, git, exact `rev` pin, never a floating
+  branch) because the facade's own library name would otherwise shadow
+  it. The facade re-exports shared constants/types so downstream
+  crates keep one import path, and no cloud source re-declares the
+  init-code hash, fee caps, chain registry values, SSRF policy, EVM
+  derivation/encoding, or fee-split arithmetic
+  → `ci_shared_core_consumption_probe`, `test_shared_core_pin_is_the_only_hash_source`
+- **Ensures:** `C12.E1`: webhook SSRF validation is the shared core
+  validator (cloud's stricter set, adopted whole by core): the full
+  blocked/allowed vector set, including mapped/compatible embedding
+  forms wrapping a public IPv4, behaves byte-for-byte as before and the
+  local `webhook_url.rs` implementation is deleted
+  → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
+- **Ensures:** `C12.E2`: EVM primitives (address/bytes32 parsing, salt,
+  CREATE2, EIP-55, sweep/sweepMany ABI encoding) come from shared core
+  and local `crates/evm` is deleted; salt and calldata golden bytes are
+  identical to before, while the deposit address follows the final
+  contracts init-code hash pin from core (documented change:
+  `0x886720A2…97AB` under the stale pin → `0xd236E1DC…909E` under the
+  final pin; this supersedes cloud PR #60)
+  → `golden_vector_matches_solidity_byte_for_byte`,
+  `test_shared_core_pin_is_the_only_hash_source`
+- **Ensures:** `C12.E3`: mixed-case addresses must carry a valid EIP-55
+  checksum (documented tightening from core: cloud previously accepted
+  any case); all-lower and all-upper forms remain accepted, and a bad
+  mixed-case checksum is rejected before any salt/calldata is built
+  → `test_eip55_mixed_case_checksum_enforced`
+- **Ensures:** `C12.E4`: `quote_split`, chain registry and fee caps are
+  shared core's; the cloud facade only adapts wire shapes (chain id,
+  decimal-string amounts, serialisable chain view, `FeePolicyConfig`
+  epoch/identity fields). Documented core fixes apply: bps and flat
+  fees round up (Solidity ceiling, so a remainder quote is 1 unit per
+  bps fee higher than the old floor quote) and zero-fee terms (flat 0
+  and platform 0 bps, or an operator collector present with 0 operator
+  bps) are unsweepable, never a successful zero-fee split; golden
+  vectors that divide exactly are unchanged. Consequence, claimed
+  explicitly: the launch default (0 operator bps) no longer creates
+  sweepable invoices naming an operator collector — those need a
+  stored policy with operator bps above zero — and invoice creation
+  checks sweepability before the identity-conflict decision, so a
+  conflicting payload that is also unsweepable is refused `400`, not
+  `409`
+  → `test_core_fee_ceil_and_zero_fee_terms_unsweepable`,
+  `base_usdc_50_dollars_and_bsc_usdt_100_dollars`,
+  `pinned_v1_chains_only_base_and_bsc`
+- **Failure/Rollback:** `C12.F1`: shared core at the pinned revision has
+  no fee-terms resolution API (no `FeePolicyConfig`, stored-policy/default
+  selection, persisted-snapshot rebuild, or volume-tier table), so
+  `crates/fee-terms` and its volume tiers remain cloud-owned on top of
+  the consumed primitives and are not duplicated into core from here;
+  moving them needs a core API first, and until then this clause claims
+  only that the tier table and resolution behaviour are unchanged
+  → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`
+- **Forbidden:** `C12.E5`: webhook HMAC signing, `ct_eq` copies and the
+  rate limiter are not migrated in this change (they conflict with the
+  open #62 SecretString and #63 governor lanes); no second copy of any
+  of them is introduced here → `ci_shared_core_consumption_probe`
+
+### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
+- **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
+  `.github/workflows/ci.yml`
+- **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
+  exact pinned revision as `sweeproute-node`
+  (`6973276c08514d70d8dd02615e8b47ff5c1e1c23` at adoption; core `main`
+  may move ahead, the pin moves only in a coordinated node+cloud bump
+  in paired PRs (core review PASS at this pin), never one side alone,
+  never a floating branch, and a rev skew is a red build → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E1`: money/security logic exists exactly once in
+  shared core (fee math CORE-1, salt/CREATE2/hash pin CORE-2/CORE-7,
+  SSRF CORE-3, webhook signing CORE-4, state vocabulary CORE-5, errors
+  CORE-6, rate-limit policy CORE-8, purity/WASM CORE-9); cloud adapters
+  (Axum/PostgreSQL, Worker/D1) contain no money rules, and the
+  duplication gate is ratchet-zero: any reimplementation of a core
+  symbol outside the facade re-export files fails CI, with no baseline
+  to raise → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E2`: the native-library matrix is recorded in
+  `docs/STANDARDIZATION.md` and matches node or carries an explicit
+  WASM/platform waiver per divergence (alloy, tokio, sqlx-PostgreSQL,
+  tower-governor on Worker); an undocumented divergence is a defect
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E3`: one vocabulary everywhere — merchant (receives
+  net; cloud wire name `recipient`), invoice (one payment obligation;
+  never tenant/project), operator (optional fee collector) — with the
+  mapping and the C12↔CORE-* clause alignment recorded in
+  `docs/STANDARDIZATION.md`; stored wire strings do not change
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `C13.E4`: quality gates stay aligned across repos
+  (rustfmt, clippy pedantic denied, cargo-deny, cargo-audit, contract
+  verifier, duplication gate) including `wasm32-unknown-unknown`
+  checks for the Worker and the cloud facade crate
+  → `ci_wasm_and_server_build`, `ci_rust_quality_gate`

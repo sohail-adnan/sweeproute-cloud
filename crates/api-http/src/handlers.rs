@@ -8,12 +8,12 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_core::invoice_idempotency::validate_idempotency_key;
 use sweeproute_core::{
     find_chain, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
     MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
 };
-use sweeproute_evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
@@ -76,7 +76,7 @@ pub(crate) async fn fee_preview(
         ));
     }
     let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
         None => ZERO_ADDRESS,
     };
     let operator_collector = match body
@@ -84,7 +84,7 @@ pub(crate) async fn fee_preview(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
         None => ZERO_ADDRESS,
     };
     let stored = state
