@@ -149,19 +149,3 @@ pub(crate) fn resolve_factory(
         .ok_or_else(|| (503, format!("factory not pinned for chainId {chain_id}")))?;
     parse_address(&raw).map_err(|e| (500, e.to_string()))
 }
-
-pub(crate) fn resolve_token(
-    env: &Env,
-    chain_id: u64,
-) -> std::result::Result<([u8; 20], u8), (u16, String)> {
-    let chain =
-        find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
-    let token_str = if !chain.token_address.is_empty() {
-        chain.token_address.to_string()
-    } else {
-        env_non_zero(env, "BSC_TESTNET_USDT")
-            .ok_or_else(|| (503, format!("pinned token missing for chainId {chain_id}")))?
-    };
-    let token = parse_address(&token_str).map_err(|e| (500, e.to_string()))?;
-    Ok((token, chain.token_decimals))
-}
