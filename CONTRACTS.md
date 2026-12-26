@@ -5,7 +5,7 @@
 ---
 
 ## C1. Zero Custody / Zero Signing Keys
-- **Path:** Workspace dependencies, `adapters/cloudflare-worker`, `adapters/server`, `crates/evm`
+- **Path:** Workspace dependencies, `adapters/cloudflare-worker`, `adapters/server`, shared `sweeproute-core` (aliased, see C12)
 - **Requires:**
   - `C1.R1`: Zero private signing key libraries (`k256`), key env vars (`POLICY_SIGNER_KEY`), or signing endpoints (`/admin/policies/sign`) exist anywhere in the workspace → `ci_static_zero_signing_keys`
 - **Ensures:**
@@ -35,11 +35,11 @@
 ---
 
 ## C3. Byte-for-Byte CREATE2 Salt & ABI Parity
-- **Path:** `crates/evm/src/lib.rs` (`derive_salt`, `compute_create2_address`, `encode_sweep_many`)
+- **Path:** shared `sweeproute-core` `evm` module via the `crates/core` facade (`derive_salt`, `compute_create2_address`, `encode_sweep_many_calldata`); local `crates/evm` is deleted (C12)
 - **Requires:**
   - `C3.R1`: Addresses (40 hex), bytes32 (64 hex), and non-empty `orderId` are validated strictly → `rejects_invalid_addresses_and_bytes32`
 - **Ensures:**
-  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072`) → `golden_vector_matches_solidity_byte_for_byte`
+  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0x546f5b5cfb1555857b797e65f501e94e08a7437872a57de88f7156b3673493f2`, the final contracts pin carried only by shared core (C12.E2; supersedes the stale `0x676b5e0c…b072` pin and cloud PR #60's intermediate value); salt and calldata bytes are unchanged, the golden deposit address moves with the pin) → `golden_vector_matches_solidity_byte_for_byte`
   - `C3.E2`: Changing `chain_id`, `recipient`, `operator_fee_bps`, or `min_gross_amount` changes the derived salt → `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
 - **Failure / Rollback:** Malformed hex or empty `orderId` returns `Err(String)`. → `test_c3_malformed_hex_and_empty_order_id_err`
 
@@ -269,3 +269,60 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Forbidden:** `C11.E2`: new production `unsafe`, `unwrap`, `expect`, `panic!`, `todo!`, oversized modules or duplicated blocks beyond the frozen ratchet baseline → `ci_rust_quality_gate`
 - **Invariants:** `C11.I1`: quality baseline counts and file-line caps only ratchet down; raising them requires explicit owner approval in the commit message → `ci_rust_quality_gate`
 - **Failure/Rollback:** `C11.F1`: a quality-gate failure blocks merge; fix code or split modules, never weaken the gate to fit the change → `ci_rust_quality_gate`
+
+### C12. Shared pure core is consumed, not duplicated
+- **Path:** `crates/core` facade over the aliased shared-core dependency;
+  `crates/fee-terms` (cloud-only remainder, C12.F1)
+- **Requires:** `C12.R1`: cloud's internal crate keeps the name
+  `sweeproute-core` and depends on the shared crate of the same package
+  name only through the alias `sweeproute-shared-core`
+  (`package = "sweeproute-core"`, git, exact `rev` pin, never a floating
+  branch); the facade re-exports shared constants/types so downstream
+  crates keep one import path, and no cloud source re-declares the
+  init-code hash, fee caps, chain registry values, SSRF policy, EVM
+  derivation/encoding, or fee-split arithmetic
+  → `ci_shared_core_consumption_probe`, `test_shared_core_pin_is_the_only_hash_source`
+- **Ensures:** `C12.E1`: webhook SSRF validation is the shared core
+  validator (cloud's stricter set, adopted whole by core): the full
+  blocked/allowed vector set, including mapped/compatible embedding
+  forms wrapping a public IPv4, behaves byte-for-byte as before and the
+  local `webhook_url.rs` implementation is deleted
+  → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
+- **Ensures:** `C12.E2`: EVM primitives (address/bytes32 parsing, salt,
+  CREATE2, EIP-55, sweep/sweepMany ABI encoding) come from shared core
+  and local `crates/evm` is deleted; salt and calldata golden bytes are
+  identical to before, while the deposit address follows the final
+  contracts init-code hash pin from core (documented change:
+  `0x886720A2…97AB` under the stale pin → `0xd236E1DC…909E` under the
+  final pin; this supersedes cloud PR #60)
+  → `golden_vector_matches_solidity_byte_for_byte`,
+  `test_shared_core_pin_is_the_only_hash_source`
+- **Ensures:** `C12.E3`: mixed-case addresses must carry a valid EIP-55
+  checksum (documented tightening from core: cloud previously accepted
+  any case); all-lower and all-upper forms remain accepted, and a bad
+  mixed-case checksum is rejected before any salt/calldata is built
+  → `test_eip55_mixed_case_checksum_enforced`
+- **Ensures:** `C12.E4`: `quote_split`, chain registry and fee caps are
+  shared core's; the cloud facade only adapts wire shapes (chain id,
+  decimal-string amounts, serialisable chain view, `FeePolicyConfig`
+  epoch/identity fields). Documented core fixes apply: bps and flat
+  fees round up (Solidity ceiling, so a remainder quote is 1 unit per
+  bps fee higher than the old floor quote) and zero-fee terms (flat 0
+  and platform 0 bps, or an operator collector present with 0 operator
+  bps) are unsweepable, never a successful zero-fee split; golden
+  vectors that divide exactly are unchanged
+  → `test_core_fee_ceil_and_zero_fee_terms_unsweepable`,
+  `base_usdc_50_dollars_and_bsc_usdt_100_dollars`,
+  `pinned_v1_chains_only_base_and_bsc`
+- **Failure/Rollback:** `C12.F1`: shared core at the pinned revision has
+  no fee-terms resolution API (no `FeePolicyConfig`, stored-policy/default
+  selection, persisted-snapshot rebuild, or volume-tier table), so
+  `crates/fee-terms` and its volume tiers remain cloud-owned on top of
+  the consumed primitives and are not duplicated into core from here;
+  moving them needs a core API first, and until then this clause claims
+  only that the tier table and resolution behaviour are unchanged
+  → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`
+- **Forbidden:** `C12.E5`: webhook HMAC signing, `ct_eq` copies and the
+  rate limiter are not migrated in this change (they conflict with the
+  open #62 SecretString and #63 governor lanes); no second copy of any
+  of them is introduced here → `ci_shared_core_consumption_probe`
