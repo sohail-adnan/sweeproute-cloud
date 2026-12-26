@@ -91,7 +91,7 @@ Sohail supplies the values because only he can create the resources.
 | `BSC_TESTNET_USDT` | `""` | Pinned testnet USDT token address, only with the BSC testnet factory. |
 | `RELAYER_URL` | `""` | Public HTTPS relayer endpoint (no credentials in the URL). Empty = sweep phase skipped and deploy gate fails. |
 | `BASE_RPC_URL`, `BASE_SEPOLIA_RPC_URL`, `BSC_RPC_URL`, `BSC_TESTNET_RPC_URL` | Declared empty in `[vars]` (since #59) | Public keyless HTTPS URL here, **or** leave empty and set the same name as a Worker secret (section 1b). Never a key-bearing URL here. |
-| D1 `database_id` (binding `DB`, name `sweeproute-cloud`) | `00000000-0000-0000-0000-000000000000` placeholder | Real UUID from `wrangler d1 create sweeproute-cloud`. An identifier, not a secret; committed. |
+| D1 `database_id` (binding `DB`, name `sweeproute-testnet`) | `00000000-0000-0000-0000-000000000000` placeholder | Real UUID from `wrangler d1 create sweeproute-testnet`. An identifier, not a secret; committed. |
 | Cron trigger | `*/5 * * * *` | Already set; the scheduled watcher/sweep handler. |
 | `INIT_CODE_HASH` | Absent on purpose | Never add it: single-sourced from shared `sweeproute-core` (C12.R1); the #59 gate rejects a mirrored literal. |
 
@@ -186,7 +186,7 @@ from section 1a. The gate fails until all of that is true.
    D1 id, all-zero factories, empty `RELAYER_URL` and unattested secret
    names — missing config fails visibly, never silently (issue #5).
 3. **Provision testnet resources (Sohail).** `wrangler d1 create
-   sweeproute-cloud`; commit the real `database_id`, the testnet factory
+   sweeproute-testnet`; commit the real `database_id`, the testnet factory
    address(es), `RELAYER_URL` and any public RPC URLs by PR (plain values
    only, section 1c). Set Worker secrets by `wrangler secret put` for
    `API_AUTH_TOKEN`, `RELAYER_AUTH_TOKEN` and any key-bearing RPC URL.
@@ -276,7 +276,7 @@ Sohail puts it himself.
       prevent-self-review off, deployment branches = selected branches
       with only `main`. The environment gate fails until then; there is
       no fallback approval and no deploy around it.
-- [ ] Run `wrangler d1 create sweeproute-cloud`; give the builder the
+- [ ] Run `wrangler d1 create sweeproute-testnet`; give the builder the
       resulting `database_id` (plain identifier, safe to share) for the
       `wrangler.toml` PR.
 - [ ] Provide the deployed Base Sepolia `SweepFactory` address (and BSC
