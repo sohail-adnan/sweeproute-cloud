@@ -441,3 +441,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_verify_contract_clauses`
 - **Failure/Rollback:** `C17.F1`: weakening either gate, deleting the Done-gate workflow, or removing an OPEN marker without proof at the exact head to make a check pass is a contract failure; restore the gate and the marker, and only an explicit owner-approved removal or weakening marker naming the clause exempts it
   → `ci_verify_contract_clauses`
+
+### C18. Minimal unauthenticated health response (issue #18)
+- **Path:** `crates/api-http/src/handlers.rs`, `adapters/cloudflare-worker/src/lib.rs`
+- **Ensures:** `C18.E1`: unauthenticated `GET /health` (Axum `api-http` and Cloudflare Worker `GET /health` / `GET /`) returns only a minimal `{"status":"ok"}` (or `503` degraded) body with no service/worker names, version, custody, signing-key counts, caps, chain IDs, URLs, factory/RPC details, counts, or error strings; detailed status/chain info remains behind existing bearer auth (`/chains`, `/admin/*`) → `health_returns_minimal_body_only`
