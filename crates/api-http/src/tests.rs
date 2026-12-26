@@ -1016,3 +1016,62 @@ async fn test_authenticated_responses_send_cache_control_no_store() {
         );
     }
 }
+
+#[tokio::test]
+async fn health_returns_minimal_body_only() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 10));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+    let keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["status"]);
+    assert_eq!(body, json!({ "status": "ok" }));
+
+    // Detailed chain/status route is rejected when unauthenticated.
+    let unauth_chains = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_chains.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated detailed route still works.
+    let auth_chains = app
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_chains.status(), StatusCode::OK);
+}
