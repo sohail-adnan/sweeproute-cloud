@@ -223,6 +223,24 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         return err_json(&env, 404, format!("route not found: {}", req.path()));
     }
 
+    // C24.E6 Slice 1: merchant writes are frozen with 410 before
+    // authentication, body parsing, RPC, or D1 access, so no new
+    // merchant work can be created in cloud. Merchant reads and the
+    // scheduled handler remain only to drain existing work.
+    let method_str = match req.method() {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        _ => "",
+    };
+    if modules::merchant_write_frozen(method_str, req.path().as_str()) {
+        return err_json(
+            &env,
+            modules::MERCHANT_WRITE_FROZEN_STATUS,
+            modules::MERCHANT_WRITE_FROZEN_MESSAGE,
+        );
+    }
+
     // Embedded admin UI static assets (C23.E2): public, zero token
     // storage; every admin JSON route below stays admin-token only.
     match (req.method(), req.path().as_str()) {
