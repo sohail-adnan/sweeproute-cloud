@@ -39,7 +39,7 @@
 - **Requires:**
   - `C3.R1`: Addresses (40 hex), bytes32 (64 hex), and non-empty `orderId` are validated strictly → `rejects_invalid_addresses_and_bytes32`
 - **Ensures:**
-  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072`) → `golden_vector_matches_solidity_byte_for_byte`
+  - `C3.E1`: `salt`, `depositAddress`, and `sweepMany()` calldata match `sweeproute-contracts` golden vector byte-for-byte (`INIT_CODE_HASH = 0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8`) → `golden_vector_matches_solidity_byte_for_byte`
   - `C3.E2`: Changing `chain_id`, `recipient`, `operator_fee_bps`, or `min_gross_amount` changes the derived salt → `salt_binds_chain_factory_recipient_operator_fee_and_min_gross`
 - **Failure / Rollback:** Malformed hex or empty `orderId` returns `Err(String)`. → `test_c3_malformed_hex_and_empty_order_id_err`
 

@@ -18,7 +18,7 @@ pub mod invoice_idempotency;
 pub mod payment_plane;
 
 pub const VERIFIED_INIT_CODE_HASH: &str =
-    "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072";
+    "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CoreError {
