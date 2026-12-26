@@ -1,4 +1,4 @@
-use super::*;
+use crate::payment_plane::*;
 use crate::{quote_split, SplitRequest};
 
 fn sample_invoice(id: &str, addr: &str) -> InvoiceRecord {

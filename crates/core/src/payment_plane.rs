@@ -487,6 +487,3 @@ impl PaymentLedger {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod payment_plane_tests;
