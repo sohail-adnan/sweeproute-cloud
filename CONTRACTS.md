@@ -209,9 +209,13 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Ensures:** `C9.E3`: docs/config describe only what exists (no deleted
   signer/EIP-712 surface advertised) → `ci_docs_match_code_probe`
 - **Forbidden:** `C9.E4`: outbound webhook senders reject non-HTTPS URLs,
-  userinfo credentials, trailing-dot internal hosts, shorthand/hex/octal IPv4
-  obfuscations, and private/loopback/link-local/CGNAT/NAT64/6to4/Teredo/IPv4-mapped/IPv4-compatible
-  addresses using the `url` crate with manual redirect handling. Residual:
+  userinfo credentials, trailing-dot internal hosts (including trailing-dot
+  IPv4 quads), single-label and reserved-TLD internal names,
+  shorthand/hex/octal IPv4 obfuscations, and
+  private/loopback/link-local/CGNAT/NAT64/6to4/Teredo/IETF-special
+  (2001::/23) addresses, with IPv4-mapped/IPv4-compatible embedding forms
+  rejected outright even for a public embedded IPv4, using the `url` crate
+  with manual redirect handling. Residual:
   Cloudflare Workers' managed `Fetch` controls DNS resolution and does not
   expose socket-level IP pinning (DNS-rebinding IP pin enforced in
   `sweeproute-node` PR #119) → `test_cloud_webhook_ssrf_blocks_special_ranges_and_http`
