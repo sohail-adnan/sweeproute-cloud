@@ -180,6 +180,9 @@ def main() -> int:
     watcher_rs = (
         root / "adapters" / "cloudflare-worker" / "src" / "watcher.rs"
     ).read_text(encoding="utf-8")
+    outbox_rs = (
+        root / "adapters" / "cloudflare-worker" / "src" / "webhook_outbox.rs"
+    ).read_text(encoding="utf-8")
     worker_rs = (
         root / "adapters" / "cloudflare-worker" / "src" / "lib.rs"
     ).read_text(encoding="utf-8")
@@ -197,12 +200,12 @@ def main() -> int:
         return conn.execute(sql, {str(i + 1): value for i, value in enumerate(params)})
 
     enqueue_sql = raw_sql_const(
-        watcher_rs, "ENQUEUE_WEBHOOK_DELIVERY_SQL", r"pub\(crate\) const"
+        outbox_rs, "ENQUEUE_WEBHOOK_DELIVERY_SQL", r"pub\(crate\) const"
     )
-    select_sql = raw_sql_const(watcher_rs, "SELECT_WEBHOOK_DELIVERIES_SQL", "const")
-    claim_sql = raw_sql_const(watcher_rs, "CLAIM_WEBHOOK_DELIVERY_SQL", "const")
-    retry_sql = raw_sql_const(watcher_rs, "RETRY_WEBHOOK_DELIVERY_SQL", "const")
-    delivered_sql = raw_sql_const(watcher_rs, "MARK_WEBHOOK_DELIVERY_SENT_SQL", "const")
+    select_sql = raw_sql_const(outbox_rs, "SELECT_WEBHOOK_DELIVERIES_SQL", "const")
+    claim_sql = raw_sql_const(outbox_rs, "CLAIM_WEBHOOK_DELIVERY_SQL", "const")
+    retry_sql = raw_sql_const(outbox_rs, "RETRY_WEBHOOK_DELIVERY_SQL", "const")
+    delivered_sql = raw_sql_const(outbox_rs, "MARK_WEBHOOK_DELIVERY_SENT_SQL", "const")
     reconcile_sql = raw_sql_const(
         watcher_rs, "UPDATE_INVOICE_RECONCILIATION_SQL", "const"
     )

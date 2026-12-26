@@ -562,8 +562,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
 
 mod sweep_phase;
 mod watcher;
+mod webhook_outbox;
 
-use watcher::dispatch_webhook_outbox;
+use webhook_outbox::dispatch_webhook_outbox;
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
