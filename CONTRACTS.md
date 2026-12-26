@@ -316,7 +316,13 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   bps fee higher than the old floor quote) and zero-fee terms (flat 0
   and platform 0 bps, or an operator collector present with 0 operator
   bps) are unsweepable, never a successful zero-fee split; golden
-  vectors that divide exactly are unchanged
+  vectors that divide exactly are unchanged. Consequence, claimed
+  explicitly: the launch default (0 operator bps) no longer creates
+  sweepable invoices naming an operator collector — those need a
+  stored policy with operator bps above zero — and invoice creation
+  checks sweepability before the identity-conflict decision, so a
+  conflicting payload that is also unsweepable is refused `400`, not
+  `409`
   → `test_core_fee_ceil_and_zero_fee_terms_unsweepable`,
   `base_usdc_50_dollars_and_bsc_usdt_100_dollars`,
   `pinned_v1_chains_only_base_and_bsc`
