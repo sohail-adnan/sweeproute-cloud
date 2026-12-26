@@ -144,6 +144,7 @@ impl SweepStore for MemStore {
         limit: usize,
     ) -> Result<Vec<ClaimedInvoice>, String> {
         // One lock = the atomic UPDATE ... WHERE confirmed AND unclaimed.
+        tokio::task::yield_now().await;
         let mut g = self.inner.lock().unwrap();
         let ids: Vec<String> = g
             .invoices
@@ -637,6 +638,39 @@ async fn test_restart_after_confirmation_still_sweeps_once() {
     );
     assert_eq!(store.invoice_state("inv1").0, InvState::Swept);
     assert_eq!(store.batches().len(), 1);
+}
+
+#[tokio::test]
+async fn test_restart_after_claim_resumes_same_batch_once() {
+    let store = MemStore::default();
+    store.add_confirmed(invoice("inv1"));
+    let claimed_batch = store.create_claiming_batch(CHAIN, NOW).await.unwrap();
+    assert_eq!(
+        store
+            .claim_confirmed(CHAIN, &claimed_batch.id, 50)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Simulate process death after the atomic claim but before calldata or
+    // submission was persisted; the next scheduled cycle resumes this row.
+    let relayer = FakeRelayer::default();
+    let receipts = FakeReceipts::success();
+    let report = run_sweep_cycle(&store, &relayer, &receipts, &cfg())
+        .await
+        .unwrap();
+
+    assert_eq!(report.claimed_invoices, 0, "existing claim is reused");
+    assert_eq!(report.submitted, 1);
+    assert_eq!(report.confirmed, 1);
+    assert_eq!(store.invoice_state("inv1").0, InvState::Swept);
+    assert_eq!(*relayer.broadcasts.lock().unwrap(), 1);
+    let batches = store.batches();
+    assert_eq!(batches.len(), 1, "restart must not create another batch");
+    assert_eq!(batches[0].id, claimed_batch.id);
+    assert_eq!(batches[0].idempotency_key, claimed_batch.id);
 }
 
 #[tokio::test]

@@ -13,13 +13,17 @@ Run by CI probe `ci_cloudflare_deploy_gate_probe`, together with
 `verify_environment_protection.py --self-test`.
 """
 
+import os
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / ".github/workflows/cloudflare-deploy.yml"
 CI = ROOT / ".github/workflows/ci.yml"
+DEPLOY_WRAPPER = ROOT / "scripts/deploy_worker.sh"
 
 failures = []
 
@@ -30,6 +34,73 @@ def check(condition, label):
     else:
         print(f"  FAIL {label}")
         failures.append(label)
+
+
+def wrapper_fixtures():
+    overrides = [
+        ["--env", "testnet"],
+        ["--env=testnet"],
+        ["-e", "testnet"],
+        ["-e=testnet"],
+        ["-etestnet"],
+        ["--var", "NAME:value"],
+        ["--var=NAME:value"],
+        ["--name", "other-worker"],
+        ["--name=other-worker"],
+        ["--config", "other.toml"],
+        ["--config=other.toml"],
+        ["-c", "other.toml"],
+        ["-c=other.toml"],
+        ["-cother.toml"],
+    ]
+    with tempfile.TemporaryDirectory() as temporary:
+        temp = pathlib.Path(temporary)
+        binary_dir = temp / "bin"
+        binary_dir.mkdir()
+        calls = temp / "wrangler-calls"
+        wrangler = binary_dir / "wrangler"
+        wrangler.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$WRANGLER_CALLS\"\n"
+            "if [ \"$1\" = secret ] && [ \"$2\" = list ]; then\n"
+            "  printf '%s\\n' "
+            "'[{\"name\":\"API_AUTH_TOKEN\"},{\"name\":\"RELAYER_AUTH_TOKEN\"}]'\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        wrangler.chmod(0o755)
+        env = os.environ.copy()
+        env["PATH"] = f"{binary_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["WRANGLER_CALLS"] = str(calls)
+        blocked = True
+        for args in overrides:
+            result = subprocess.run(
+                [str(DEPLOY_WRAPPER), *args],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            blocked = blocked and result.returncode != 0
+            blocked = blocked and "refusing deploy override" in result.stderr
+            blocked = blocked and not calls.exists()
+        check(blocked, "wrapper fixtures reject long, short, and attached override flags")
+
+        env["SWEEPROUTE_ATTESTED_SECRETS"] = "API_AUTH_TOKEN,RELAYER_AUTH_TOKEN"
+        result = subprocess.run(
+            [str(DEPLOY_WRAPPER)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        calls_text = calls.read_text(encoding="utf-8") if calls.exists() else ""
+        check(
+            result.returncode != 0
+            and "secret list" in calls_text
+            and "deploy" not in calls_text,
+            "wrapper fixture fetches Cloudflare secret names despite a caller-supplied list and fails closed",
+        )
 
 
 def main():
@@ -44,6 +115,28 @@ def main():
 
     deploy = code(DEPLOY)
     ci = code(CI)
+
+    shell_input_refs = []
+    in_run_block = False
+    run_indent = 0
+    for line in deploy.splitlines():
+        run_match = re.match(r"^(\s*)run:\s*[|>][-+]?\s*$", line)
+        if run_match:
+            in_run_block = True
+            run_indent = len(run_match.group(1))
+            continue
+        if in_run_block:
+            if line.strip() and len(line) - len(line.lstrip()) <= run_indent:
+                in_run_block = False
+            elif "${{ inputs." in line:
+                shell_input_refs.append(line)
+        inline_run = re.match(r"^\s*run:\s*(?![|>])(.+)$", line)
+        if inline_run and "${{ inputs." in inline_run.group(1):
+            shell_input_refs.append(line)
+    check(
+        not shell_input_refs,
+        "workflow_dispatch inputs are never interpolated into shell source",
+    )
 
     for name, text in (("cloudflare-deploy.yml", deploy), ("ci.yml", ci)):
         uses = re.findall(r"^\s*uses:\s*(\S+)", text, flags=re.MULTILINE)
@@ -147,6 +240,11 @@ def main():
         "continue-on-error" not in deploy,
         "no continue-on-error masking a gate failure",
     )
+    check(
+        "[ -z \"${SWEEPROUTE_ATTESTED_SECRETS:-}\" ]" not in deploy
+        and "wrangler secret list" in deploy,
+        "workflow always attests Worker secret names from Cloudflare",
+    )
 
     smoke = deploy.split("Smoke check - GET /health", 1)[1]
     check(
@@ -161,6 +259,13 @@ def main():
         "health smoke check logs pass/fail only",
     )
     check(
+        'echo "$WORKER_URL"' not in smoke
+        and 'printf "$WORKER_URL"' not in smoke
+        and 'curl --proto \'=https\'' in smoke
+        and "2>/dev/null" in smoke,
+        "health smoke fixture never logs the URL or curl error details",
+    )
+    check(
         "--max-redirs 0" in smoke and "signingKeysHeld" in smoke,
         "health smoke check refuses redirects and checks zero signing keys",
     )
@@ -173,6 +278,8 @@ def main():
         "ci_secret_scan_gitleaks" in ci,
         "CI keeps the identical gitleaks scan gate (C15)",
     )
+
+    wrapper_fixtures()
 
     if failures:
         print(f"[FAIL] {len(failures)} deploy-workflow invariant(s) broken")
