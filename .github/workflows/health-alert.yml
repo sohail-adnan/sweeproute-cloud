@@ -1,0 +1,71 @@
+# Free health alerts for SweepRoute testnet (MVP1). No paid service, no
+# secrets: public health endpoints checked from a GitHub runner.
+#   - any target down  -> open/update ONE alert issue (GitHub notifies the
+#     owner) and fail the job (GitHub failure email).
+#   - all targets up   -> if the alert issue is open, comment "recovered"
+#     and close it.
+# Node health is tailnet-only and cannot be checked from GitHub; it needs
+# the same script on a tailnet host (docs/OBSERVABILITY.md).
+# Test-fire: workflow_dispatch with simulate=true (labelled simulated).
+name: Health alert (testnet)
+
+"on":
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      simulate:
+        description: "Force a simulated failure to test-fire the alert"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: health-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check health endpoints
+        id: health
+        continue-on-error: true
+        env:
+          HEALTH_ALERT_SIMULATE_FAIL: ${{ inputs.simulate && '1' || '0' }}
+        run: python3 scripts/health_alert.py | tee health-summary.json
+      - name: Alert on failure (open or update the one alert issue)
+        if: steps.health.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIMULATED: ${{ inputs.simulate && ' (SIMULATED test-fire)' || '' }}
+        run: |
+          TITLE="[alert] SweepRoute testnet health down"
+          BODY="Health check failed$SIMULATED at $(date -u +%FT%TZ). Summary: $(cat health-summary.json) Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          NUM=$(gh issue list --state open --search "in:title $TITLE" --json number,title \
+            --jq "[.[] | select(.title==\"$TITLE\")][0].number // empty")
+          if [ -n "$NUM" ]; then
+            gh issue comment "$NUM" --body "Still down$SIMULATED at $(date -u +%FT%TZ). Summary: $(cat health-summary.json)"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi
+      - name: Recovery notice (close the alert issue)
+        if: steps.health.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="[alert] SweepRoute testnet health down"
+          NUM=$(gh issue list --state open --search "in:title $TITLE" --json number,title \
+            --jq "[.[] | select(.title==\"$TITLE\")][0].number // empty")
+          if [ -n "$NUM" ]; then
+            gh issue comment "$NUM" --body "Recovered at $(date -u +%FT%TZ). Summary: $(cat health-summary.json)"
+            gh issue close "$NUM" --reason completed
+          fi
+      - name: Fail the job when health is down (failure email)
+        if: steps.health.outcome == 'failure'
+        run: exit 1

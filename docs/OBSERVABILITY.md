@@ -39,6 +39,27 @@ dashboard; alert on repeated cron (watcher) failures.
 - Alert if the newest export is older than 26 hours or the export job
   exits non-zero.
 
+## Wired now (2026-12-26, MVP1 lane D)
+
+- **Health alerts**: `.github/workflows/health-alert.yml` checks cloud +
+  relayer health every 15 minutes (free, no secrets). Down = one deduped
+  `[alert]` GitHub issue opened/updated + failed job (owner email).
+  Recovery = comment + issue closed. Test-fire via workflow_dispatch
+  `simulate=true`. Node health is tailnet-only: run
+  `scripts/health_alert.py` with `HEALTH_ALERT_NODE_URL` set on a
+  tailnet host on a timer (operator approval to schedule).
+- **Backup drill automation**: `.github/workflows/backup-drill.yml`
+  (dispatch only, `drill-testnet` confirm, main only) exports D1,
+  restores into scratch SQLite via `scripts/d1_restore_drill.py`,
+  prints sha256 + row counts only, shreds the export. The
+  `cloudflare-testnet` environment approval gates secret release, so
+  each run needs Sohail's approval; scheduling it unattended needs a
+  separate no-reviewer environment with a least-privilege
+  D1-export-only token (Sohail decision). No export artifact is kept:
+  a kept off-host copy still needs an encrypted destination decision.
+- **Node backup**: CI drill green; live drill still needs Tailscale SSH
+  browser approval (Sohail) or an approved Coolify scheduled task.
+
 ## Alert list (MVP)
 
 | Signal | Source | Action |

@@ -3,13 +3,15 @@
 
 Fail-closed rules (docs/RELAYER-TESTNET.md, cloud PR #73):
 - Bearer RELAYER_AUTH_TOKEN mandatory, constant-time compare.
-- Allowlist only: chainId 84532, to == BASE_SEPOLIA_FACTORY, value "0",
-  calldata selector sweepMany 0xde7b4662, 1..50 items, minNetAmount > 0.
+- Allowlist only: enabled chains (84532 always; 97 only with full BSC config),
+  to == chain's allowlisted factory, value "0", calldata selector sweepMany
+  0xde7b4662, 1..50 items, minNetAmount > 0.
 - Persistent SQLite idempotency: row (key, payload hash, nonce, signed raw
-  tx, tx hash) inserted BEFORE broadcast. Replay of same key+payload returns
-  the same tx hash and at most rebroadcasts the identical signed raw tx
-  (same nonce/hash, cannot double-spend). Same key, different payload = 409.
-- One signer, submissions serialised by a lock; nonce reconciled with
+  tx, tx hash, chain_id) inserted BEFORE broadcast. Replay of same key+payload
+  returns the same tx hash and at most rebroadcasts the identical signed raw tx
+  on that chain's RPC (same nonce/hash, cannot double-spend). Same key,
+  different payload = 409.
+- One signer, submissions serialised by a lock; per-chain nonce reconciled with
   eth_getTransactionCount(pending) and the store.
 - Gas capped; testnet only. Secrets come from env (Coolify vault) only and
   are never logged. Health returns no address/balance detail.
@@ -26,6 +28,8 @@ import time
 import urllib.request
 
 CHAIN_ID = 84532
+BASE_SEPOLIA_CHAIN_ID = 84532
+BSC_TESTNET_CHAIN_ID = 97
 SELECTOR = "0xde7b4662"
 WORDS_PER_ITEM = 10
 MAX_BODY = 64 * 1024
@@ -126,12 +130,21 @@ def rlp(x) -> bytes:
     lb = len(payload).to_bytes((len(payload).bit_length()+7)//8, "big")
     return bytes([0xF7+len(lb)]) + lb + payload
 
-def build_signed_tx(priv, nonce, max_prio, max_fee, gas, to, data: bytes):
-    fields = [CHAIN_ID, nonce, max_prio, max_fee, gas,
+def build_signed_tx(priv, nonce, max_prio, max_fee, gas, to, data: bytes, chain_id: int = CHAIN_ID):
+    fields = [chain_id, nonce, max_prio, max_fee, gas,
               bytes.fromhex(to[2:]), 0, data, []]
     digest = keccak256(b"\x02" + rlp(fields))
     y_parity, r, s = sign_hash(priv, digest)
     raw = b"\x02" + rlp(fields + [y_parity, r, s])
+    return raw, "0x" + keccak256(raw).hex()
+
+def build_signed_legacy_tx(priv, nonce, gas_price, gas, to, data: bytes, chain_id: int):
+    to_bytes = bytes.fromhex(to[2:])
+    signing_fields = [nonce, gas_price, gas, to_bytes, 0, data, chain_id, 0, 0]
+    digest = keccak256(rlp(signing_fields))
+    rec, r, s = sign_hash(priv, digest)
+    v = chain_id * 2 + 35 + (rec & 1)
+    raw = rlp([nonce, gas_price, gas, to_bytes, 0, data, v, r, s])
     return raw, "0x" + keccak256(raw).hex()
 
 # --- config / store ---
@@ -140,10 +153,36 @@ def env(name):
     if not v: raise SystemExit(f"FATAL: {name} required (vault env only)")
     return v
 
+def _is_nonzero_address(addr: str) -> bool:
+    addr_l = addr.lower()
+    if len(addr_l) != 42 or not addr_l.startswith("0x"):
+        return False
+    try:
+        return int(addr_l[2:], 16) != 0
+    except ValueError:
+        return False
+
 class Relayer:
     def __init__(self):
-        self.rpc = env("RELAYER_RPC_URL")
-        self.factory = env("BASE_SEPOLIA_FACTORY").lower()
+        self.chains = {
+            BASE_SEPOLIA_CHAIN_ID: {
+                "rpc": env("RELAYER_RPC_URL"),
+                "factory": env("BASE_SEPOLIA_FACTORY").lower(),
+            }
+        }
+        bsc_enable = os.environ.get("RELAYER_ENABLE_BSC_TESTNET", "").strip()
+        bsc_rpc = os.environ.get("BSC_TESTNET_RPC_URL", "").strip()
+        bsc_factory = os.environ.get("BSC_TESTNET_FACTORY", "").strip()
+        if bsc_enable or bsc_rpc or bsc_factory:
+            if bsc_enable == "0" and not bsc_rpc and not bsc_factory:
+                pass
+            elif bsc_enable == "1" and bsc_rpc and _is_nonzero_address(bsc_factory):
+                self.chains[BSC_TESTNET_CHAIN_ID] = {
+                    "rpc": bsc_rpc,
+                    "factory": bsc_factory.lower(),
+                }
+            else:
+                raise SystemExit("FATAL: partial or invalid BSC testnet config")
         self.token = env("RELAYER_AUTH_TOKEN")
         if len(self.token) < 32: raise SystemExit("FATAL: RELAYER_AUTH_TOKEN too short")
         key = env("RELAYER_PRIVATE_KEY").lower().removeprefix("0x")
@@ -157,13 +196,16 @@ class Relayer:
         self.db.execute("CREATE TABLE IF NOT EXISTS submissions ("
             "idem_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, "
             "nonce INTEGER NOT NULL, raw_tx TEXT NOT NULL, tx_hash TEXT NOT NULL, "
-            "created INTEGER NOT NULL)")
+            "created INTEGER NOT NULL, chain_id INTEGER NOT NULL DEFAULT 84532)")
+        cols = {row[1] for row in self.db.execute("PRAGMA table_info(submissions)").fetchall()}
+        if "chain_id" not in cols:
+            self.db.execute("ALTER TABLE submissions ADD COLUMN chain_id INTEGER NOT NULL DEFAULT 84532")
         self.db.commit()
         self.lock = threading.Lock()
         self.hits = {}  # ip -> [timestamps], small in-memory rate limit
 
-    def rpc_call(self, method, params):
-        req = urllib.request.Request(self.rpc, method="POST",
+    def rpc_call(self, chain_id, method, params):
+        req = urllib.request.Request(self.chains[chain_id]["rpc"], method="POST",
             data=json.dumps({"jsonrpc":"2.0","id":1,"method":method,"params":params}).encode(),
             headers={"Content-Type":"application/json","User-Agent":USER_AGENT})
         with urllib.request.urlopen(req, timeout=20) as resp:
@@ -172,8 +214,11 @@ class Relayer:
         return out["result"]
 
     def validate(self, payload):
-        if payload.get("chainId") != CHAIN_ID: raise ValueError("chainId not allowlisted")
-        if str(payload.get("to","")).lower() != self.factory: raise ValueError("to not allowlisted")
+        chain_id = payload.get("chainId")
+        if not isinstance(chain_id, int) or isinstance(chain_id, bool) or chain_id not in self.chains:
+            raise ValueError("chainId not allowlisted")
+        factory = self.chains[chain_id]["factory"]
+        if str(payload.get("to","")).lower() != factory: raise ValueError("to not allowlisted")
         if str(payload.get("value")) != "0": raise ValueError("value must be 0")
         data = str(payload.get("data","")).lower()
         if not data.startswith(SELECTOR): raise ValueError("only sweepMany selector")
@@ -190,52 +235,67 @@ class Relayer:
 
     def submit(self, payload, idem_key):
         data = self.validate(payload)  # 422 before any store/RPC touch
+        chain_id = payload["chainId"]
+        factory = self.chains[chain_id]["factory"]
         payload_hash = hashlib.sha256(json.dumps(
-            {"chainId":CHAIN_ID,"to":self.factory,"value":"0","data":data},
+            {"chainId":chain_id,"to":factory,"value":"0","data":data},
             sort_keys=True).encode()).hexdigest()
         with self.lock:
-            row = self.db.execute("SELECT payload_hash, raw_tx, tx_hash FROM submissions WHERE idem_key=?",
+            row = self.db.execute("SELECT payload_hash, raw_tx, tx_hash, chain_id FROM submissions WHERE idem_key=?",
                                   (idem_key,)).fetchone()
             if row:
                 if row[0] != payload_hash: return 409, {"error":"idempotency key reused with different payload"}
-                receipt = self.rpc_call("eth_getTransactionReceipt", [row[2]])
+                replay_chain = row[3]
+                if replay_chain not in self.chains: return 502, {"error":"stored chain not enabled; retry after config restore"}
+                receipt = self.rpc_call(replay_chain, "eth_getTransactionReceipt", [row[2]])
                 if receipt is None:
-                    self._broadcast(row[1])  # identical raw tx; same nonce/hash
+                    self._broadcast(replay_chain, row[1])  # identical raw tx; same nonce/hash
                 return 200, {"txHash": row[2]}
             # Pre-broadcast checks; failures here insert nothing (4xx/5xx per class).
             try:
-                est = int(self.rpc_call("eth_estimateGas",
-                    [{"from":self.address,"to":self.factory,"value":"0x0","data":data}]), 16)
+                est = int(self.rpc_call(chain_id, "eth_estimateGas",
+                    [{"from":self.address,"to":factory,"value":"0x0","data":data}]), 16)
             except RuntimeError as exc:
                 if "revert" in str(exc).lower():
                     return 422, {"error":"sweep would revert; nothing broadcast"}
                 raise
             gas = min(int(est*1.25) + 5000, MAX_GAS_LIMIT)
             if est > MAX_GAS_LIMIT: return 422, {"error":"gas estimate over cap"}
-            block = self.rpc_call("eth_getBlockByNumber", ["latest", False])
-            base = int(block.get("baseFeePerGas","0x0"), 16)
-            try: prio = int(self.rpc_call("eth_maxPriorityFeePerGas", []), 16)
-            except Exception: prio = 1_000_000
-            prio = min(prio, 10**9)
-            max_fee = min(2*base + prio, MAX_FEE_WEI)
-            if base + prio > MAX_FEE_WEI: return 502, {"error":"gas price over cap; retry same key"}
-            balance = int(self.rpc_call("eth_getBalance", [self.address, "latest"]), 16)
-            if balance < gas * max_fee: return 422, {"error":"relayer gas balance too low"}
-            pending = int(self.rpc_call("eth_getTransactionCount", [self.address, "pending"]), 16)
-            stored = self.db.execute("SELECT MAX(nonce) FROM submissions").fetchone()[0]
+            if chain_id == BSC_TESTNET_CHAIN_ID:
+                gas_price = int(self.rpc_call(chain_id, "eth_gasPrice", []), 16)
+                if gas_price > MAX_FEE_WEI: return 502, {"error":"gas price over cap; retry same key"}
+                max_cost_per_gas = gas_price
+            else:
+                block = self.rpc_call(chain_id, "eth_getBlockByNumber", ["latest", False])
+                base = int(block.get("baseFeePerGas","0x0"), 16)
+                try: prio = int(self.rpc_call(chain_id, "eth_maxPriorityFeePerGas", []), 16)
+                except Exception: prio = 1_000_000
+                prio = min(prio, 10**9)
+                max_fee = min(2*base + prio, MAX_FEE_WEI)
+                if base + prio > MAX_FEE_WEI: return 502, {"error":"gas price over cap; retry same key"}
+                max_cost_per_gas = max_fee
+            balance = int(self.rpc_call(chain_id, "eth_getBalance", [self.address, "latest"]), 16)
+            if balance < gas * max_cost_per_gas: return 422, {"error":"relayer gas balance too low"}
+            pending = int(self.rpc_call(chain_id, "eth_getTransactionCount", [self.address, "pending"]), 16)
+            stored = self.db.execute("SELECT MAX(nonce) FROM submissions WHERE chain_id=?", (chain_id,)).fetchone()[0]
             nonce = max(pending, (stored+1) if stored is not None else 0)
-            raw, tx_hash = build_signed_tx(self.priv, nonce, prio, max_fee, gas,
-                                           self.factory, bytes.fromhex(data[2:]))
+            if chain_id == BSC_TESTNET_CHAIN_ID:
+                raw, tx_hash = build_signed_legacy_tx(self.priv, nonce, gas_price, gas,
+                                                      factory, bytes.fromhex(data[2:]), chain_id)
+            else:
+                raw, tx_hash = build_signed_tx(self.priv, nonce, prio, max_fee, gas,
+                                               factory, bytes.fromhex(data[2:]), chain_id)
             # Persist BEFORE broadcast: crash/replay can only ever resend this tx.
-            self.db.execute("INSERT INTO submissions VALUES (?,?,?,?,?,?)",
-                            (idem_key, payload_hash, nonce, "0x"+raw.hex(), tx_hash, int(time.time())))
+            self.db.execute(
+                "INSERT INTO submissions (idem_key, payload_hash, nonce, raw_tx, tx_hash, created, chain_id) VALUES (?,?,?,?,?,?,?)",
+                (idem_key, payload_hash, nonce, "0x"+raw.hex(), tx_hash, int(time.time()), chain_id))
             self.db.commit()
-            self._broadcast("0x"+raw.hex())
+            self._broadcast(chain_id, "0x"+raw.hex())
             return 200, {"txHash": tx_hash}
 
-    def _broadcast(self, raw_tx):
+    def _broadcast(self, chain_id, raw_tx):
         try:
-            self.rpc_call("eth_sendRawTransaction", [raw_tx])
+            self.rpc_call(chain_id, "eth_sendRawTransaction", [raw_tx])
         except Exception as exc:
             msg = str(exc).lower()
             if "already known" in msg or "already imported" in msg: return
@@ -254,7 +314,7 @@ def make_handler(rel):
             self.end_headers(); self.wfile.write(raw)
         def do_GET(self):
             if self.path in ("/healthz","/health"):
-                return self._json(200, {"status":"ok","chainId":CHAIN_ID})
+                return self._json(200, {"status":"ok","chainId":CHAIN_ID,"chainIds":sorted(rel.chains.keys())})
             return self._json(404, {"error":"not found"})
         def do_POST(self):
             if self.path != "/submit": return self._json(404, {"error":"not found"})
@@ -287,5 +347,5 @@ def make_handler(rel):
 if __name__ == "__main__":
     rel = Relayer()
     port = int(os.environ.get("PORT","8090"))
-    print(f"sweeproute-relayer-testnet listening :{port} chain {CHAIN_ID}", flush=True)
+    print(f"sweeproute-relayer-testnet listening :{port} chains {sorted(rel.chains.keys())}", flush=True)
     http.server.ThreadingHTTPServer(("0.0.0.0",port), make_handler(rel)).serve_forever()
