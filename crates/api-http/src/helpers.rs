@@ -17,13 +17,7 @@ pub(crate) fn api_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": msg.into() })))
 }
 
-pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
-}
+pub(crate) use sweeproute_core::secret_util::constant_time_eq_str as ct_eq;
 
 pub(crate) fn check_rate_limit(state: &AppState, key: &str) -> Result<(), ApiError> {
     let now = SystemTime::now()
