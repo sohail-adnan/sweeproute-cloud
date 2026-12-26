@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SweepRoute Cloud — Admin Control Plane</title>
+  <link rel="stylesheet" href="/admin.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>SweepRoute</strong>
+      <span class="tag">Cloud Admin</span>
+    </div>
+    <div class="topbar-right">
+      <span id="health-pill" class="pill pill-muted">Checking API...</span>
+      <button id="signout-btn" class="btn btn-ghost btn-sm hidden" type="button">Lock Session</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="auth-gate" class="card narrow">
+      <h1>Admin Console</h1>
+      <p class="muted small">Enter your <code>ADMIN_API_TOKEN</code> to manage operators, bounded fee policies, deployments, and the append-only audit log. The token is kept strictly in memory for this tab only — never stored in browser storage.</p>
+      <form id="auth-form">
+        <label>Admin Bearer Token
+          <input id="admin-token-input" type="password" required autocomplete="off" placeholder="ADMIN_API_TOKEN" />
+        </label>
+        <button class="btn btn-primary" type="submit">Unlock Console</button>
+        <p id="auth-err" class="err"></p>
+      </form>
+    </section>
+
+    <section id="admin-panel" class="hidden">
+      <div class="grid stats">
+        <div class="card stat"><span class="muted">Custody</span><strong id="st-custody">none</strong></div>
+        <div class="card stat"><span class="muted">Signing Keys</span><strong id="st-keys">0</strong></div>
+        <div class="card stat"><span class="muted">Operators</span><strong id="st-operators">0</strong></div>
+        <div class="card stat"><span class="muted">Protocol Caps</span><strong id="st-caps">$1 + 1% / 15%</strong></div>
+      </div>
+
+      <div class="grid two-col">
+        <div class="card">
+          <h3>Create Operator</h3>
+          <form id="operator-form">
+            <label>Operator Name <input name="name" required placeholder="Acme Gateway" /></label>
+            <label>Operator Fee Collector (0x) <input name="operatorCollector" required placeholder="0x..." /></label>
+            <button class="btn btn-primary" type="submit">Add Operator</button>
+            <p id="op-msg" class="muted small wrap"></p>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>Split Preview Calculator</h3>
+          <form id="preview-form">
+            <label>Chain
+              <select name="chainId">
+                <option value="8453">Base Mainnet (USDC · 6 dec)</option>
+                <option value="84532">Base Sepolia (USDC · 6 dec)</option>
+                <option value="56">BSC Mainnet (USDT · 18 dec)</option>
+                <option value="97">BSC Testnet (USDT · 18 dec)</option>
+              </select>
+            </label>
+            <label>Amount (smallest units) <input name="amount" required value="50000000" inputmode="numeric" /></label>
+            <div class="grid three-col">
+              <label>Flat (micros) <input name="flatFeeUsdMicros" type="number" min="0" max="1000000" value="1000000" /></label>
+              <label>Platform (bps) <input name="platformFeeBps" type="number" min="0" max="100" value="100" /></label>
+              <label>Operator (bps) <input name="operatorFeeBps" type="number" min="0" max="1500" value="0" /></label>
+            </div>
+            <label class="checkbox-row"><input name="hasOperator" type="checkbox" /> Include operator collector</label>
+            <button class="btn btn-ghost" type="submit">Preview Split</button>
+            <p id="preview-msg" class="muted small mono wrap"></p>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Fee Policy Management <span class="muted small">(Monotonic epoch · server-enforced caps)</span></h3>
+        <form id="policy-form">
+          <div class="grid two-col">
+            <label>Chain
+              <select name="chainId">
+                <option value="8453">Base Mainnet (8453)</option>
+                <option value="84532">Base Sepolia (84532)</option>
+                <option value="56">BSC Mainnet (56)</option>
+                <option value="97">BSC Testnet (97)</option>
+              </select>
+            </label>
+            <label>Operator Collector (0x) <input name="operatorCollector" required value="0x0000000000000000000000000000000000000000" /></label>
+            <label>Recipient Filter (0x, optional) <input name="recipient" value="0x0000000000000000000000000000000000000000" /></label>
+            <label>Reason (audit log) <input name="reason" placeholder="Volume discount tier" /></label>
+          </div>
+          <div class="grid four-col">
+            <label>Flat (0–1000000 micros) <input name="flatFeeUsdMicros" type="number" min="0" max="1000000" value="1000000" /></label>
+            <label>Platform (0–100 bps) <input name="platformFeeBps" type="number" min="0" max="100" value="100" /></label>
+            <label>Operator (0–1500 bps) <input name="operatorFeeBps" type="number" min="0" max="1500" value="0" /></label>
+            <label>Epoch (strictly increasing) <input name="epoch" type="number" min="1" value="1" /></label>
+          </div>
+          <div class="btn-row">
+            <button id="policy-load-btn" class="btn btn-ghost" type="button">Load Current</button>
+            <button class="btn btn-primary" type="submit">Save Policy</button>
+          </div>
+          <p id="policy-msg" class="muted small wrap"></p>
+        </form>
+      </div>
+
+      <div class="grid two-col">
+        <div class="card">
+          <h3>Operators</h3>
+          <div id="operators-list" class="list muted">No operators yet.</div>
+        </div>
+        <div class="card">
+          <h3>Pinned Factory Deployments</h3>
+          <div id="deployments-list" class="list muted">No deployments recorded.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Append-Only Audit Log</h3>
+          <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+        </div>
+        <div id="audit-list" class="list muted">No audit entries yet.</div>
+      </div>
+    </section>
+  </main>
+  <script src="/admin.js"></script>
+</body>
+</html>

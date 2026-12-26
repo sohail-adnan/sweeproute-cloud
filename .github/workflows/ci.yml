@@ -108,8 +108,25 @@ jobs:
       - name: ci_shared_core_consumption_probe
         run: python3 scripts/check_core_duplication.py
 
+      - name: ci_c23_cloud_worker_only_probe
+        run: |
+          test ! -e crates/api-http
+          test ! -e crates/db-postgres
+          test ! -e adapters/server
+          test ! -e migrations
+          test ! -e Dockerfile
+          if grep -nE '^(axum|tower|tower-http|governor|tower_governor|sqlx) =' Cargo.toml; then
+            echo "FAIL: duplicate Axum/Postgres dependency returned (C23)"
+            exit 1
+          fi
+          grep -q '/admin/operators' adapters/cloudflare-worker/src/admin.rs
+          grep -q '/admin/deployments' adapters/cloudflare-worker/src/admin.rs
+          grep -q '/admin/audit-log' adapters/cloudflare-worker/src/admin.rs
+          test -f adapters/cloudflare-worker/migrations/0012_d1_factory_deployments.sql
+          echo "OK: cloud is Worker only, admin on Worker (C23)"
+
       - name: ci_cargo_test
-        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep
+        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-cf-worker
 
       - name: ci_wasm_and_server_build
         run: |

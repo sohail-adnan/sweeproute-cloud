@@ -59,7 +59,7 @@ class RepositoryDocsMatchCode(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.readme = (ROOT / "README.md").read_text()
-        cls.worker_source = (ROOT / "adapters/cloudflare-worker/src/lib.rs").read_text()
+        cls.worker_source = (ROOT / "adapters/cloudflare-worker/src/lib.rs").read_text() + (ROOT / "adapters/cloudflare-worker/src/admin.rs").read_text()
         cls.worker_auth = (ROOT / "adapters/cloudflare-worker/src/auth.rs").read_text()
         cls.test_plan = (ROOT / "docs/CLOUDFLARE-TEST-PLAN.md").read_text()
         cls.wrangler_text = (ROOT / "adapters/cloudflare-worker/wrangler.toml").read_text()

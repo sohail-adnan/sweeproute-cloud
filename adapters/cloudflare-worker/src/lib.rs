@@ -105,6 +105,7 @@ fn idempotency_response(
     }
 }
 
+mod admin;
 mod auth;
 mod validation;
 
@@ -268,6 +269,21 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         return ok_json(&env, &health_body());
     }
 
+    // Embedded admin UI static assets (C23.E2): public, zero token
+    // storage; every admin JSON route below stays admin-token only.
+    match (req.method(), req.path().as_str()) {
+        (Method::Get, "/admin") => {
+            return admin::static_asset("text/html; charset=utf-8", admin::ADMIN_HTML)
+        }
+        (Method::Get, "/admin.css") => {
+            return admin::static_asset("text/css; charset=utf-8", admin::ADMIN_CSS)
+        }
+        (Method::Get, "/admin.js") => {
+            return admin::static_asset("application/javascript; charset=utf-8", admin::ADMIN_JS)
+        }
+        _ => {}
+    }
+
     // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
     // (C22.E2); every other authenticated route uses API_AUTH_TOKEN.
     let auth_result = if req.path().starts_with("/admin/") {
@@ -277,6 +293,12 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     };
     if let Err((code, msg)) = auth_result {
         return err_json(&env, code, msg);
+    }
+
+    // Admin operators/audit/deployments (C23.E2) live in admin.rs;
+    // admin policies stay here with the fee-terms resolution.
+    if let Some(resp) = admin::handle_admin_route(&mut req, &env).await? {
+        return Ok(resp);
     }
 
     match (req.method(), req.path().as_str()) {
