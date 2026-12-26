@@ -115,7 +115,7 @@ jobs:
           test ! -e adapters/server
           test ! -e migrations
           test ! -e Dockerfile
-          if grep -nE '^(axum|tower|tower-http|governor|tower_governor|sqlx) =' Cargo.toml; then
+          if grep -rnE '^(axum|tower|tower-http|governor|tower_governor|sqlx)(\.| =)' --include='Cargo.toml' .; then
             echo "FAIL: duplicate Axum/Postgres dependency returned (C23)"
             exit 1
           fi

@@ -81,6 +81,17 @@ pub(crate) async fn create_operator(
     // Deterministic id from the unique collector: no uuid dependency in
     // the Worker, and a duplicate create conflicts instead of duplicating.
     let id = operator_collector.to_ascii_lowercase();
+    // Duplicate is a 409 conflict; genuine storage failure stays 500.
+    let existing = db
+        .prepare("SELECT id FROM operators WHERE id = ?1 OR lower(operator_collector) = lower(?2)")
+        .bind(&[id.clone().into(), operator_collector.into()])
+        .map_err(|e| (500, e.to_string()))?
+        .first::<serde_json::Value>(None)
+        .await
+        .map_err(|e| (500, e.to_string()))?;
+    if existing.is_some() {
+        return Err((409, "operator already exists".to_string()));
+    }
     let stmt = db
         .prepare(format!(
             "INSERT INTO operators (id, name, operator_collector) VALUES (?1, ?2, ?3) \
@@ -90,12 +101,7 @@ pub(crate) async fn create_operator(
         .map_err(|e| (500, e.to_string()))?;
     stmt.first::<OperatorRecord>(None)
         .await
-        .map_err(|_| {
-            (
-                409,
-                "operator already exists or storage failure".to_string(),
-            )
-        })?
+        .map_err(|e| (500, e.to_string()))?
         .ok_or_else(|| (500, "operator insert returned no row".to_string()))
 }
 
@@ -183,13 +189,31 @@ pub(crate) fn validate_deployment(
         return Err(("factoryAddress", "factoryAddress cannot be zero".into()));
     }
     rec.factory_address = format_eip55(&factory);
-    parse_bytes32(&rec.init_code_hash).map_err(|e| ("initCodeHash", e.to_string()))?;
+    let hash = parse_bytes32(&rec.init_code_hash).map_err(|e| ("initCodeHash", e.to_string()))?;
+    if hash == [0u8; 32] {
+        return Err(("initCodeHash", "initCodeHash cannot be zero".into()));
+    }
+    rec.init_code_hash = format!(
+        "0x{}",
+        hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
     let signer =
         parse_address(&rec.fee_policy_signer).map_err(|e| ("feePolicySigner", e.to_string()))?;
+    if signer == ZERO_ADDRESS {
+        return Err(("feePolicySigner", "feePolicySigner cannot be zero".into()));
+    }
     rec.fee_policy_signer = format_eip55(&signer);
     let collector =
         parse_address(&rec.platform_collector).map_err(|e| ("platformCollector", e.to_string()))?;
+    if collector == ZERO_ADDRESS {
+        return Err((
+            "platformCollector",
+            "platformCollector cannot be zero".into(),
+        ));
+    }
     rec.platform_collector = format_eip55(&collector);
+    // deployed_at is server-assigned in D1, never caller-supplied.
+    rec.deployed_at = None;
     Ok(rec)
 }
 
@@ -211,7 +235,7 @@ pub(crate) async fn list_deployments(
 pub(crate) async fn upsert_deployment(
     env: &Env,
     rec: &FactoryDeploymentRecord,
-) -> std::result::Result<(), (u16, String)> {
+) -> std::result::Result<FactoryDeploymentRecord, (u16, String)> {
     let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
     let stmt = db
         .prepare(
@@ -234,7 +258,12 @@ pub(crate) async fn upsert_deployment(
         ])
         .map_err(|e| (500, e.to_string()))?;
     stmt.run().await.map_err(|e| (500, e.to_string()))?;
-    Ok(())
+    // Return the stored row so deployedAt is the server-assigned value.
+    list_deployments(env)
+        .await?
+        .into_iter()
+        .find(|d| d.chain_id == rec.chain_id)
+        .ok_or_else(|| (500, "deployment upsert did not persist".to_string()))
 }
 
 /// Dispatch admin operators/audit/deployments routes. Returns `None`
@@ -268,11 +297,24 @@ pub(crate) async fn handle_admin_route(
             }
         }
         (Method::Get, "/admin/audit-log") => {
-            let limit = req.url().ok().and_then(|u| {
+            let raw_limit = req.url().ok().and_then(|u| {
                 u.query_pairs()
                     .find(|(k, _)| k == "limit")
-                    .and_then(|(_, v)| v.parse::<i64>().ok())
+                    .map(|(_, v)| v.into_owned())
             });
+            let limit = match raw_limit.as_deref() {
+                None => None,
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) => Some(n),
+                    Err(_) => {
+                        return Ok(Some(crate::validation::err_field_json(
+                            env,
+                            "limit",
+                            "limit must be an integer",
+                        )?))
+                    }
+                },
+            };
             match list_audit_log(env, clamp_audit_limit(limit)).await {
                 Ok(logs) => crate::ok_json(env, &serde_json::json!({ "auditLogs": logs })),
                 Err((code, msg)) => crate::err_json(env, code, msg),
@@ -295,9 +337,9 @@ pub(crate) async fn handle_admin_route(
                 }
             };
             match upsert_deployment(env, &rec).await {
-                Ok(()) => crate::ok_json(
+                Ok(stored) => crate::ok_json(
                     env,
-                    &serde_json::json!({ "status": "updated", "deployment": rec }),
+                    &serde_json::json!({ "status": "updated", "deployment": stored }),
                 ),
                 Err((code, msg)) => crate::err_json(env, code, msg),
             }

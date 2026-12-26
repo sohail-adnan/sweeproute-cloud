@@ -95,14 +95,10 @@
     const pill = document.getElementById("health-pill");
     try {
       const h = await api("/health");
-      pill.textContent = `API ok · custody: ${h.custody}`;
+      pill.textContent = `API ${h.status}`;
       pill.className = "pill pill-ok";
-      document.getElementById("st-custody").textContent = String(h.custody || "none");
-      document.getElementById("st-keys").textContent = String(h.signingKeysHeld ?? 0);
-      if (h.caps) {
-        document.getElementById("st-caps").textContent =
-          `$${(h.caps.maxPlatformFlatUsdMicros / 1000000).toFixed(2)} + ${(h.caps.maxPlatformFeeBps / 100).toFixed(2)}% / ${(h.caps.maxOperatorFeeBps / 100).toFixed(0)}%`;
-      }
+      document.getElementById("st-mode").textContent = "none";
+      document.getElementById("st-keys").textContent = "0";
     } catch {
       pill.textContent = "API unavailable";
       pill.className = "pill pill-warn";
@@ -205,25 +201,6 @@
     }
   });
 
-  document.getElementById("preview-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const msg = document.getElementById("preview-msg");
-    const fd = Object.fromEntries(new FormData(e.target).entries());
-    try {
-      const body = {
-        chainId: Number(fd.chainId),
-        amount: fd.amount.trim(),
-        hasOperator: Boolean(e.target.elements.hasOperator.checked),
-        flatFeeUsdMicros: Number(fd.flatFeeUsdMicros),
-        platformFeeBps: Number(fd.platformFeeBps),
-        operatorFeeBps: Number(fd.operatorFeeBps),
-      };
-      const q = await api("/fee-preview", { method: "POST", body: JSON.stringify(body) });
-      msg.textContent = `sweepable=${q.sweepable} | platform=${q.platformFee} | operator=${q.operatorFee} | net=${q.netAmount}`;
-    } catch (ex) {
-      msg.textContent = ex.message;
-    }
-  });
 
   refreshHealth();
 })();

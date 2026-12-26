@@ -175,26 +175,42 @@ fn test_c23_cloud_workspace_has_no_axum_postgres_duplicate() {
     assert!(lib.contains("handle_admin_route"));
 }
 
-// ---- C23 ported proof tests: same rules, Worker adapter only ----
-// The Axum handler tests were deleted with the duplicate path; every
-// rule they proved that still binds the Worker is re-proven here
-// against the Worker's pure decision/validation/builder functions.
-
-fn c23_caller(order: &str) -> sweeproute_fee_terms::CallerTerms {
-    sweeproute_fee_terms::CallerTerms {
-        recipient: "0x000000000000000000000000000000000000A001".to_string(),
-        operator_collector: Some("0x00000000000000000000000000000000000009E2".to_string()),
-        order_id: order.to_string(),
-        flat_fee_usd_micros: Some(1),
-        platform_fee_bps: Some(1),
-        operator_fee_bps: Some(1),
-        min_gross_amount: Some("10000000".to_string()),
-    }
+#[test]
+fn test_c23_deployment_validation_rejects_zero_fields() {
+    use super::admin::{validate_deployment, FactoryDeploymentRecord};
+    let good = || FactoryDeploymentRecord {
+        chain_id: 84532,
+        factory_address: "0x1b09B1021B09C129F07267a1B3dc30c00702d7C0".into(),
+        init_code_hash: format!("0x{}", "AB".repeat(32)),
+        fee_policy_signer: "0x000000000000000000000000000000000000A001".into(),
+        platform_collector: "0x000000000000000000000000000000000000A002".into(),
+        deployed_at: Some("1999-01-01".into()),
+    };
+    let ok = validate_deployment(good()).unwrap();
+    assert_eq!(ok.init_code_hash, format!("0x{}", "ab".repeat(32)));
+    assert_eq!(ok.deployed_at, None, "server assigns deployedAt");
+    let zero = "0x0000000000000000000000000000000000000000";
+    let mut r = good();
+    r.fee_policy_signer = zero.into();
+    assert_eq!(validate_deployment(r).unwrap_err().0, "feePolicySigner");
+    let mut r = good();
+    r.platform_collector = zero.into();
+    assert_eq!(validate_deployment(r).unwrap_err().0, "platformCollector");
+    let mut r = good();
+    r.init_code_hash = format!("0x{}", "00".repeat(32));
+    assert_eq!(validate_deployment(r).unwrap_err().0, "initCodeHash");
 }
 
-fn c23_factory_token() -> ([u8; 20], [u8; 20]) {
-    (
-        sweeproute_core::evm::parse_address("0x1b09B1021B09C129F07267a1B3dc30c00702d7C0").unwrap(),
-        sweeproute_core::evm::parse_address("0x036CbD53842c5426634e7929541eC2318f3dCF7e").unwrap(),
-    )
+#[test]
+fn test_c23_admin_ui_matches_worker_contract() {
+    // Minimal health only; no custody/caps fields, no admin token sent
+    // to the API-token fee-preview route, correct secret name.
+    assert!(!super::admin::ADMIN_JS.contains("custody"));
+    assert!(!super::admin::ADMIN_JS.contains("fee-preview"));
+    assert!(!super::admin::ADMIN_HTML.contains("ADMIN_API_TOKEN"));
+    assert!(super::admin::ADMIN_HTML.contains("ADMIN_AUTH_TOKEN"));
+    // Duplicate operator is 409, storage failure is 500 (pre-check).
+    let admin = include_str!("admin.rs");
+    assert!(admin.contains("409, \"operator already exists\""));
+    assert!(!admin.contains("or storage failure"));
 }
