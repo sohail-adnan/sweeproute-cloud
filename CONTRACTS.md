@@ -160,6 +160,15 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   unset means fail-closed → `test_api_token_never_defaults_to_admin`
 - **Ensures:** `C8.E1`: rate limiting on auth and calldata routes
   → `test_rate_limit_enforced`
+- **Ensures:** `C8.E2`: the Axum API rate-limits per presented bearer key
+  with `tower-governor` (one key exhausting its burst gets `429` without
+  affecting another key; unauthenticated requests share one bucket), caps
+  request bodies and times out slow requests with `tower-http` layers,
+  and keeps strict CORS outermost so preflights are not rate-limited; the
+  Cloudflare Worker enforces the shared pure-Rust `RateLimiter` in
+  `check_auth` as a best-effort per-isolate limit (documented residual:
+  isolates do not share buckets, so the Worker limit is not a global
+  quota) → `test_tower_governor_429_isolation_and_body_cap`
 - **Forbidden:** API-token holder silently holding admin
   → `test_api_token_never_defaults_to_admin`
 
