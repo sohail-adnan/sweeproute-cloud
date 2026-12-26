@@ -20,11 +20,13 @@ def main() -> int:
     sql_0001 = (mig_dir / "0001_d1_init.sql").read_text(encoding="utf-8")
     sql_0002 = (mig_dir / "0002_d1_payment_plane.sql").read_text(encoding="utf-8")
     sql_0003 = (mig_dir / "0003_d1_invoice_fee_terms.sql").read_text(encoding="utf-8")
+    sql_0006 = (mig_dir / "0006_d1_policy_integrity_hardening.sql").read_text(encoding="utf-8")
 
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.executescript(sql_0001)
     conn.executescript(sql_0002)
+    conn.executescript(sql_0006)
     conn.executescript(sql_0003)
 
     # 1. Unsupported chain_id MUST fail CHECK constraint.
@@ -82,8 +84,22 @@ def main() -> int:
             return 1
         except sqlite3.IntegrityError as exc:
             assert "append-only" in str(exc), f"unexpected error: {exc}"
+    audit_row = conn.execute(
+        "SELECT reason FROM fee_policy_audit_log WHERE id = 1"
+    ).fetchone()
+    assert audit_row == ("init",), f"audit mutation attempt changed the row: {audit_row}"
 
     # 4. Policy epoch MUST strictly increase.
+    try:
+        conn.execute(
+            """INSERT INTO fee_policies
+               (id, chain_id, operator_collector, recipient, epoch, updated_by)
+               VALUES ('pol-negative', 8453, '0x09e2', '0xa002', -1, 'admin')"""
+        )
+        print("FAIL: fee_policies accepted a negative initial epoch", file=sys.stderr)
+        return 1
+    except sqlite3.IntegrityError as exc:
+        assert "non-negative" in str(exc), f"unexpected error: {exc}"
     conn.execute(
         """INSERT INTO fee_policies (id, chain_id, operator_collector, recipient, epoch, updated_by)
            VALUES ('pol-1', 8453, '0x09e2', '0xa001', 1, 'admin')"""
@@ -95,6 +111,8 @@ def main() -> int:
             return 1
         except sqlite3.IntegrityError as exc:
             assert "strictly increase" in str(exc), f"unexpected error: {exc}"
+    got_epoch = conn.execute("SELECT epoch FROM fee_policies WHERE id = 'pol-1'").fetchone()[0]
+    assert got_epoch == 1, f"rejected epoch regression mutated the policy: {got_epoch}"
     conn.execute("UPDATE fee_policies SET epoch = 2 WHERE id = 'pol-1'")
     got_epoch = conn.execute("SELECT epoch FROM fee_policies WHERE id = 'pol-1'").fetchone()[0]
     assert got_epoch == 2, f"expected epoch 2, got {got_epoch}"
@@ -176,7 +194,6 @@ def main() -> int:
 
     claim_sql = sql_const("CLAIM_CONFIRMED_SQL")
     create_sql = sql_const("CREATE_BATCH_SQL")
-    pin_sql = sql_const("PIN_IDEMPOTENCY_KEY_SQL")
 
     # inv-1 becomes confirmed; a second confirmed invoice joins it.
     conn.execute(
@@ -195,7 +212,10 @@ def main() -> int:
     def new_batch():
         cur = ex(create_sql, 84532, 1700000000)
         row = cur.fetchone()
-        ex(pin_sql, row[0])
+        key = conn.execute(
+            "SELECT idempotency_key FROM sweep_batches WHERE id = ?", (row[0],)
+        ).fetchone()[0]
+        assert key == row[0], f"batch creation must persist its idempotency key: {key}"
         return row[0]
 
     batch_a = new_batch()
