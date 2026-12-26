@@ -49,8 +49,11 @@ name: Cloudflare deploy (CI/CD, testnet)
 permissions:
   contents: read
 
+# Deploy routes (push + dispatch) share ONE group so they can never race
+# migrations/rollback; PR previews are separate per ref and never queue
+# behind an approval-waiting deploy.
 concurrency:
-  group: cloudflare-deploy-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('cloudflare-preview-{0}', github.ref) || 'cloudflare-deploy' }}
   cancel-in-progress: false
 
 jobs:
@@ -146,8 +149,20 @@ jobs:
     environment:
       name: cloudflare-testnet
     steps:
-      # Secret NAMES first: fail before checkout/build if the vault is
-      # incomplete. Values are never printed.
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Re-verify before any step receives a secret: protection removed
+      # between the gate job and approval must still fail closed.
+      - name: Preflight - environment approval and branch protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_environment_protection.py
+
+      # Secret NAMES next, before toolchain install/build: fail early if
+      # the vault is incomplete. Values are never printed.
       - name: Preflight - required secret names present (values never printed)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -162,18 +177,6 @@ jobs:
           done
           if [ "$missing" -ne 0 ]; then exit 1; fi
           echo "OK: required secret names are present (values not shown)"
-
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      # Re-verify before the pipeline uses secrets: protection removed
-      # between the gate job and approval must still fail closed.
-      - name: Preflight - environment approval and branch protection
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/verify_environment_protection.py
 
       - name: Install Rust toolchain (same pin as CI)
         uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0

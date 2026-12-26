@@ -339,3 +339,8 @@ scripts/deploy_pipeline.sh deploy   # D1 create/verify, migrations
 - Manual dispatch from `main`: `dry-run` or `deploy`, typed confirmation.
 - There is no migrations skip mode. An empty D1 database gets its schema
   from the pipeline or the run fails before deploy.
+- Missing D1 database: the pipeline creates it, then stops and names the
+  created UUID; that UUID enters `wrangler.toml` by reviewed PR (the
+  pipeline never edits `main`), and the merge deploy then runs fully
+  automatically. An existing database is verified against the reviewed
+  UUID on every run.

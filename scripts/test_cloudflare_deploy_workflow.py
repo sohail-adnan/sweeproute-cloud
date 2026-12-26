@@ -230,20 +230,34 @@ def main():
         "dispatch mode whitelisted in preflight (API dispatch cannot invent a mode)",
     )
     check(
-        "concurrency:" in deploy and "group: cloudflare-deploy" in deploy,
+        "concurrency:" in deploy and "group:" in deploy and "'cloudflare-deploy'" in deploy,
         "single serialised deploy lane (no duplicate deploy)",
     )
 
     deploy_job = deploy.split("  deploy:", 1)[1]
     check(
-        deploy_job.index("deploy_pipeline.sh") > deploy_job.rindex(
+        deploy_job.index("secrets.") > deploy_job.rindex(
             "verify_environment_protection.py"
         ),
-        "pipeline (secret use) runs only after the in-job protection recheck",
+        "no step receives a secret before the in-job protection recheck",
     )
     check(
-        deploy_job.index("required secret names") < deploy_job.index("Checkout"),
-        "secret names checked first, before checkout/build",
+        deploy_job.index("required secret names")
+        < deploy_job.index("Install Rust toolchain"),
+        "secret names checked early, before toolchain install/build",
+    )
+    check(
+        "'cloudflare-deploy'" in deploy
+        and "cloudflare-deploy-${{ github.event_name }}" not in deploy,
+        "push and dispatch deploys share one serialised concurrency group",
+    )
+    check(
+        "wrangler rollback \"$PREVIOUS_VERSION_ID\" --yes" in pipeline,
+        "automatic rollback is non-interactive (--yes)",
+    )
+    check(
+        "created D1" in pipeline and "reviewed PR" in pipeline,
+        "D1 create stops for reviewed database_id PR, never deploys stale binding",
     )
     check(
         deploy.count("CLOUDFLARE_API_TOKEN: ${{ secrets.") >= 2,

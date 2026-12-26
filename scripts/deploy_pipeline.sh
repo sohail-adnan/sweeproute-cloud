@@ -92,13 +92,28 @@ if [ -z "$RELAYER_URL" ]; then
   echo "FAIL: RELAYER_URL is empty in wrangler.toml [vars] (set the relayer HTTPS endpoint in a reviewed PR)" >&2
   exit 1
 fi
-case "$PUBLIC_WORKER_URL" in
-  https://*) ;;
-  *)
-    echo "FAIL: PUBLIC_WORKER_URL must be an https:// origin in wrangler.toml [vars] (health smoke target)" >&2
-    exit 1
-    ;;
-esac
+if ! printf '%s' "$PUBLIC_WORKER_URL" | python3 -c '
+import sys
+from urllib.parse import urlsplit
+url = sys.stdin.read()
+try:
+    p = urlsplit(url)
+    valid = (
+        p.scheme == "https" and p.hostname is not None
+        and p.username is None and p.password is None
+        and p.path == "" and p.query == "" and p.fragment == ""
+        and "?" not in url and "#" not in url and "\\" not in url
+        and not p.netloc.endswith(":")
+        and not any(c.isspace() for c in url)
+    )
+    p.port
+except ValueError:
+    valid = False
+sys.exit(0 if valid else 1)
+'; then
+  echo "FAIL: PUBLIC_WORKER_URL must be an https:// origin (no userinfo/path/query/fragment) in wrangler.toml [vars] (health smoke target)" >&2
+  exit 1
+fi
 
 # --- 3. Deploy-profile gate incl. Worker secret-name attestation. --------
 # deploy_worker.sh re-runs this at deploy time; running it here fails a
@@ -126,18 +141,25 @@ for entry in json.load(sys.stdin):
 ' "$DB_NAME"
 }
 
-LIVE_DB_ID="$(d1_id_for_name || true)"
+if ! LIVE_DB_ID="$(d1_id_for_name)"; then
+  echo "FAIL: wrangler d1 list failed (auth/API); refusing to guess that $DB_NAME is missing" >&2
+  exit 1
+fi
 if [ -z "$LIVE_DB_ID" ]; then
   if [ "$MODE" = "dry-run" ]; then
     echo "FAIL: D1 database $DB_NAME does not exist yet (deploy mode creates it; dry-run mutates nothing)" >&2
     exit 1
   fi
   echo "D1 database $DB_NAME not found; creating it"
-  create_out="$(cd "$WORKER_DIR" && wrangler d1 create "$DB_NAME")"
-  LIVE_DB_ID="$(printf '%s' "$create_out" | grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1 || true)"
-  if [ -z "$LIVE_DB_ID" ]; then
-    LIVE_DB_ID="$(d1_id_for_name || true)"
-  fi
+  (cd "$WORKER_DIR" && wrangler d1 create "$DB_NAME") >/dev/null
+  LIVE_DB_ID="$(d1_id_for_name || true)"
+  # A newly created database has a new UUID that cannot equal the
+  # reviewed wrangler.toml database_id, and this pipeline must not
+  # deploy a binding to the stale UUID or edit main itself. Stop here:
+  # the created UUID (a non-secret identifier) goes into wrangler.toml
+  # by reviewed PR, then the merge deploy runs fully automatically.
+  echo "FAIL: created D1 $DB_NAME with UUID ${LIVE_DB_ID:-unknown}; update database_id in wrangler.toml to that UUID in a reviewed PR, then re-run. Refusing to deploy against an unreviewed database." >&2
+  exit 1
 fi
 if [ "$LIVE_DB_ID" != "$DB_ID" ]; then
   echo "FAIL: D1 $DB_NAME live UUID does not match wrangler.toml database_id." >&2
@@ -195,7 +217,7 @@ health_ok() {
 import json, sys
 try:
     health = json.load(sys.stdin)
-    valid = health.get("status") == "ok" and health.get("signingKeysHeld") == 0
+    valid = health.get("status") == "ok" and type(health.get("signingKeysHeld")) is int and health["signingKeysHeld"] == 0
 except Exception:
     valid = False
 sys.exit(0 if valid else 1)
@@ -208,7 +230,7 @@ until health_ok; do
     echo "FAIL: /health smoke check failed after deploy" >&2
     if [ -n "$PREVIOUS_VERSION_ID" ]; then
       echo "Rolling back to the previous Worker version" >&2
-      (cd "$WORKER_DIR" && wrangler rollback "$PREVIOUS_VERSION_ID" \
+      (cd "$WORKER_DIR" && wrangler rollback "$PREVIOUS_VERSION_ID" --yes \
         --message "automatic rollback: health smoke failed (C19)") || \
         echo "FAIL: automatic rollback also failed; roll back manually by Worker version" >&2
     fi
