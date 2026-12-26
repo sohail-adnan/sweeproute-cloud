@@ -11,6 +11,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `(snapshot, idempotent_replay)` or a conflict message.
 pub type InvoiceCreateResult = Result<(PersistedInvoiceTerms, bool), String>;
 
+/// `(persisted invoice, stored request fingerprint)` for an idempotency key.
+pub type IdempotencyLookup = Option<(PersistedInvoiceTerms, Option<String>)>;
+
 /// Storage boundary for the Axum adapter. Production uses PostgreSQL
 /// (`PgStore`); tests drive the real handlers against an in-memory store.
 pub trait CloudStore: Send + Sync {
@@ -30,7 +33,7 @@ pub trait CloudStore: Send + Sync {
     fn get_invoice_by_idempotency_key(
         &self,
         key: &str,
-    ) -> BoxFuture<'_, Result<Option<(PersistedInvoiceTerms, Option<String>)>, String>>;
+    ) -> BoxFuture<'_, Result<IdempotencyLookup, String>>;
     fn get_invoice_by_chain_order(
         &self,
         chain_id: u64,
@@ -100,7 +103,7 @@ impl CloudStore for PgStore {
     fn get_invoice_by_idempotency_key(
         &self,
         key: &str,
-    ) -> BoxFuture<'_, Result<Option<(PersistedInvoiceTerms, Option<String>)>, String>> {
+    ) -> BoxFuture<'_, Result<IdempotencyLookup, String>> {
         let key = key.to_string();
         Box::pin(async move {
             PgStore::get_invoice_by_idempotency_key(self, &key)

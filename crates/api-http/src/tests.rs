@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::{
     extract::State,
@@ -116,6 +117,8 @@ struct FakeStore {
     invoices: Mutex<Vec<PersistedInvoiceTerms>>,
     // idempotency key -> (request fingerprint, invoice salt)
     idempotency_keys: Mutex<HashMap<String, (String, String)>>,
+    policy_delay: Option<Duration>,
+    health_delay: Option<Duration>,
 }
 
 impl FakeStore {
@@ -133,7 +136,13 @@ impl FakeStore {
 
 impl CloudStore for FakeStore {
     fn health_check(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Ok(()) })
+        let delay = self.health_delay;
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(())
+        })
     }
     fn get_policy(
         &self,
@@ -141,6 +150,7 @@ impl CloudStore for FakeStore {
         operator_collector: &str,
         recipient: &str,
     ) -> BoxFuture<'_, Result<Option<FeePolicyConfig>, String>> {
+        let delay = self.policy_delay;
         let found = self
             .policies
             .lock()
@@ -151,7 +161,12 @@ impl CloudStore for FakeStore {
                 recipient.to_lowercase(),
             ))
             .cloned();
-        Box::pin(async move { Ok(found) })
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(found)
+        })
     }
     fn create_invoice(
         &self,
@@ -860,7 +875,7 @@ async fn test_axum_invoice_does_not_claim_unbound_second_key() {
         "idempotency-key",
         HeaderValue::from_static("merchant-key-first"),
     );
-    create_invoice(
+    let _ = create_invoice(
         State(state.clone()),
         first_key,
         Json(PredictReq {
@@ -1095,4 +1110,433 @@ async fn test_tower_governor_429_isolation_and_body_cap() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn router_auth_fails_closed_and_admin_auth_stays_separate() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let app = build_router(test_state(Arc::new(FakeStore::default())));
+    for request in [
+        Request::builder()
+            .uri("/chains")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/chains")
+            .header("authorization", "Bearer ")
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .uri("/admin/operators")
+            .header("authorization", "Bearer api-secret")
+            .body(Body::empty())
+            .unwrap(),
+    ] {
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer admin-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let empty_secrets = Arc::new(AppState {
+        db: Arc::new(FakeStore::default()),
+        admin_token: SecretString::from(String::new()),
+        api_token: SecretString::from(String::new()),
+        allowed_origin: None,
+        init_code_hash: sweeproute_core::VERIFIED_INIT_CODE_HASH.to_string(),
+        factories: HashMap::from([(CHAIN, FACTORY.to_string())]),
+        pinned_tokens: HashMap::from([(CHAIN, (TOKEN.to_string(), 6u8))]),
+        rate_limit_burst: 10,
+    });
+    let response = build_router(empty_secrets)
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer ")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn cors_preflight_bypasses_governors_and_refuses_unlisted_origins() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let mut state = test_state_with_burst(Arc::new(FakeStore::default()), 1);
+    Arc::get_mut(&mut state).unwrap().allowed_origin = Some("https://app.example.com".to_string());
+    let app = build_router(state);
+    let allowed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/predict")
+                .header("origin", "https://app.example.com")
+                .header("access-control-request-method", "POST")
+                .header(
+                    "access-control-request-headers",
+                    "authorization, content-type",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        allowed
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "https://app.example.com"
+    );
+    assert_eq!(
+        allowed
+            .headers()
+            .get("access-control-allow-methods")
+            .unwrap(),
+        "GET, POST, PUT, OPTIONS"
+    );
+    assert_eq!(
+        allowed
+            .headers()
+            .get("access-control-allow-headers")
+            .unwrap(),
+        "Authorization, Content-Type, Idempotency-Key"
+    );
+    assert!(allowed
+        .headers()
+        .get("access-control-allow-credentials")
+        .is_none());
+    assert!(allowed.headers().get("vary").is_some());
+
+    let after_preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .header("origin", "https://app.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_preflight.status(), StatusCode::OK);
+
+    let refused = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/predict")
+                .header("origin", "https://evil.example.com")
+                .header("access-control-request-method", "POST")
+                .header("access-control-request-headers", "authorization")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(refused
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+    assert!(refused.headers().get("vary").is_some());
+}
+
+#[tokio::test]
+async fn unauthenticated_requests_share_a_rate_limit_bucket() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 2));
+    let request = || {
+        Request::builder()
+            .uri("/chains")
+            .body(Body::empty())
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            app.clone().oneshot(request()).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        app.oneshot(request()).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn router_times_out_slow_store_requests() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let store = Arc::new(FakeStore {
+        policy_delay: Some(Duration::from_millis(100)),
+        health_delay: Some(Duration::from_millis(100)),
+        ..FakeStore::default()
+    });
+    let app = build_router_with_timeout(test_state(store), Duration::from_millis(10));
+    let api_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/predict")
+                .header("authorization", "Bearer api-secret")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "chainId": CHAIN,
+                        "terms": {
+                            "recipient": RECIPIENT,
+                            "operatorCollector": OPERATOR,
+                            "orderId": "timeout-order",
+                            "flatFeeUsdMicros": 1_000_000,
+                            "platformFeeBps": 100,
+                            "operatorFeeBps": 0,
+                            "minGrossAmount": "50000000"
+                        }
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(api_response.status(), StatusCode::REQUEST_TIMEOUT);
+
+    let health_response = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_response.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
+#[tokio::test]
+async fn test_authenticated_responses_send_cache_control_no_store() {
+    use axum::body::Body;
+    use axum::http::{header::CACHE_CONTROL, Request};
+    use tower::ServiceExt;
+
+    let app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 2));
+
+    // Authenticated success: GET /chains (200)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "authenticated 200 GET /chains must send Cache-Control: no-store"
+    );
+
+    // Authenticated success: GET /admin/operators (200)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/operators")
+                .header("authorization", "Bearer admin-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "authenticated 200 GET /admin/operators must send Cache-Control: no-store"
+    );
+
+    // Authenticated error: 401 Unauthorized (missing token)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "401 on authenticated route must send Cache-Control: no-store"
+    );
+
+    // Authenticated error: 400 Bad Request on POST /predict
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/predict")
+                .header("authorization", "Bearer api-secret")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        resp.status().is_client_error(),
+        "invalid /predict payload must return 4xx"
+    );
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "4xx error on authenticated route must send Cache-Control: no-store"
+    );
+
+    // Authenticated error: 429 Too Many Requests (burst=2, 3rd request on same key)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "429 on authenticated route must send Cache-Control: no-store"
+    );
+
+    // Public /health and embedded static UI assets (/admin, /admin.css, /admin.js)
+    // must not be broken and must not be forced no-store.
+    let public_app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 10));
+    for path in ["/health", "/admin", "/admin.css", "/admin.js"] {
+        let resp = public_app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "public {path} must return 200"
+        );
+        assert_ne!(
+            resp.headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "public {path} must not be forced Cache-Control: no-store"
+        );
+    }
+}
+
+#[tokio::test]
+async fn health_returns_minimal_body_only() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 10));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+    let keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["status"]);
+    assert_eq!(body, json!({ "status": "ok" }));
+
+    // Detailed chain/status route is rejected when unauthenticated.
+    let unauth_chains = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_chains.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated detailed route still works.
+    let auth_chains = app
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_chains.status(), StatusCode::OK);
 }

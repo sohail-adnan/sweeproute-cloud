@@ -10,10 +10,7 @@ use axum::{
 use serde_json::{json, Value};
 use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_core::invoice_idempotency::validate_idempotency_key;
-use sweeproute_core::{
-    find_chain, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
-    MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
-};
+use sweeproute_core::{find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
@@ -30,19 +27,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Result<Json<Va
         .health_check()
         .await
         .map_err(|_| api_err(StatusCode::SERVICE_UNAVAILABLE, "database unavailable"))?;
-    Ok(Json(json!({
-        "status": "ok",
-        "service": "sweeproute-cloud",
-        "custody": "none",
-        "signingKeysHeld": 0,
-        "caps": {
-            "maxPlatformFlatUsdMicros": MAX_PLATFORM_FLAT_USD_MICROS,
-            "maxPlatformFeeBps": MAX_PLATFORM_FEE_BPS,
-            "maxOperatorFeeBps": MAX_OPERATOR_FEE_BPS,
-            "maxBatchSize": MAX_BATCH_SIZE
-        },
-        "chains": SUPPORTED_CHAINS.iter().map(|c| c.chain_id).collect::<Vec<_>>()
-    })))
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 pub(crate) async fn list_chains(
