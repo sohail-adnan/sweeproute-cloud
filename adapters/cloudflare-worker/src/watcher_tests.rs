@@ -84,10 +84,16 @@ fn test_watcher_lookback_from_invoice_creation_block() {
         scan_start_with_creation(Some(10_050), 10_100, Some(10_000)),
         9_900
     );
-    // Cursor before creation: earliest of cursor overlap and lookback.
+    // Cursor inside the lookback window: normal cursor overlap.
     assert_eq!(
         scan_start_with_creation(Some(9_000), 10_100, Some(10_000)),
-        5_000
+        8_800
+    );
+    // Stale cursor far behind earliest pending creation: jump to the
+    // lookback start, never rescan the whole stale gap.
+    assert_eq!(
+        scan_start_with_creation(Some(1_000), 60_100, Some(60_000)),
+        55_000
     );
     // No creation block recorded: previous behaviour unchanged.
     assert_eq!(scan_start_with_creation(None, 1_000, None), 800);
