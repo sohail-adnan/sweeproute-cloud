@@ -114,6 +114,14 @@ def main():
         "deploy bound to cloudflare-testnet environment",
     )
     check(
+        "none|dry-run|apply" in deploy,
+        "migrations_mode whitelisted in preflight (API dispatch cannot invent a mode)",
+    )
+    check(
+        "url: ${{ inputs.worker_url }}" not in deploy,
+        "worker_url not exposed as environment/deployment URL metadata",
+    )
+    check(
         "concurrency:" in deploy and "group: cloudflare-deploy" in deploy,
         "single serialised deploy lane (no duplicate deploy)",
     )

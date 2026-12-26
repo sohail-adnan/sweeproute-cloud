@@ -59,19 +59,22 @@ def validate(environment, branch_policies, owner):
     if not reviewer_rules:
         raise ProtectionError("required reviewers are not configured")
     for rule in reviewer_rules:
-        if rule.get("prevent_self_review") is True:
+        if rule.get("prevent_self_review") is not False:
             raise ProtectionError(
-                "prevent_self_review is on; the sole operator could not approve"
+                "prevent_self_review is not explicitly off; the sole "
+                "operator could not approve, or the rule shape is incomplete"
             )
         reviewers = rule.get("reviewers")
         if not isinstance(reviewers, list) or not reviewers:
             raise ProtectionError("required reviewers list is empty")
         logins = [
-            entry.get("reviewer", {}).get("login")
+            entry.get("reviewer", {}).get("login", "").lower()
             for entry in reviewers
-            if isinstance(entry, dict) and entry.get("type") == "User"
+            if isinstance(entry, dict)
+            and entry.get("type") == "User"
+            and isinstance(entry.get("reviewer"), dict)
         ]
-        if owner not in logins:
+        if owner.lower() not in logins:
             raise ProtectionError("repository owner is not a required reviewer")
 
     branch_policy = environment.get("deployment_branch_policy")
@@ -184,6 +187,12 @@ def self_test():
         lambda e, p: e["protection_rules"][0].update(prevent_self_review=True),
         "prevent_self_review",
     )
+    rejected(
+        lambda e, p: e["protection_rules"][0].pop("prevent_self_review"),
+        "prevent_self_review missing",
+    )
+    # GitHub logins are case-insensitive; owner casing must not matter.
+    validate(environment, policies, "OWNER")
     rejected(
         lambda e, p: e["protection_rules"][0].update(
             reviewers=[{"type": "User", "reviewer": {"login": "someone-else"}}]
