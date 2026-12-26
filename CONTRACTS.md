@@ -381,7 +381,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_shared_core_consumption_probe`
 
 ### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
-- **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
+- **Path:** `docs/STANDARD.md` (verbatim STD-1..STD-10),
+  `docs/CLOUD-STANDARD-RECORD.md`, `scripts/check_core_duplication.py`,
   `.github/workflows/ci.yml`
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
@@ -400,7 +401,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   symbol outside the facade re-export files fails CI, with no baseline
   to raise → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E2`: the native-library matrix is recorded in
-  `docs/STANDARDIZATION.md` and matches node or carries an explicit
+  `docs/CLOUD-STANDARD-RECORD.md` and matches node or carries an explicit
   WASM/platform waiver per divergence (alloy, tokio, sqlx-PostgreSQL,
   tower-governor on Axum); an undocumented divergence is a defect
   → `ci_shared_core_consumption_probe`
@@ -408,13 +409,70 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   net; cloud wire name `recipient`), invoice (one payment obligation;
   never tenant/project), operator (optional fee collector) — with the
   mapping and the C12↔CORE-* clause alignment recorded in
-  `docs/STANDARDIZATION.md`; stored wire strings do not change
+  `docs/CLOUD-STANDARD-RECORD.md`; stored wire strings do not change
   → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E4`: quality gates stay aligned across repos
   (rustfmt, clippy pedantic denied, cargo-deny, cargo-audit, contract
   verifier, duplication gate) including `wasm32-unknown-unknown`
   checks for the Worker and the cloud facade crate
   → `ci_wasm_and_server_build`, `ci_rust_quality_gate`
+- **Ensures:** `C13.E5`: duplicate 10-line windows ratchet to zero
+  (`quality-baseline.json` cap 0, never raised); the former nine windows
+  (duplicated fee-cap test assertions and duplicated Worker
+  idempotency-replay response blocks) are extracted to one helper each,
+  behaviour unchanged
+  → `ci_rust_quality_gate`, `ci_cargo_test`
+
+### STD. Cross-repo standard adoption (STD-1..STD-10, contracts#30, cloud#65)
+- **Path:** `docs/STANDARD.md` (verbatim), `docs/CLOUD-STANDARD-RECORD.md`
+  (cloud pin/waiver record), `scripts/check_core_duplication.py`,
+  `scripts/verify_contracts.py`
+- **Ensures:** `STD-1`: cloud consumes `sweeproute-core` pinned to the
+  exact revision `6973276c08514d70d8dd02615e8b47ff5c1e1c23`, the same rev
+  node pins; core main moving ahead is a paired node+cloud bump lane,
+  not a one-sided move here; adapters contain no money rules (C13.E1)
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `STD-2`: constants and the init-code hash pin come only
+  from shared core mirroring contracts; cloud re-declares none and the
+  pin literal appears only in the golden assertion and verbatim
+  `docs/STANDARD.md`
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `STD-3`: golden salt, deposit and `sweepMany` calldata
+  match contracts/core exactly from the cloud production path
+  → `ci_cargo_test`, `ci_shared_core_consumption_probe`
+- **Ensures:** `STD-4`: Solidity ceiling fees, never-seize zero-fee
+  terms, operator-collector guard and the core state vocabulary are
+  consumed from shared core (C12)
+  → `ci_cargo_test`
+- **Ensures:** `STD-5`: native libraries only per the matrix in
+  `docs/STANDARD.md`; cloud divergences carry explicit WASM/platform
+  waiver rows in `docs/CLOUD-STANDARD-RECORD.md`
+  → `ci_shared_core_consumption_probe`, `ci_wasm_and_server_build`
+- **Ensures:** `STD-6`: merchant/invoice/operator vocabulary in new
+  code, clauses and docs, mapping recorded in
+  `docs/CLOUD-STANDARD-RECORD.md`; stored wire strings unchanged
+  → `ci_shared_core_consumption_probe`
+- **Ensures:** `STD-7`: duplication gate ratchet-zero for core
+  money/security logic (C13.E1) and duplicate-window cap ratcheted
+  9 to 0 in this adoption (C13.E5); baselines never raised silently
+  → `ci_shared_core_consumption_probe`, `ci_rust_quality_gate`
+- **Ensures:** `STD-8`: `docs/STANDARD.md` is the verbatim cross-repo
+  text (213 lines, byte-identical to node; contracts/core alignment in
+  their own PRs of this set), the clause verifier parses STD ids and
+  fails on a deleted STD clause, and parity claims name the checked
+  core rev
+  → `ci_verify_contract_clauses`, `ci_shared_core_consumption_probe`
+- **Ensures:** `STD-9`: quality gates at the aligned minimum (fmt,
+  clippy pedantic denied, cargo-deny, cargo-audit, tests, WASM,
+  duplication and clause gates). Remaining non-conformance, stated
+  plainly: the CI clippy command still blanket-allows
+  unwrap/expect/panic lints while the frozen production counts
+  (expect 4, panic 1) are ratcheted by the quality gate instead
+  → `ci_rust_quality_gate`, `ci_clippy_pedantic`, `ci_cargo_audit`
+- **Ensures:** `STD-10`: revision bumps follow contracts to core to
+  node/cloud paired consumption PRs at the same rev with independent
+  review at the exact head; this PR moves no pin and no golden value
+  → `ci_shared_core_consumption_probe`
 
 ### C14. Native `subtle`, `secrecy`, and `zeroize` secret handling
 - **Ensures:** `C14.E1`: bearer auth (Axum `api-http` and the Cloudflare

@@ -201,7 +201,7 @@ class RepositoryDocsMatchCode(unittest.TestCase):
             self.assertIn(f"### {clause}.", contracts)
             self.assertRegex(contracts, rf"### {clause}\..*\[OPEN\]")
 
-        standardization = (ROOT / "docs/STANDARDIZATION.md").read_text()
+        standardization = (ROOT / "docs/CLOUD-STANDARD-RECORD.md").read_text()
         self.assertIn("tower-governor / tower-http", standardization)
         self.assertIn("shared core's `RateLimiter`", standardization)
         self.assertNotIn("pending #63", standardization)

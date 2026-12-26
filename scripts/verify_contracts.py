@@ -60,8 +60,8 @@ import sys
 
 SCAN_DIRS = ("crates", "src", "tests", "adapters")
 SKIP_PARTS = {"target", "vendor", "vendored", "node_modules", ".git"}
-CLAUSE_ID_RE = re.compile(r"C\d+(?:\.[A-Z]\d+)?")
-DEFINED_ID_RE = re.compile(r"`(C\d+(?:\.[A-Z]\d+)?)`\s*:")
+CLAUSE_ID_RE = re.compile(r"(?:C\d+(?:\.[A-Z]\d+)?|STD-\d+)")
+DEFINED_ID_RE = re.compile(r"`(C\d+(?:\.[A-Z]\d+)?|STD-\d+)`\s*:")
 REF_RE = re.compile(r"`([a-z][a-z0-9_]*)`")
 FAILURE_RE = re.compile(r"Failure\s*/\s*Rollback|Failure/Rollback")
 OPEN_RE = re.compile(r"\[OPEN\]")
@@ -71,7 +71,7 @@ LABEL_ONLY_RE = re.compile(
     r"Failure\s*/\s*Rollback|Failure/Rollback):\*\*\s*$"
 )
 PATH_LABEL_RE = re.compile(r"^\*\*Path:\*\*")
-SECTION_RE = re.compile(r"^(C\d+)\b")
+SECTION_RE = re.compile(r"^(C\d+|STD)\b")
 
 
 class InputError(Exception):
