@@ -444,6 +444,10 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Failure/Rollback:** `C17.F1`: weakening either gate, deleting the Done-gate workflow, or removing an OPEN marker without proof at the exact head to make a check pass is a contract failure; restore the gate and the marker, and only an explicit owner-approved removal or weakening marker naming the clause exempts it
   → `ci_verify_contract_clauses`
 
+### C20. Minimal unauthenticated health response (issue #18)
+- **Path:** `crates/api-http/src/handlers.rs`, `adapters/cloudflare-worker/src/lib.rs`
+- **Ensures:** `C20.E1`: unauthenticated `GET /health` (Axum `api-http` and Cloudflare Worker `GET /health` / `GET /`) returns only a minimal `{"status":"ok"}` (or `503` degraded) body with no service/worker names, version, custody, signing-key counts, caps, chain IDs, URLs, factory/RPC details, counts, or error strings; detailed status/chain info remains behind existing bearer auth (`/chains`, `/admin/*`) → `health_returns_minimal_body_only`
+
 ### C18. D1 backup/export drill and observability (lane D, owner-approved 2026-12-26)
 - **Ensures:** `C18.E1`: `scripts/d1_export.sh` exports D1 via wrangler (remote, testnet default) atomically (temp + rename), `0600`, with `.sha256` sidecar and one structured JSON log line; credentials come only from the vault/environment, never arguments or the repo (C15) → `ci_d1_backup_observability_probe`
 - **Ensures:** `C18.E2`: the export is treated as a secret (it contains table data incl. per-invoice webhook secrets): encrypt before off-host transfer, never commit/log/paste it; restore drill imports only into a scratch D1 database, live recovery prefers D1 Time Travel (C16.F1) → `ci_d1_backup_observability_probe`
