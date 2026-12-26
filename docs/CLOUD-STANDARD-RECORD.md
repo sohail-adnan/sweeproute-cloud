@@ -94,15 +94,17 @@ both the Worker and the cloud facade crate.
 ## OPEN clauses vs shared-core evidence (re-audit, no removal without proof)
 
 Shared core helps close OPEN clauses only where its golden vectors
-actually prove the clause. Mapped at this pin; none of C6–C9 is fully
-proven by core evidence, so all four stay `[OPEN]`:
+actually prove the clause. Re-audited 2026-12-26 after the deployed
+testnet proof (deploy run 51976327383 at head fbc107a: cron confirmed
+a paid invoice, exact merchant/operator/platform sweep split, signed
+webhook exactly once, no duplicate on an extra cron run):
 
-| Clause | What core vectors now prove | What remains unproven (stays OPEN) |
+| Clause | Evidence now | State |
 |---|---|---|
-| C6 payment control plane | quote/salt/CREATE2/calldata bytes (CORE-1/2), SSRF policy (CORE-3) | watcher/confirmations, relayer submission + receipt (relayer URL empty, factories zero in `wrangler.toml`), exactly-once production path on real D1/PostgreSQL |
-| C7 Cloudflare persistence | nothing (core is pure, no storage) | verify the configured D1 resource and deployed Worker cron/read/write path |
-| C8 auth + rate limiting | Axum uses `tower-governor`; Worker consumes core's `RateLimiter` with per-isolate buckets | deployed auth-separation and rate-limit proof; Worker limits are not a global quota |
-| C9 dust/epoch/policy honesty | dust/zero-fee refusal (CORE-1), SSRF set (CORE-3), byte-identical builder inputs | epoch monotonicity + append-only audit in real D1/PostgreSQL, both-adapter byte identity from a deployed Worker (CI only wasm-checks it) |
+| C6 payment control plane | named tests green in CI at the exact head plus the deployed proof above: watcher confirmation, relayer sweep with exact split, exactly-once webhook, no duplicate on extra cron | closed 2026-12-26 |
+| C7 Cloudflare persistence | real D1 `DB` binding and five-minute cron in `wrangler.toml`, deploy run 51976327383 success, deployed Worker cron read/wrote D1 through the paid-invoice-to-sweep-to-webhook path above | closed 2026-12-26 |
+| C8 auth + rate limiting | Axum `tower-governor` 429 isolation proven in-process; Worker consumes core's `RateLimiter` with per-isolate buckets | stays `[OPEN]`: missing deployed Worker proof that an API token is refused on admin routes and that a burst past the limit returns `429` on the deployed Worker; Worker limits are not a global quota |
+| C9 dust/epoch/policy honesty | dust/zero-fee refusal (CORE-1), SSRF set (CORE-3), D1 epoch/audit triggers proven against real SQLite in CI, byte-identical builder inputs in CI | stays `[OPEN]`: missing real-PostgreSQL execution of the epoch/audit triggers (today string-checked only) and both-adapter byte identity proven from the deployed Worker, not CI alone |
 
-Closing any of these needs re-audit evidence at the exact head
-(deployed/testnet proof), not core vectors alone.
+Closing C8 or C9 needs that named deployed/test proof at the exact
+head, not core vectors or in-process tests alone.
