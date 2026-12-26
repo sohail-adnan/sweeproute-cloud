@@ -405,3 +405,10 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `Debug` never leaks plaintext,
   and duplicate/unknown/re-spelled signature header fields are rejected)
   → `test_cloud_subtle_secrecy_and_hmac_verify`
+
+### C15. Secrets standard: vault only, scan gate (STD secrets, core CORE-11)
+- **Path:** `docs/SECRETS.md` (verbatim in all four repos), `.gitleaks.toml`, `.github/workflows/ci.yml`
+- **Ensures:** `C15.E1`: every secret value lives only in a platform vault (GitHub Actions secrets / GitHub Environments for deploy, Cloudflare secrets for the Worker, operator secret manager for a self-hosted node); no secret value appears in code, config, docs, tests, prompts, or logs, `.env.example`/`wrangler.toml` carry placeholders only, missing secrets fail closed, and errors/logs name the reference only, never the value (full text `docs/SECRETS.md`) → `ci_secret_scan_gitleaks`
+- **Ensures:** `C15.E2`: CI step `ci_secret_scan_gitleaks` runs pinned, checksum-verified gitleaks v8.30.1 over full history and the working tree with `--redact=100` and fails on any finding; the identical `.gitleaks.toml` allowlist holds only the documented false positives in `docs/SECRETS.md`, matched by narrow line shape, never a whole path → `ci_secret_scan_gitleaks`
+- **Forbidden:** `C15.E3`: disabling GitHub secret scanning or push protection, weakening the scan gate, or adding an undocumented allowlist entry; a secret that ever touches the repo or a log is rotated/revoked first and only then removed, reported redacted by location and type only → `ci_secret_scan_gitleaks`
+- **Failure/Rollback:** `C15.F1`: a scan finding blocks merge; rotate the exposed value, remove it, and never weaken the gate or allowlist to make the finding pass → `ci_secret_scan_gitleaks`
