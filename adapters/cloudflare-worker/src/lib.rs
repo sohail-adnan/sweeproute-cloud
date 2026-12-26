@@ -1,70 +1,30 @@
 //! Thin Cloudflare Workers adapter — ZERO private keys, pinned factories, bearer auth,
 //! strict CORS, and MAX_BATCH_SIZE=50 matching `SweepFactory.sol`.
+//!
+//! Fee terms come from one source only: the D1 `fee_policies` row for
+//! `(chainId, operatorCollector, recipient)`, or the launch default when no
+//! policy is stored. Caller-supplied fee fields are accepted for wire
+//! compatibility but never used. Predict, fee-preview, invoice creation and
+//! sweep calldata all resolve through `sweeproute-fee-terms`, the same
+//! builder the Axum server uses, so both adapters return byte-for-byte
+//! identical salt, deposit address, invoice terms and calldata for the same
+//! order and stored policy. Invoice creation persists the resolved terms in
+//! D1; calldata by `invoiceId` rebuilds from that snapshot, so a later
+//! policy change never alters an existing invoice.
 
-use serde::Deserialize;
 use sweeproute_core::{
     cors::{CorsAllowlist, CorsDecision},
-    find_chain, quote_split, SplitRequest, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS,
-    MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
+    find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
 };
-use sweeproute_evm::{
-    compute_create2_address, derive_salt, encode_sweep, encode_sweep_many, format_bytes32,
-    format_eip55, normalize_order_id, parse_address, parse_bytes32, DepositTermsRaw, SweepItemRaw,
-    ZERO_ADDRESS,
+use sweeproute_evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_fee_terms::{
+    build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
+    ensure_invoice_sweepable, fee_preview_response, invoice_response, parse_caller_addresses,
+    predict_response, terms_from_snapshot, BuiltTerms, CallerTerms, FeePreviewReq,
+    InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq, SweepItemInput, SweepManyReq,
+    SweepReq,
 };
 use worker::*;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TermsInput {
-    recipient: String,
-    #[serde(default)]
-    operator_collector: Option<String>,
-    order_id: String,
-    #[serde(default = "default_flat")]
-    flat_fee_usd_micros: u32,
-    #[serde(default = "default_plat")]
-    platform_fee_bps: u16,
-    #[serde(default)]
-    operator_fee_bps: u16,
-    #[serde(default)]
-    min_gross_amount: Option<String>,
-}
-fn default_flat() -> u32 {
-    MAX_PLATFORM_FLAT_USD_MICROS
-}
-fn default_plat() -> u16 {
-    MAX_PLATFORM_FEE_BPS
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PredictReq {
-    chain_id: u64,
-    terms: TermsInput,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SweepItemInput {
-    terms: TermsInput,
-    #[serde(default)]
-    min_net_amount: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SweepReq {
-    chain_id: u64,
-    item: SweepItemInput,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SweepManyReq {
-    chain_id: u64,
-    items: Vec<SweepItemInput>,
-}
 
 // Strict CORS (CONTRACTS.md C4.R4/C4.E3) is applied once, in the fetch
 // wrapper below, from the shared core decision. Handlers return plain
@@ -131,73 +91,104 @@ fn env_non_zero(env: &Env, key: &str) -> Option<String> {
     })
 }
 
-fn resolve_factory(env: &Env, chain_id: u64) -> std::result::Result<[u8; 20], String> {
-    let chain = find_chain(chain_id).ok_or_else(|| format!("unsupported chainId: {chain_id}"))?;
+fn resolve_factory(env: &Env, chain_id: u64) -> std::result::Result<[u8; 20], (u16, String)> {
+    let chain =
+        find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
     let raw = env_non_zero(env, chain.factory_env_var)
-        .ok_or_else(|| format!("factory not pinned for chainId {chain_id}"))?;
-    parse_address(&raw)
+        .ok_or_else(|| (503, format!("factory not pinned for chainId {chain_id}")))?;
+    parse_address(&raw).map_err(|e| (500, e))
 }
 
-fn parse_terms(
-    env: &Env,
-    chain_id: u64,
-    t: &TermsInput,
-) -> std::result::Result<DepositTermsRaw, String> {
-    let chain = find_chain(chain_id).ok_or_else(|| format!("unsupported chainId: {chain_id}"))?;
+fn resolve_token(env: &Env, chain_id: u64) -> std::result::Result<([u8; 20], u8), (u16, String)> {
+    let chain =
+        find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
     let token_str = if !chain.token_address.is_empty() {
         chain.token_address.to_string()
     } else {
         env_non_zero(env, "BSC_TESTNET_USDT")
-            .ok_or_else(|| "BSC_TESTNET_USDT not configured".to_string())?
+            .ok_or_else(|| (503, format!("pinned token missing for chainId {chain_id}")))?
     };
-    let token = parse_address(&token_str)?;
-    let recipient = parse_address(&t.recipient)?;
-    if recipient == ZERO_ADDRESS {
-        return Err("recipient cannot be zero".to_string());
-    }
-    let operator_collector = match t
-        .operator_collector
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(s) => parse_address(s)?,
-        None => ZERO_ADDRESS,
-    };
-    if operator_collector == ZERO_ADDRESS && t.operator_fee_bps != 0 {
-        return Err("operatorFeeBps requires non-zero operatorCollector".to_string());
-    }
-    if t.flat_fee_usd_micros > MAX_PLATFORM_FLAT_USD_MICROS {
-        return Err("flatFeeUsdMicros exceeds $1.00 cap".to_string());
-    }
-    if t.platform_fee_bps > MAX_PLATFORM_FEE_BPS {
-        return Err("platformFeeBps exceeds 100 bps cap".to_string());
-    }
-    if t.operator_fee_bps > MAX_OPERATOR_FEE_BPS {
-        return Err("operatorFeeBps exceeds 1500 bps cap".to_string());
-    }
-    let min_gross_amount: u128 = match t
-        .min_gross_amount
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
+    let token = parse_address(&token_str).map_err(|e| (500, e))?;
+    Ok((token, chain.token_decimals))
+}
+
+mod d1_store;
+
+use d1_store::{
+    load_invoice_by_chain_order, load_invoice_by_salt, load_policy, InvoiceRow, INVOICE_COLUMNS,
+};
+
+/// Resolve caller identity fields against the one fee-terms source: look up
+/// the stored D1 policy and build through the shared builder. Caller fee
+/// fields are never read.
+async fn build_from_caller(
+    env: &Env,
+    chain_id: u64,
+    caller: &CallerTerms,
+) -> std::result::Result<([u8; 20], BuiltTerms), (u16, String)> {
+    let factory = resolve_factory(env, chain_id)?;
+    let (token, decimals) = resolve_token(env, chain_id)?;
+    let (recipient, operator_collector) = parse_caller_addresses(caller).map_err(|e| (400, e))?;
+    let stored = load_policy(
+        env,
+        chain_id,
+        &format_eip55(&operator_collector),
+        &format_eip55(&recipient),
+    )
+    .await?;
+    let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e))?;
+    let built = build_terms(
+        chain_id, &factory, &init_hash, &token, decimals, caller, stored,
+    )
+    .map_err(|e| (400, e))?;
+    Ok((factory, built))
+}
+
+fn parse_min_net(raw: Option<&str>) -> std::result::Result<u128, (u16, String)> {
+    match raw.filter(|s| !s.trim().is_empty()) {
         Some(s) => s
             .trim()
             .parse()
-            .map_err(|_| format!("invalid minGrossAmount: {s}"))?,
-        None => 0,
-    };
-    let order_id = normalize_order_id(&t.order_id)?;
-    Ok(DepositTermsRaw {
-        recipient,
-        operator_collector,
-        order_id,
-        token,
-        expected_decimals: chain.token_decimals,
-        flat_fee_usd_micros: t.flat_fee_usd_micros,
-        platform_fee_bps: t.platform_fee_bps,
-        operator_fee_bps: t.operator_fee_bps,
-        min_gross_amount,
-    })
+            .map_err(|_| (400, "invalid minNetAmount".to_string())),
+        None => Ok(0),
+    }
+}
+
+async fn build_sweep_item(
+    env: &Env,
+    chain_id: u64,
+    item: &SweepItemInput,
+) -> std::result::Result<([u8; 20], BuiltTerms, u128), (u16, String)> {
+    let min_net_amount = parse_min_net(item.min_net_amount.as_deref())?;
+    match (&item.terms, &item.invoice_id) {
+        (Some(caller), None) => {
+            let (factory, built) = build_from_caller(env, chain_id, caller).await?;
+            Ok((factory, built, min_net_amount))
+        }
+        (None, Some(invoice_id)) => {
+            let factory = resolve_factory(env, chain_id)?;
+            let snapshot = load_invoice_by_salt(env, invoice_id.trim())
+                .await?
+                .ok_or_else(|| (404, format!("invoice not found: {invoice_id}")))?;
+            if snapshot.chain_id != chain_id {
+                return Err((
+                    400,
+                    format!(
+                        "invoice chainId {} does not match requested chainId {chain_id}",
+                        snapshot.chain_id
+                    ),
+                ));
+            }
+            let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e))?;
+            let built =
+                terms_from_snapshot(&factory, &init_hash, &snapshot).map_err(|e| (400, e))?;
+            Ok((factory, built, min_net_amount))
+        }
+        _ => Err((
+            400,
+            "exactly one of terms / invoiceId is required per sweep item".to_string(),
+        )),
+    }
 }
 
 #[event(fetch)]
@@ -268,42 +259,60 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(b) => b,
                 Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
-            let factory = match resolve_factory(&env, body.chain_id) {
-                Ok(f) => f,
-                Err(e) => return err_json(&env, 400, e),
-            };
-            let init_hash = match parse_bytes32(VERIFIED_INIT_CODE_HASH) {
-                Ok(h) => h,
-                Err(e) => return err_json(&env, 500, e),
-            };
-            let terms = match parse_terms(&env, body.chain_id, &body.terms) {
-                Ok(t) => t,
-                Err(e) => return err_json(&env, 400, e),
-            };
-            let salt = derive_salt(body.chain_id, &factory, &terms);
-            let deposit = compute_create2_address(&factory, &salt, &init_hash);
-            ok_json(
-                &env,
-                &serde_json::json!({
-                    "chainId": body.chain_id,
-                    "factory": format_eip55(&factory),
-                    "token": format_eip55(&terms.token),
-                    "expectedDecimals": terms.expected_decimals,
-                    "salt": format_bytes32(&salt),
-                    "depositAddress": format_eip55(&deposit),
-                    "custody": "none"
-                }),
-            )
+            match build_from_caller(&env, body.chain_id, &body.terms).await {
+                Ok((factory, built)) => {
+                    ok_json(&env, &predict_response(body.chain_id, &factory, &built))
+                }
+                Err((code, msg)) => err_json(&env, code, msg),
+            }
         }
 
         (Method::Post, "/fee-preview") => {
-            let body: SplitRequest = match req.json().await {
+            let body: FeePreviewReq = match req.json().await {
                 Ok(b) => b,
                 Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
-            match quote_split(&body) {
-                Ok(q) => ok_json(&env, &q),
-                Err(e) => err_json(&env, 400, e.to_string()),
+            if find_chain(body.chain_id).is_none() {
+                return err_json(&env, 400, format!("unsupported chainId: {}", body.chain_id));
+            }
+            let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(s) => match parse_address(s) {
+                    Ok(a) => a,
+                    Err(e) => return err_json(&env, 400, e),
+                },
+                None => ZERO_ADDRESS,
+            };
+            let operator_collector = match body
+                .operator_collector
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(s) => match parse_address(s) {
+                    Ok(a) => a,
+                    Err(e) => return err_json(&env, 400, e),
+                },
+                None => ZERO_ADDRESS,
+            };
+            let stored = match load_policy(
+                &env,
+                body.chain_id,
+                &format_eip55(&operator_collector),
+                &format_eip55(&recipient),
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err((code, msg)) => return err_json(&env, code, msg),
+            };
+            match fee_preview_response(
+                body.chain_id,
+                &body.amount,
+                &format_eip55(&operator_collector),
+                &format_eip55(&recipient),
+                stored,
+            ) {
+                Ok(v) => ok_json(&env, &v),
+                Err(e) => err_json(&env, 400, e),
             }
         }
 
@@ -312,55 +321,15 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(b) => b,
                 Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
-            let factory = match resolve_factory(&env, body.chain_id) {
-                Ok(f) => f,
-                Err(e) => return err_json(&env, 400, e),
-            };
-            let terms = match parse_terms(&env, body.chain_id, &body.item.terms) {
-                Ok(t) => t,
-                Err(e) => return err_json(&env, 400, e),
-            };
-            let min_net_amount: u128 = match body
-                .item
-                .min_net_amount
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                Some(s) => match s.trim().parse() {
-                    Ok(v) => v,
-                    Err(_) => return err_json(&env, 400, "invalid minNetAmount"),
-                },
-                None => 0,
-            };
-            let quote = match quote_split(&SplitRequest {
-                chain_id: body.chain_id,
-                amount: terms.min_gross_amount.to_string(),
-                has_operator: terms.operator_collector != ZERO_ADDRESS,
-                flat_fee_usd_micros: terms.flat_fee_usd_micros,
-                platform_fee_bps: terms.platform_fee_bps,
-                operator_fee_bps: terms.operator_fee_bps,
-            }) {
-                Ok(q) => q,
-                Err(e) => return err_json(&env, 400, e.to_string()),
-            };
-            if let Err(e) = sweeproute_core::payment_plane::validate_calldata_guard(
-                &quote,
-                terms.min_gross_amount,
-                min_net_amount,
-            ) {
-                return err_json(&env, 400, e.to_string());
+            match build_sweep_item(&env, body.chain_id, &body.item).await {
+                Ok((factory, built, min_net_amount)) => {
+                    match calldata_sweep_response(body.chain_id, &factory, &built, min_net_amount) {
+                        Ok(v) => ok_json(&env, &v),
+                        Err(e) => err_json(&env, 400, e),
+                    }
+                }
+                Err((code, msg)) => err_json(&env, code, msg),
             }
-            ok_json(
-                &env,
-                &serde_json::json!({
-                    "chainId": body.chain_id,
-                    "to": format_eip55(&factory),
-                    "value": "0",
-                    "method": "sweep",
-                    "data": encode_sweep(&SweepItemRaw { terms, min_net_amount }),
-                    "custody": "none"
-                }),
-            )
         }
 
         (Method::Post, "/calldata/sweep-many") => {
@@ -380,67 +349,35 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             }
             let factory = match resolve_factory(&env, body.chain_id) {
                 Ok(f) => f,
-                Err(e) => return err_json(&env, 400, e),
+                Err((code, msg)) => return err_json(&env, code, msg),
             };
             let mut parsed = Vec::with_capacity(body.items.len());
-            for i in &body.items {
-                let terms = match parse_terms(&env, body.chain_id, &i.terms) {
-                    Ok(t) => t,
-                    Err(e) => return err_json(&env, 400, e),
-                };
-                let min_net_amount: u128 =
-                    match i.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
-                        Some(s) => match s.trim().parse() {
-                            Ok(v) => v,
-                            Err(_) => return err_json(&env, 400, "invalid minNetAmount"),
-                        },
-                        None => 0,
-                    };
-                let quote = match quote_split(&SplitRequest {
-                    chain_id: body.chain_id,
-                    amount: terms.min_gross_amount.to_string(),
-                    has_operator: terms.operator_collector != ZERO_ADDRESS,
-                    flat_fee_usd_micros: terms.flat_fee_usd_micros,
-                    platform_fee_bps: terms.platform_fee_bps,
-                    operator_fee_bps: terms.operator_fee_bps,
-                }) {
-                    Ok(q) => q,
-                    Err(e) => return err_json(&env, 400, e.to_string()),
-                };
-                if let Err(e) = sweeproute_core::payment_plane::validate_calldata_guard(
-                    &quote,
-                    terms.min_gross_amount,
-                    min_net_amount,
-                ) {
-                    return err_json(&env, 400, e.to_string());
+            for item in &body.items {
+                match build_sweep_item(&env, body.chain_id, item).await {
+                    Ok((_item_factory, built, min_net_amount)) => {
+                        parsed.push((built, min_net_amount))
+                    }
+                    Err((code, msg)) => return err_json(&env, code, msg),
                 }
-                parsed.push(SweepItemRaw {
-                    terms,
-                    min_net_amount,
-                });
             }
-            ok_json(
-                &env,
-                &serde_json::json!({
-                    "chainId": body.chain_id,
-                    "to": format_eip55(&factory),
-                    "value": "0",
-                    "method": "sweepMany",
-                    "itemCount": parsed.len(),
-                    "data": encode_sweep_many(&parsed),
-                    "custody": "none"
-                }),
-            )
+            match calldata_sweep_many_response(body.chain_id, &factory, &parsed) {
+                Ok(v) => ok_json(&env, &v),
+                Err(e) => err_json(&env, 400, e),
+            }
         }
 
         (Method::Get, "/v1/invoices") => {
             let db = env.d1("DB")?;
-            let stmt = db.prepare("SELECT id, chain_id, order_id, deposit_address, status, expected_amount, received_amount FROM invoices ORDER BY created_at DESC LIMIT 100");
+            let stmt = db.prepare(&format!(
+                "SELECT {INVOICE_COLUMNS} FROM invoices ORDER BY created_at DESC LIMIT 100"
+            ));
             let res = stmt.all().await?;
-            ok_json(
-                &env,
-                &serde_json::json!({ "invoices": res.results::<serde_json::Value>()? }),
-            )
+            let rows = res.results::<InvoiceRow>()?;
+            let invoices: Vec<_> = rows
+                .into_iter()
+                .map(|r| invoice_response(&PersistedInvoiceTerms::from(r)))
+                .collect();
+            ok_json(&env, &serde_json::json!({ "invoices": invoices }))
         }
 
         (Method::Post, "/v1/invoices") => {
@@ -448,61 +385,77 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(b) => b,
                 Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
             };
-            let factory = match resolve_factory(&env, body.chain_id) {
-                Ok(f) => f,
-                Err(e) => return err_json(&env, 400, e),
+            let (_factory, built) = match build_from_caller(&env, body.chain_id, &body.terms).await
+            {
+                Ok(v) => v,
+                Err((code, msg)) => return err_json(&env, code, msg),
             };
-            let init_hash = match parse_bytes32(VERIFIED_INIT_CODE_HASH) {
-                Ok(h) => h,
-                Err(e) => return err_json(&env, 500, e),
-            };
-            let terms = match parse_terms(&env, body.chain_id, &body.terms) {
-                Ok(t) => t,
-                Err(e) => return err_json(&env, 400, e),
-            };
-            let quote = match quote_split(&SplitRequest {
-                chain_id: body.chain_id,
-                amount: terms.min_gross_amount.to_string(),
-                has_operator: terms.operator_collector != ZERO_ADDRESS,
-                flat_fee_usd_micros: terms.flat_fee_usd_micros,
-                platform_fee_bps: terms.platform_fee_bps,
-                operator_fee_bps: terms.operator_fee_bps,
-            }) {
-                Ok(q) => q,
-                Err(e) => return err_json(&env, 400, e.to_string()),
-            };
-            if let Err(e) = sweeproute_core::payment_plane::validate_calldata_guard(
-                &quote,
-                terms.min_gross_amount,
-                1,
-            ) {
-                return err_json(&env, 400, e.to_string());
+            if let Err(e) = ensure_invoice_sweepable(body.chain_id, &built) {
+                return err_json(&env, 400, e);
             }
-            let salt = derive_salt(body.chain_id, &factory, &terms);
-            let deposit = format_eip55(&compute_create2_address(&factory, &salt, &init_hash));
-            let id = format_bytes32(&salt);
+            // Idempotent per (chainId, orderId): an existing invoice is
+            // returned with its persisted terms unchanged, even if the
+            // policy has since changed.
+            match load_invoice_by_chain_order(&env, body.chain_id, &built.snapshot.order_id).await {
+                Ok(existing) => match decide_invoice_creation(existing.as_ref(), &built.snapshot) {
+                    InvoiceCreateDecision::ReturnExisting => match existing {
+                        Some(existing) => {
+                            return ok_json(&env, &invoice_response(&existing));
+                        }
+                        None => {
+                            return err_json(&env, 500, "existing invoice vanished");
+                        }
+                    },
+                    InvoiceCreateDecision::Conflict(msg) => {
+                        return err_json(&env, 409, msg);
+                    }
+                    InvoiceCreateDecision::Create => {}
+                },
+                Err((code, msg)) => return err_json(&env, code, msg),
+            }
+            let snap = &built.snapshot;
             let db = env.d1("DB")?;
             let stmt = db.prepare(
-                "INSERT INTO invoices (id, chain_id, order_id, deposit_address, recipient, operator_collector, token_address, token_decimals, expected_amount) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+                "INSERT INTO invoices (id, chain_id, order_id, deposit_address, recipient, \
+                        operator_collector, token_address, token_decimals, expected_amount, \
+                        flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, \
+                        policy_epoch, policy_source, salt) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                 ON CONFLICT (chain_id, order_id) DO NOTHING",
             );
-            stmt.bind(&[
-                id.clone().into(),
-                (body.chain_id as f64).into(),
-                body.terms.order_id.clone().into(),
-                deposit.clone().into(),
-                format_eip55(&terms.recipient).into(),
-                format_eip55(&terms.operator_collector).into(),
-                format_eip55(&terms.token).into(),
-                (terms.expected_decimals as f64).into(),
-                terms.min_gross_amount.to_string().into(),
-            ])?
-            .run()
-            .await?;
-            ok_json(
-                &env,
-                &serde_json::json!({ "id": id, "depositAddress": deposit, "status": "pending", "custody": "none" }),
-            )
+            let bound = match stmt.bind(&[
+                snap.salt.clone().into(),
+                (snap.chain_id as f64).into(),
+                snap.order_id.clone().into(),
+                snap.deposit_address.clone().into(),
+                snap.recipient.clone().into(),
+                snap.operator_collector.clone().into(),
+                snap.token_address.clone().into(),
+                (snap.token_decimals as f64).into(),
+                snap.min_gross_amount.clone().into(),
+                (snap.flat_fee_usd_micros as f64).into(),
+                (snap.platform_fee_bps as f64).into(),
+                (snap.operator_fee_bps as f64).into(),
+                (snap.policy_epoch as f64).into(),
+                snap.policy_source.clone().into(),
+                snap.salt.clone().into(),
+            ]) {
+                Ok(s) => s,
+                Err(e) => return err_json(&env, 500, e.to_string()),
+            };
+            if let Err(e) = bound.run().await {
+                return err_json(&env, 500, e.to_string());
+            }
+            // Return the persisted row (covers a concurrent create winning
+            // the insert race with the same order).
+            match load_invoice_by_chain_order(&env, body.chain_id, &snap.order_id).await {
+                Ok(Some(persisted)) => match decide_invoice_creation(Some(&persisted), snap) {
+                    InvoiceCreateDecision::Conflict(msg) => err_json(&env, 409, msg),
+                    _ => ok_json(&env, &invoice_response(&persisted)),
+                },
+                Ok(None) => err_json(&env, 500, "invoice insert did not persist"),
+                Err((code, msg)) => err_json(&env, code, msg),
+            }
         }
 
         _ => err_json(&env, 404, format!("route not found: {}", req.path())),

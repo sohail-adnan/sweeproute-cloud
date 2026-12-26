@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use sweeproute_core::{CoreError, FeePolicyConfig};
+use sweeproute_fee_terms::{decide_invoice_creation, InvoiceCreateDecision, PersistedInvoiceTerms};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -132,7 +133,8 @@ impl PgStore {
             "SELECT chain_id, operator_collector, recipient, flat_fee_usd_micros,
                     platform_fee_bps, operator_fee_bps, epoch
              FROM fee_policies
-             WHERE chain_id = $1 AND operator_collector = $2 AND recipient = $3",
+             WHERE chain_id = $1 AND lower(operator_collector) = lower($2) \
+               AND lower(recipient) = lower($3)",
         )
         .bind(chain_id as i64)
         .bind(operator_collector)
@@ -318,4 +320,150 @@ impl PgStore {
             })
             .collect())
     }
+    /// Persist an invoice with its resolved fee-terms snapshot. Idempotent
+    /// per `(chain_id, order_id)`: an existing invoice is returned unchanged
+    /// (later policy changes never rewrite it); different identity terms for
+    /// the same order are a conflict (`Ok(Err(..))`).
+    pub async fn create_invoice(
+        &self,
+        snapshot: &PersistedInvoiceTerms,
+    ) -> Result<Result<PersistedInvoiceTerms, String>, sqlx::Error> {
+        let row = sqlx::query(
+            "INSERT INTO invoices (
+                id, chain_id, order_id, deposit_address, recipient, operator_collector,
+                token_address, token_decimals, expected_amount,
+                flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
+                policy_epoch, policy_source, salt
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT (chain_id, order_id) DO NOTHING
+             RETURNING chain_id, order_id, deposit_address, recipient, operator_collector,
+                       token_address, token_decimals, expected_amount, received_amount, status,
+                       flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
+                       policy_epoch, policy_source, salt",
+        )
+        .bind(invoice_uuid_from_salt(&snapshot.salt))
+        .bind(snapshot.chain_id as i64)
+        .bind(&snapshot.order_id)
+        .bind(&snapshot.deposit_address)
+        .bind(&snapshot.recipient)
+        .bind(&snapshot.operator_collector)
+        .bind(&snapshot.token_address)
+        .bind(i16::from(snapshot.token_decimals))
+        .bind(&snapshot.min_gross_amount)
+        .bind(snapshot.flat_fee_usd_micros as i32)
+        .bind(snapshot.platform_fee_bps as i16)
+        .bind(snapshot.operator_fee_bps as i16)
+        .bind(snapshot.policy_epoch as i64)
+        .bind(&snapshot.policy_source)
+        .bind(&snapshot.salt)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = row {
+            return Ok(Ok(row_to_snapshot(&row)));
+        }
+        // Lost the insert race or the invoice already existed: return the
+        // persisted snapshot unchanged, or report an identity conflict.
+        let existing = self
+            .get_invoice_by_chain_order(snapshot.chain_id, &snapshot.order_id)
+            .await?;
+        match decide_invoice_creation(existing.as_ref(), snapshot) {
+            InvoiceCreateDecision::ReturnExisting => Ok(Ok(
+                existing.expect("ReturnExisting implies an existing invoice")
+            )),
+            InvoiceCreateDecision::Conflict(msg) => Ok(Err(msg)),
+            InvoiceCreateDecision::Create => Ok(Err(
+                "invoice insert conflicted but no existing invoice was found".to_string(),
+            )),
+        }
+    }
+
+    pub async fn get_invoice_by_chain_order(
+        &self,
+        chain_id: u64,
+        order_id: &str,
+    ) -> Result<Option<PersistedInvoiceTerms>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT chain_id, order_id, deposit_address, recipient, operator_collector,
+                    token_address, token_decimals, expected_amount, received_amount, status,
+                    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
+                    policy_epoch, policy_source, salt
+             FROM invoices WHERE chain_id = $1 AND order_id = $2",
+        )
+        .bind(chain_id as i64)
+        .bind(order_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(row_to_snapshot))
+    }
+
+    /// Look up a persisted invoice by its salt (the public invoice id).
+    pub async fn get_invoice_by_salt(
+        &self,
+        salt: &str,
+    ) -> Result<Option<PersistedInvoiceTerms>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT chain_id, order_id, deposit_address, recipient, operator_collector,
+                    token_address, token_decimals, expected_amount, received_amount, status,
+                    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
+                    policy_epoch, policy_source, salt
+             FROM invoices WHERE lower(salt) = lower($1)",
+        )
+        .bind(salt)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(row_to_snapshot))
+    }
+
+    pub async fn list_invoices(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<PersistedInvoiceTerms>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT chain_id, order_id, deposit_address, recipient, operator_collector,
+                    token_address, token_decimals, expected_amount, received_amount, status,
+                    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps,
+                    policy_epoch, policy_source, salt
+             FROM invoices ORDER BY created_at DESC LIMIT $1",
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(row_to_snapshot).collect())
+    }
+}
+
+fn row_to_snapshot(row: &sqlx::postgres::PgRow) -> PersistedInvoiceTerms {
+    PersistedInvoiceTerms {
+        chain_id: row.get::<i64, _>("chain_id") as u64,
+        order_id: row.get("order_id"),
+        recipient: row.get("recipient"),
+        operator_collector: row.get("operator_collector"),
+        token_address: row.get("token_address"),
+        token_decimals: row.get::<i16, _>("token_decimals") as u8,
+        flat_fee_usd_micros: row.get::<i32, _>("flat_fee_usd_micros") as u32,
+        platform_fee_bps: row.get::<i16, _>("platform_fee_bps") as u16,
+        operator_fee_bps: row.get::<i16, _>("operator_fee_bps") as u16,
+        policy_epoch: row.get::<i64, _>("policy_epoch") as u64,
+        policy_source: row.get("policy_source"),
+        min_gross_amount: row.get("expected_amount"),
+        salt: row.get("salt"),
+        deposit_address: row.get("deposit_address"),
+        status: row.get("status"),
+        received_amount: row.get("received_amount"),
+    }
+}
+
+/// Deterministic UUID primary key derived from the invoice salt, so the
+/// PostgreSQL row id is stable for the same order/terms. The public invoice
+/// id on both adapters remains the salt itself.
+fn invoice_uuid_from_salt(salt: &str) -> Uuid {
+    let hex = salt.trim().strip_prefix("0x").unwrap_or(salt.trim());
+    let mut bytes = [0u8; 16];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = hex
+            .get(i * 2..i * 2 + 2)
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .unwrap_or(0);
+    }
+    Uuid::from_bytes(bytes)
 }

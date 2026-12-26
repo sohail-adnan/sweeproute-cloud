@@ -11,6 +11,7 @@ serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 sweeproute-core = { path = "../core" }
+sweeproute-fee-terms = { path = "../fee-terms" }
 
 [lints]
 workspace = true

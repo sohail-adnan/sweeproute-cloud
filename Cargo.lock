@@ -1600,6 +1600,8 @@ dependencies = [
  "sweeproute-core",
  "sweeproute-db-postgres",
  "sweeproute-evm",
+ "sweeproute-fee-terms",
+ "tokio",
  "tower-http",
 ]
 
@@ -1611,6 +1613,7 @@ dependencies = [
  "serde_json",
  "sweeproute-core",
  "sweeproute-evm",
+ "sweeproute-fee-terms",
  "worker",
 ]
 
@@ -1646,6 +1649,7 @@ dependencies = [
  "serde",
  "sqlx",
  "sweeproute-core",
+ "sweeproute-fee-terms",
  "time",
  "uuid",
 ]
@@ -1656,6 +1660,16 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "tiny-keccak",
+]
+
+[[package]]
+name = "sweeproute-fee-terms"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sweeproute-core",
+ "sweeproute-evm",
 ]
 
 [[package]]
