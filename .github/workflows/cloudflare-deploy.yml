@@ -13,9 +13,10 @@
 #   secret store (`wrangler secret put`), never in GitHub.
 # - No step echoes a secret; the preflight prints missing NAMES only.
 # - The #59 deploy-profile gate (scripts/verify_wrangler_config.py
-#   --deploy-profile, via scripts/deploy_worker.sh) must pass before any
-#   deploy. Until PR #59 merges those files do not exist on main and
-#   this workflow fails closed by design.
+#   --deploy-profile, via scripts/deploy_worker.sh, on main since #59
+#   merged 2026-12-26) must pass before any deploy; it rejects the
+#   committed placeholder config, so deploy fails closed until the
+#   real D1 id, factories, relayer and secret names exist.
 # - A pinned gitleaks scan gates both pull requests and deploys.
 
 name: Cloudflare deploy (manual, testnet)
@@ -105,7 +106,7 @@ jobs:
         run: |
           if [ ! -f scripts/verify_wrangler_config.py ] || [ ! -f scripts/deploy_worker.sh ]; then
             echo "FAIL: scripts/verify_wrangler_config.py / scripts/deploy_worker.sh not on this ref."
-            echo "Merge PR #59 first; deploying without the deploy-profile gate is refused."
+            echo "Deploying without the deploy-profile gate is refused."
             exit 1
           fi
           echo "OK: deploy-profile gate present"
