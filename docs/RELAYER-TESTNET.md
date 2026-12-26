@@ -70,16 +70,26 @@ Responses, matching `classify_relayer_http` in `crates/sweep`:
 
 Never return 2xx without a real tx hash, and never return 4xx after a
 broadcast may have happened. `GET /healthz` returns
-`{"status":"ok","chainId":84532}` only — no address, balance or version
+`{"status":"ok","chainId":84532,"chains":[84532]}` only (`chains`
+adds `97` only when chain 97 is enabled as in rule 2) — no address, balance or version
 detail beyond that.
 
 ## 4. Relayer-side rules (all fail-closed)
 
 1. Bearer token compared in constant time; missing/wrong = 401.
-2. Allowlist, testnet only: `chainId == 84532`,
+2. Allowlist, testnet only: `chainId == 84532` with
    `to == BASE_SEPOLIA_FACTORY` (the deployed factory recorded by PR;
    currently `0x1b09B1021B09C129F07267a1B3dc30c00702d7C0`, pinned to
-   Circle testnet USDC), `value == "0"`, calldata selector is
+   Circle testnet USDC), and — only when the operator sets a non-zero
+   `BSC_TESTNET_FACTORY` plus `BSC_TESTNET_RPC_URL` — `chainId == 97`
+   with `to == BSC_TESTNET_FACTORY`. Chain 97 is off by default
+   (unset/zero factory = Base Sepolia only, exactly as today); enabling
+   it requires the BSC factory deployed and proven on chain 97 first.
+   Mainnet chains (56, 8453) are always rejected, a factory valid on
+   one chain is rejected on the other, nonces and the idempotency
+   store are per-chain (`chain_id` column), and BSC signing is legacy
+   EIP-155 (Parlia baseFee is 0) under the same fee cap. `value == "0"`,
+   calldata selector is
    `sweepMany` only (the only calldata either client builds), calldata size capped. Anything else = 422.
    The relayer can therefore only pay gas for factory sweeps; it cannot
    redirect funds (the factory splits to the pinned recipients).
