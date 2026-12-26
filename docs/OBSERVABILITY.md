@@ -57,8 +57,27 @@ dashboard; alert on repeated cron (watcher) failures.
   separate no-reviewer environment with a least-privilege
   D1-export-only token (Sohail decision). No export artifact is kept:
   a kept off-host copy still needs an encrypted destination decision.
-- **Node backup**: CI drill green; live drill still needs Tailscale SSH
-  browser approval (Sohail) or an approved Coolify scheduled task.
+- **Node backup**: Coolify scheduled task `sweeproute-node-daily-backup`
+  on `sweeproute-node-testnet` runs daily 03:17 server time
+  (`sweeproute-backup.sh` + `sha256sum -c`, 14-day retention in the
+  `/data` volume). Proven live 2026-12-26 (two runs, checksum OK,
+  0600). Rollback: disable/delete that one Coolify scheduled task.
+  The copy is on the same host/volume: off-host still needs the
+  encrypted-destination decision below.
+- **Scheduled cloud backup**: `.github/workflows/backup-scheduled.yml`
+  daily 03:17 UTC in the `cloudflare-backup` environment (no required
+  reviewers, main only): export, scratch restore drill, shred; failure
+  opens one `[alert]` issue and fails the job. It stays red until
+  Sohail adds `CLOUDFLARE_API_TOKEN` (least-privilege D1) and
+  `CLOUDFLARE_ACCOUNT_ID` to that environment himself. Off-host copy:
+  set repo variable `BACKUP_AGE_RECIPIENT` to an age public key whose
+  private key Sohail holds; only the encrypted file is kept as a
+  30-day artifact (this repo is public, plaintext would be readable
+  by anyone). D1 Time Travel remains the platform point-in-time copy.
+- **Alert bug found live 2026-12-26**: health step piped through `tee`
+  without `pipefail`, so a down target passed green with no alert
+  (run 52000374363). Fixed in the same change; test-fire
+  `simulate=true` then `simulate=false` to prove issue open/close.
 
 ## Alert list (MVP)
 
