@@ -138,4 +138,6 @@ jobs:
           cargo llvm-cov --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --fail-under-lines 30 --summary-only
 
       - name: ci_verify_contract_clauses
-        run: python3 scripts/verify_contracts.py --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
+        run: |
+          python3 scripts/verify_contracts.py --self-test
+          python3 scripts/verify_contracts.py --gate pr --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
