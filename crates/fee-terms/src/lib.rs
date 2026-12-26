@@ -419,5 +419,27 @@ pub fn invoice_idempotency_fingerprint(snapshot: &PersistedInvoiceTerms) -> Stri
     .fingerprint()
 }
 
+/// Idempotency fingerprint including the webhook destination (C22.E1):
+/// a replay with a different or newly added webhook conflicts instead
+/// of silently keeping the first destination. The secret enters only
+/// as an HMAC, never plaintext.
+pub fn invoice_idempotency_fingerprint_with_webhook(
+    snapshot: &PersistedInvoiceTerms,
+    webhook: Option<&crate::requests::WebhookInput>,
+) -> String {
+    let base = invoice_idempotency_fingerprint(snapshot);
+    match webhook {
+        None => format!("{base}|wh:none"),
+        Some(wh) => {
+            let sig = sweeproute_core::payment_plane::sign_webhook_hmac(
+                &sweeproute_core::secret_util::SecretString::from(wh.secret.clone()),
+                0,
+                &wh.url,
+            );
+            format!("{base}|wh:{}|{sig}", wh.url)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

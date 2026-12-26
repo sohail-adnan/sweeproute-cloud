@@ -194,32 +194,33 @@ fn scan_start(next_block: Option<u64>, latest_block: u64) -> u64 {
         .unwrap_or(recent_start)
 }
 
-/// Scan start honouring invoice creation lookback (C22.E3). The lookback
-/// applies only until the persisted cursor has passed the creation
-/// block; after that the normal reorg overlap applies, so a pending
-/// invoice never traps the watcher rescanning the lookback window.
+/// Scan start honouring invoice creation lookback (C22.E3). Lookback is
+/// per pending invoice: any pending invoice whose creation block the
+/// cursor has not yet passed (allowing cursor == created + 1, landed
+/// before the row was inserted) contributes `created - lookback`, and
+/// the scan starts at the minimum contribution. An old pending invoice
+/// therefore never disables lookback for a new one. A stale cursor far
+/// behind the minimum contribution jumps straight to it instead of
+/// rescanning the whole stale gap at the bounded per-run rate; safe
+/// because contributions only come from pending invoices.
 fn scan_start_with_creation(
     next_block: Option<u64>,
     latest_block: u64,
-    earliest_created_block: Option<u64>,
+    pending_created_blocks: &[u64],
 ) -> u64 {
     let base = scan_start(next_block, latest_block);
-    match earliest_created_block {
-        // Fresh cursor: look back from creation. Stale cursor far behind
-        // the earliest pending creation: jump to the lookback start
-        // instead of rescanning the whole stale gap at the bounded
-        // per-run rate (proof defect: payment sat pending ~25 minutes).
-        // Safe because `created` is the earliest *pending* creation.
-        Some(created) if next_block.is_none() => {
-            base.min(created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
-        }
-        Some(created)
-            if next_block
-                .is_some_and(|next| next <= created.saturating_sub(CREATION_LOOKBACK_BLOCKS)) =>
-        {
-            created.saturating_sub(CREATION_LOOKBACK_BLOCKS)
-        }
-        _ => base,
+    let candidate = pending_created_blocks
+        .iter()
+        .filter(|created| next_block.is_none_or(|next| next <= created.saturating_add(1)))
+        .map(|created| created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
+        .min();
+    match candidate {
+        None => base,
+        Some(candidate) => match next_block {
+            None => base.min(candidate),
+            Some(next) if next <= candidate => candidate,
+            Some(_) => base,
+        },
     }
 }
 
@@ -456,15 +457,15 @@ async fn process_chain(
         .as_str()
         .ok_or_else(|| "RPC eth_blockNumber result is not a string".to_string())?;
     let latest_block = parse_rpc_hex_u64(latest_hex, "blockNumber")?;
-    let earliest_created = invoices
+    let pending_created: Vec<u64> = invoices
         .iter()
         .filter_map(|invoice| invoice.created_block)
         .filter_map(|block| u64::try_from(block).ok())
-        .min();
+        .collect();
     let from_block = scan_start_with_creation(
         load_next_block(db, chain_id).await?,
         latest_block,
-        earliest_created,
+        &pending_created,
     );
     // Bounded per run (C22.E3); cursor progress persists per range.
     let scan_to = latest_block.min(from_block.saturating_add(MAX_SCAN_BLOCKS_PER_RUN - 1));

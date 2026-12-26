@@ -323,6 +323,6 @@ pub(crate) async fn upsert_policy(
         .map_err(|e| (500, e.to_string()))?;
     db.batch(vec![upsert, audit])
         .await
-        .map_err(|e| (500, format!("policy upsert failed: {e}")))?;
+        .map_err(|_| (409, "policy epoch conflict or storage failure".to_string()))?;
     Ok(())
 }

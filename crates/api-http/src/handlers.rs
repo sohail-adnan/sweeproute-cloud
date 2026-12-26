@@ -13,9 +13,9 @@ use sweeproute_core::invoice_idempotency::validate_idempotency_key;
 use sweeproute_core::{find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
-    fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
-    terms_from_snapshot, validate_webhook_input, BuiltTerms, CreateInvoiceReq, FeePreviewReq,
-    PredictReq, SweepItemInput, SweepManyReq, SweepReq,
+    fee_preview_response, invoice_idempotency_fingerprint_with_webhook, invoice_response,
+    predict_response, terms_from_snapshot, validate_webhook_input, BuiltTerms, CreateInvoiceReq,
+    FeePreviewReq, PredictReq, SweepItemInput, SweepManyReq, SweepReq,
 };
 
 use crate::helpers::init_hash;
@@ -106,7 +106,7 @@ pub(crate) async fn create_invoice(
     // Webhook destination validated before any row is written (C22.E1).
     let webhook =
         validate_webhook_input(body.webhook_url.as_deref(), body.webhook_secret.as_deref())
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+            .map_err(|e| api_field_err("webhookUrl", e))?;
     // Merchant-key idempotency (C10): invalid key rejected before any row.
     let mut key_values = headers.get_all("idempotency-key").iter();
     let raw_key = match (key_values.next(), key_values.next()) {
@@ -127,7 +127,8 @@ pub(crate) async fn create_invoice(
     let idempotency_key =
         validate_idempotency_key(raw_key).map_err(|e| api_field_err("idempotencyKey", e))?;
     let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
-    let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
+    let fingerprint =
+        invoice_idempotency_fingerprint_with_webhook(&built.snapshot, webhook.as_ref());
     if let Some(key) = idempotency_key.as_deref() {
         if let Some((snapshot, stored_fingerprint)) = state
             .db

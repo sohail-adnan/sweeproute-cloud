@@ -20,7 +20,7 @@ use sweeproute_core::{
 };
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
-    ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint,
+    ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint_with_webhook,
     invoice_response, parse_caller_addresses, predict_response, terms_from_snapshot,
     validate_webhook_input, volume_tier_policy, BuiltTerms, CallerTerms, CreateInvoiceReq,
     FeePreviewReq, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq, SweepItemInput,
@@ -524,7 +524,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 body.webhook_secret.as_deref(),
             ) {
                 Ok(w) => w,
-                Err(e) => return err_json(&env, 400, e),
+                Err(e) => return err_field_json(&env, "webhookUrl", e),
             };
             // Merchant-key idempotency (C10): invalid key rejected 400
             // before any invoice row is written.
@@ -545,7 +545,8 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             // Dust/sweepable check runs after idempotent replay and
             // existing-invoice returns (below), so replay survives a
             // policy becoming unsweepable; only new invoices are refused.
-            let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
+            let fingerprint =
+                invoice_idempotency_fingerprint_with_webhook(&built.snapshot, webhook.as_ref());
             if let Some(key) = idempotency_key.as_deref() {
                 match load_invoice_by_idempotency_key(&env, key).await {
                     Ok(Some((existing, stored_fingerprint))) => {
