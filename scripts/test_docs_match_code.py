@@ -129,16 +129,18 @@ class RepositoryDocsMatchCode(unittest.TestCase):
 
     def test_open_contracts_remain_open_and_stale_limiter_notes_are_gone(self) -> None:
         contracts = (ROOT / "CONTRACTS.md").read_text()
-        # C8/C9 stay open until their named deployed proof exists.
-        for clause in ("C8", "C9"):
-            self.assertIn(f"### {clause}.", contracts)
-            self.assertRegex(contracts, rf"### {clause}\..*\[OPEN\]")
         # C6/C7 closed 2026-12-26 only with the deployed proof recorded
         # in the clause text itself; closing without it must fail here.
-        for clause in ("C6", "C7"):
+        # C8/C9 closed 2026-12-26 the same way, on gated deploy run
+        # 52011195032 and deployed proof run 52011658815 at main
+        # e08e14128c406811892d8c76ebc0c8d2510da027; reopening either
+        # section or dropping that proof record must fail here.
+        for clause in ("C6", "C7", "C8", "C9"):
             self.assertIn(f"### {clause}.", contracts)
             self.assertNotRegex(contracts, rf"### {clause}\..*\[OPEN\]")
         self.assertIn("51976327383", contracts)
+        self.assertIn("52011195032", contracts)
+        self.assertIn("52011658815", contracts)
 
         standardization = (ROOT / "docs/CLOUD-STANDARD-RECORD.md").read_text()
         self.assertIn("core's `RateLimiter`", standardization)
