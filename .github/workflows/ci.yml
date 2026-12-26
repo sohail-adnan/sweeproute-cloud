@@ -98,6 +98,7 @@ jobs:
 
       - name: ci_docs_match_code_probe
         run: |
+          python3 scripts/test_docs_match_code.py
           if grep -rnE "PolicySigner|EIP-712|/admin/policies/digest|Private / Proprietary" README.md; then
             echo "FAIL: stale deleted signer/EIP-712/Private claim found in README.md"
             exit 1
@@ -136,6 +137,9 @@ jobs:
         run: |
           cargo install --locked cargo-llvm-cov
           cargo llvm-cov --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server --fail-under-lines 30 --summary-only
+
+      - name: ci_d1_backup_observability_probe
+        run: python3 scripts/observability_probe.py
 
       - name: ci_verify_contract_clauses
         run: |
