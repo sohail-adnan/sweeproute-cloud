@@ -6,8 +6,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-chrono.workspace = true
+time.workspace = true
 serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 sweeproute-core = { path = "../core" }
+
+[lints]
+workspace = true

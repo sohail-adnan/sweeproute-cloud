@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 use sweeproute_core::{
     find_chain,
     payment_plane::{select_effective_policy, validate_calldata_guard, RateLimiter},
-    quote_split, FeePolicyConfig, SplitRequest, MAX_BATCH_SIZE,
-    MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
+    quote_split, FeePolicyConfig, SplitRequest, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS,
+    MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
 };
 use sweeproute_db_postgres::{FactoryDeploymentRecord, PgStore};
 use sweeproute_evm::{
@@ -42,7 +42,11 @@ pub struct AppState {
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let cors = match state.allowed_origin.as_deref().filter(|s| !s.trim().is_empty()) {
+    let cors = match state
+        .allowed_origin
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(origin) => {
             if let Ok(hv) = origin.parse::<HeaderValue>() {
                 CorsLayer::new().allow_origin(hv)
@@ -60,10 +64,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/fee-preview", post(fee_preview))
         .route("/calldata/sweep", post(calldata_sweep))
         .route("/calldata/sweep-many", post(calldata_sweep_many))
-        .route("/admin/operators", get(list_operators).post(create_operator))
+        .route(
+            "/admin/operators",
+            get(list_operators).post(create_operator),
+        )
         .route("/admin/policies", get(get_policy).put(upsert_policy))
         .route("/admin/audit-log", get(list_audit_log))
-        .route("/admin/deployments", get(list_deployments).put(upsert_deployment))
+        .route(
+            "/admin/deployments",
+            get(list_deployments).put(upsert_deployment),
+        )
         .route("/admin", get(admin_html))
         .route("/admin.css", get(admin_css))
         .route("/admin.js", get(admin_js))
@@ -76,12 +86,18 @@ const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const ADMIN_CSS: &str = include_str!("../assets/admin.css");
 const ADMIN_JS: &str = include_str!("../assets/admin.js");
 
-fn static_asset(content_type: &'static str, body: &'static str) -> impl axum::response::IntoResponse {
+fn static_asset(
+    content_type: &'static str,
+    body: &'static str,
+) -> impl axum::response::IntoResponse {
     (
         StatusCode::OK,
         [
             ("content-type", content_type),
-            ("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'"),
+            (
+                "content-security-policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
+            ),
             ("x-frame-options", "DENY"),
             ("x-content-type-options", "nosniff"),
             ("referrer-policy", "no-referrer"),
@@ -107,18 +123,27 @@ fn api_err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Valu
 }
 
 fn ct_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 fn check_rate_limit(state: &AppState, key: &str) -> Result<(), (StatusCode, Json<Value>)> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let allowed = state
         .rate_limiter
         .lock()
-        .map(|mut rl| rl.allow(key, now))
-        .unwrap_or(false);
+        .is_ok_and(|mut rl| rl.allow(key, now));
     if !allowed {
-        return Err(api_err(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded"));
+        return Err(api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate limit exceeded",
+        ));
     }
     Ok(())
 }
@@ -155,25 +180,38 @@ fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<(), (StatusCo
 
 fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20], (StatusCode, Json<Value>)> {
     if find_chain(chain_id).is_none() {
-        return Err(api_err(StatusCode::BAD_REQUEST, format!("unsupported chainId: {chain_id}")));
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("unsupported chainId: {chain_id}"),
+        ));
     }
-    let raw = state
-        .factories
-        .get(&chain_id)
-        .ok_or_else(|| api_err(StatusCode::SERVICE_UNAVAILABLE, format!("factory not pinned for chainId {chain_id}")))?;
+    let raw = state.factories.get(&chain_id).ok_or_else(|| {
+        api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("factory not pinned for chainId {chain_id}"),
+        )
+    })?;
     parse_address(raw).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-fn resolve_pinned_token(state: &AppState, chain_id: u64) -> Result<([u8; 20], u8), (StatusCode, Json<Value>)> {
-    let (addr_str, dec) = state
-        .pinned_tokens
-        .get(&chain_id)
-        .ok_or_else(|| api_err(StatusCode::SERVICE_UNAVAILABLE, format!("pinned token missing for chainId {chain_id}")))?;
-    let addr = parse_address(addr_str).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+fn resolve_pinned_token(
+    state: &AppState,
+    chain_id: u64,
+) -> Result<([u8; 20], u8), (StatusCode, Json<Value>)> {
+    let (addr_str, dec) = state.pinned_tokens.get(&chain_id).ok_or_else(|| {
+        api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("pinned token missing for chainId {chain_id}"),
+        )
+    })?;
+    let addr =
+        parse_address(addr_str).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok((addr, *dec))
 }
 
-async fn health(State(state): State<Arc<AppState>>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+async fn health(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     state
         .db
         .health_check()
@@ -218,22 +256,36 @@ struct TermsInput {
     #[serde(default)]
     min_gross_amount: Option<String>,
 }
-fn default_flat() -> u32 { MAX_PLATFORM_FLAT_USD_MICROS }
-fn default_plat_bps() -> u16 { MAX_PLATFORM_FEE_BPS }
+fn default_flat() -> u32 {
+    MAX_PLATFORM_FLAT_USD_MICROS
+}
+fn default_plat_bps() -> u16 {
+    MAX_PLATFORM_FEE_BPS
+}
 
-fn parse_terms(state: &AppState, chain_id: u64, t: &TermsInput) -> Result<DepositTermsRaw, (StatusCode, Json<Value>)> {
+fn parse_terms(
+    state: &AppState,
+    chain_id: u64,
+    t: &TermsInput,
+) -> Result<DepositTermsRaw, (StatusCode, Json<Value>)> {
     let bad = |e: String| api_err(StatusCode::BAD_REQUEST, e);
     let (pinned_token, pinned_dec) = resolve_pinned_token(state, chain_id)?;
     let recipient = parse_address(&t.recipient).map_err(bad)?;
     if recipient == ZERO_ADDRESS {
         return Err(bad("recipient cannot be zero".to_string()));
     }
-    let operator_collector = match t.operator_collector.as_deref().filter(|s| !s.trim().is_empty()) {
+    let operator_collector = match t
+        .operator_collector
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(s) => parse_address(s).map_err(bad)?,
         None => ZERO_ADDRESS,
     };
     if operator_collector == ZERO_ADDRESS && t.operator_fee_bps != 0 {
-        return Err(bad("operatorFeeBps requires non-zero operatorCollector".to_string()));
+        return Err(bad(
+            "operatorFeeBps requires non-zero operatorCollector".to_string()
+        ));
     }
     if t.flat_fee_usd_micros > MAX_PLATFORM_FLAT_USD_MICROS {
         return Err(bad("flatFeeUsdMicros exceeds $1.00 cap".to_string()));
@@ -244,8 +296,15 @@ fn parse_terms(state: &AppState, chain_id: u64, t: &TermsInput) -> Result<Deposi
     if t.operator_fee_bps > MAX_OPERATOR_FEE_BPS {
         return Err(bad("operatorFeeBps exceeds 1500 bps cap".to_string()));
     }
-    let min_gross_amount: u128 = match t.min_gross_amount.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => s.trim().parse().map_err(|_| bad(format!("invalid minGrossAmount: {s}")))?,
+    let min_gross_amount: u128 = match t
+        .min_gross_amount
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| bad(format!("invalid minGrossAmount: {s}")))?,
         None => 0,
     };
     let order_id = normalize_order_id(&t.order_id).map_err(bad)?;
@@ -276,7 +335,8 @@ async fn predict(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_api_auth(&headers, &state)?;
     let factory = resolve_factory(&state, body.chain_id)?;
-    let init_hash = parse_bytes32(&state.init_code_hash).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let init_hash = parse_bytes32(&state.init_code_hash)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let terms = parse_terms(&state, body.chain_id, &body.terms)?;
     let salt = derive_salt(body.chain_id, &factory, &terms);
     let deposit = compute_create2_address(&factory, &salt, &init_hash);
@@ -327,16 +387,29 @@ async fn calldata_sweep(
     let mut terms = parse_terms(&state, body.chain_id, &body.item.terms)?;
     let stored = state
         .db
-        .get_policy(body.chain_id, &format_eip55(&terms.operator_collector), &format_eip55(&terms.recipient))
+        .get_policy(
+            body.chain_id,
+            &format_eip55(&terms.operator_collector),
+            &format_eip55(&terms.recipient),
+        )
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let eff = select_effective_policy(stored, body.chain_id).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let eff = select_effective_policy(stored, body.chain_id)
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     terms.flat_fee_usd_micros = eff.flat_fee_usd_micros;
     terms.platform_fee_bps = eff.platform_fee_bps;
     terms.operator_fee_bps = eff.operator_fee_bps;
 
-    let min_net_amount: u128 = match body.item.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => s.trim().parse().map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
+    let min_net_amount: u128 = match body
+        .item
+        .min_net_amount
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
         None => 0,
     };
     let quote = quote_split(&SplitRequest {
@@ -379,7 +452,10 @@ async fn calldata_sweep_many(
         return Err(api_err(StatusCode::BAD_REQUEST, "items cannot be empty"));
     }
     if body.items.len() > MAX_BATCH_SIZE {
-        return Err(api_err(StatusCode::BAD_REQUEST, format!("batch size exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}")));
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("batch size exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}"),
+        ));
     }
     let factory = resolve_factory(&state, body.chain_id)?;
     let mut parsed = Vec::with_capacity(body.items.len());
@@ -387,18 +463,27 @@ async fn calldata_sweep_many(
         let mut terms = parse_terms(&state, body.chain_id, &i.terms)?;
         let stored = state
             .db
-            .get_policy(body.chain_id, &format_eip55(&terms.operator_collector), &format_eip55(&terms.recipient))
+            .get_policy(
+                body.chain_id,
+                &format_eip55(&terms.operator_collector),
+                &format_eip55(&terms.recipient),
+            )
             .await
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let eff = select_effective_policy(stored, body.chain_id).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+        let eff = select_effective_policy(stored, body.chain_id)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
         terms.flat_fee_usd_micros = eff.flat_fee_usd_micros;
         terms.platform_fee_bps = eff.platform_fee_bps;
         terms.operator_fee_bps = eff.operator_fee_bps;
 
-        let min_net_amount: u128 = match i.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(s) => s.trim().parse().map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
-            None => 0,
-        };
+        let min_net_amount: u128 =
+            match i.min_net_amount.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(s) => s
+                    .trim()
+                    .parse()
+                    .map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount"))?,
+                None => 0,
+            };
         let quote = quote_split(&SplitRequest {
             chain_id: body.chain_id,
             amount: terms.min_gross_amount.to_string(),
@@ -411,7 +496,10 @@ async fn calldata_sweep_many(
         validate_calldata_guard(&quote, terms.min_gross_amount, min_net_amount)
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
 
-        parsed.push(SweepItemRaw { terms, min_net_amount });
+        parsed.push(SweepItemRaw {
+            terms,
+            min_net_amount,
+        });
     }
     Ok(Json(json!({
         "chainId": body.chain_id,
@@ -437,9 +525,13 @@ async fn create_operator(
     Json(body): Json<CreateOperatorReq>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     check_bearer(&headers, &state.admin_token)?;
-    let addr = parse_address(&body.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let addr =
+        parse_address(&body.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     if addr == ZERO_ADDRESS {
-        return Err(api_err(StatusCode::BAD_REQUEST, "operatorCollector cannot be zero"));
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "operatorCollector cannot be zero",
+        ));
     }
     let rec = state
         .db
@@ -477,9 +569,13 @@ async fn get_policy(
     Query(q): Query<PolicyQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_bearer(&headers, &state.admin_token)?;
-    let op = format_eip55(&parse_address(&q.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?);
+    let op = format_eip55(
+        &parse_address(&q.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+    );
     let rec = match q.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => format_eip55(&parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?),
+        Some(s) => {
+            format_eip55(&parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?)
+        }
         None => format_eip55(&ZERO_ADDRESS),
     };
     let found = state
@@ -487,7 +583,9 @@ async fn get_policy(
         .get_policy(q.chain_id, &op, &rec)
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "policy": found.unwrap_or_else(|| FeePolicyConfig::default_launch(q.chain_id)) })))
+    Ok(Json(
+        json!({ "policy": found.unwrap_or_else(|| FeePolicyConfig::default_launch(q.chain_id)) }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -505,10 +603,13 @@ async fn upsert_policy(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_bearer(&headers, &state.admin_token)?;
     let mut normalized = body.policy;
-    normalized.operator_collector =
-        format_eip55(&parse_address(&normalized.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?);
-    normalized.recipient =
-        format_eip55(&parse_address(&normalized.recipient).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?);
+    normalized.operator_collector = format_eip55(
+        &parse_address(&normalized.operator_collector)
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+    );
+    normalized.recipient = format_eip55(
+        &parse_address(&normalized.recipient).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+    );
 
     // Server-assigned actor (never trust self-claimed actor from request body).
     match state
@@ -527,7 +628,9 @@ struct AuditQuery {
     #[serde(default = "default_limit")]
     limit: i64,
 }
-fn default_limit() -> i64 { 100 }
+fn default_limit() -> i64 {
+    100
+}
 
 async fn list_audit_log(
     State(state): State<Arc<AppState>>,
@@ -629,10 +732,16 @@ mod tests {
                 "PolicySigner",
                 "EIP-712",
             ] {
-                assert!(!content.contains(forbidden), "{name} contains forbidden token: {forbidden}");
+                assert!(
+                    !content.contains(forbidden),
+                    "{name} contains forbidden token: {forbidden}"
+                );
             }
             let price_key = ["price", "usd"].join("_");
-            assert!(!content.contains(&price_key), "{name} contains forbidden token: {price_key}");
+            assert!(
+                !content.contains(&price_key),
+                "{name} contains forbidden token: {price_key}"
+            );
         }
         assert!(ADMIN_HTML.contains("admin-panel"));
         assert!(ADMIN_CSS.contains("--bg:"));
@@ -641,4 +750,3 @@ mod tests {
         assert!(ADMIN_JS.contains("/admin/audit-log"));
     }
 }
-

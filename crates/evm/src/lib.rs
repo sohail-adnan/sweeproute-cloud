@@ -23,7 +23,10 @@ pub fn parse_address(input: &str) -> Result<[u8; 20], String> {
         .or_else(|| trimmed.strip_prefix("0X"))
         .unwrap_or(trimmed);
     if hex_str.len() != 40 {
-        return Err(format!("invalid address length: expected 40 hex chars, got {}", hex_str.len()));
+        return Err(format!(
+            "invalid address length: expected 40 hex chars, got {}",
+            hex_str.len()
+        ));
     }
     let bytes = hex::decode(hex_str).map_err(|e| format!("invalid address hex: {e}"))?;
     let mut out = [0u8; 20];
@@ -38,7 +41,10 @@ pub fn parse_bytes32(input: &str) -> Result<[u8; 32], String> {
         .or_else(|| trimmed.strip_prefix("0X"))
         .unwrap_or(trimmed);
     if hex_str.len() != 64 {
-        return Err(format!("invalid bytes32 length: expected 64 hex chars, got {}", hex_str.len()));
+        return Err(format!(
+            "invalid bytes32 length: expected 64 hex chars, got {}",
+            hex_str.len()
+        ));
     }
     let bytes = hex::decode(hex_str).map_err(|e| format!("invalid bytes32 hex: {e}"))?;
     let mut out = [0u8; 32];
@@ -210,7 +216,8 @@ mod tests {
                 .unwrap();
         let terms = DepositTermsRaw {
             recipient: parse_address("0x000000000000000000000000000000000000A001").unwrap(),
-            operator_collector: parse_address("0x00000000000000000000000000000000000009E2").unwrap(),
+            operator_collector: parse_address("0x00000000000000000000000000000000000009E2")
+                .unwrap(),
             order_id: normalize_order_id("golden-order-1").unwrap(),
             token,
             expected_decimals: 6,
@@ -247,7 +254,8 @@ mod tests {
         let factory = parse_address("0x1d1499e622D69689cdf9004d05Ec547d650Ff211").unwrap();
         let base = DepositTermsRaw {
             recipient: parse_address("0x000000000000000000000000000000000000A001").unwrap(),
-            operator_collector: parse_address("0x00000000000000000000000000000000000009E2").unwrap(),
+            operator_collector: parse_address("0x00000000000000000000000000000000000009E2")
+                .unwrap(),
             order_id: normalize_order_id("ord-1").unwrap(),
             token: parse_address("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913").unwrap(),
             expected_decimals: 6,

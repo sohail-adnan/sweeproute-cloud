@@ -54,7 +54,10 @@ async fn main() {
             }
         }
         if !chain.token_address.is_empty() {
-            pinned_tokens.insert(chain.chain_id, (chain.token_address.to_string(), chain.token_decimals));
+            pinned_tokens.insert(
+                chain.chain_id,
+                (chain.token_address.to_string(), chain.token_decimals),
+            );
         } else if chain.chain_id == 97 {
             if let Ok(addr) = env::var("BSC_TESTNET_USDT") {
                 if !addr.trim().is_empty() {
@@ -68,11 +71,15 @@ async fn main() {
         db,
         admin_token,
         api_token,
-        allowed_origin: env::var("ALLOWED_ORIGIN").ok().filter(|s| !s.trim().is_empty()),
+        allowed_origin: env::var("ALLOWED_ORIGIN")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
         init_code_hash: VERIFIED_INIT_CODE_HASH.to_string(),
         factories,
         pinned_tokens,
-        rate_limiter: Arc::new(std::sync::Mutex::new(sweeproute_core::payment_plane::RateLimiter::new(120, 60))),
+        rate_limiter: Arc::new(std::sync::Mutex::new(
+            sweeproute_core::payment_plane::RateLimiter::new(120, 60),
+        )),
     });
 
     let port: u16 = env::var("PORT")
@@ -115,7 +122,10 @@ mod tests {
             _ => None,
         })
         .unwrap_err();
-        assert!(err_no_admin.contains("ADMIN_API_TOKEN"), "got: {err_no_admin}");
+        assert!(
+            err_no_admin.contains("ADMIN_API_TOKEN"),
+            "got: {err_no_admin}"
+        );
 
         let err_no_api = load_required_config(|k| match k {
             "DATABASE_URL" => Some("postgres://localhost/test".to_string()),

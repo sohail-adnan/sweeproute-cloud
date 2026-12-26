@@ -9,8 +9,8 @@ pub const USD_MICROS_SCALE: u128 = 1_000_000; // $1.00
 
 /// Hard protocol caps mirrored in `SweepFactory.sol`.
 pub const MAX_PLATFORM_FLAT_USD_MICROS: u32 = 1_000_000; // $1.00 USDT/USDC
-pub const MAX_PLATFORM_FEE_BPS: u16 = 100;               // 1.00%
-pub const MAX_OPERATOR_FEE_BPS: u16 = 1_500;             // 15.00%
+pub const MAX_PLATFORM_FEE_BPS: u16 = 100; // 1.00%
+pub const MAX_OPERATOR_FEE_BPS: u16 = 1_500; // 15.00%
 pub const MAX_BATCH_SIZE: usize = 50;
 
 pub mod payment_plane;
@@ -344,7 +344,10 @@ mod tests {
                 operator_fee_bps: 0,
             })
             .unwrap_err(),
-            CoreError::FlatFeeExceedsCap { provided: 1_000_001, max_cap: 1_000_000 }
+            CoreError::FlatFeeExceedsCap {
+                provided: 1_000_001,
+                max_cap: 1_000_000
+            }
         );
         assert_eq!(
             quote_split(&SplitRequest {
@@ -356,7 +359,10 @@ mod tests {
                 operator_fee_bps: 0,
             })
             .unwrap_err(),
-            CoreError::PlatformBpsExceedsCap { provided: 101, max_cap: 100 }
+            CoreError::PlatformBpsExceedsCap {
+                provided: 101,
+                max_cap: 100
+            }
         );
         assert_eq!(
             quote_split(&SplitRequest {
@@ -368,7 +374,10 @@ mod tests {
                 operator_fee_bps: 1_501,
             })
             .unwrap_err(),
-            CoreError::OperatorBpsExceedsCap { provided: 1_501, max_cap: 1_500 }
+            CoreError::OperatorBpsExceedsCap {
+                provided: 1_501,
+                max_cap: 1_500
+            }
         );
     }
 
@@ -387,11 +396,17 @@ mod tests {
         let mut p = FeePolicyConfig::default_launch(8453);
         assert!(p.validate().is_ok());
         p.operator_fee_bps = 100;
-        assert_eq!(p.validate().unwrap_err(), CoreError::OperatorFeeWithoutCollector);
+        assert_eq!(
+            p.validate().unwrap_err(),
+            CoreError::OperatorFeeWithoutCollector
+        );
         p.operator_collector = "0x00000000000000000000000000000000000009E2".to_string();
         assert!(p.validate().is_ok());
         p.flat_fee_usd_micros = 2_000_000;
-        assert!(matches!(p.validate().unwrap_err(), CoreError::FlatFeeExceedsCap { .. }));
+        assert!(matches!(
+            p.validate().unwrap_err(),
+            CoreError::FlatFeeExceedsCap { .. }
+        ));
     }
 
     #[test]
@@ -418,7 +433,10 @@ mod tests {
                 operator_fee_bps: 0,
             })
             .unwrap_err(),
-            CoreError::FlatFeeExceedsCap { provided: 1_000_001, max_cap: 1_000_000 }
+            CoreError::FlatFeeExceedsCap {
+                provided: 1_000_001,
+                max_cap: 1_000_000
+            }
         );
         assert_eq!(
             quote_split(&SplitRequest {
@@ -430,7 +448,10 @@ mod tests {
                 operator_fee_bps: 0,
             })
             .unwrap_err(),
-            CoreError::PlatformBpsExceedsCap { provided: 101, max_cap: 100 }
+            CoreError::PlatformBpsExceedsCap {
+                provided: 101,
+                max_cap: 100
+            }
         );
         assert_eq!(
             quote_split(&SplitRequest {
@@ -442,7 +463,10 @@ mod tests {
                 operator_fee_bps: 1_501,
             })
             .unwrap_err(),
-            CoreError::OperatorBpsExceedsCap { provided: 1_501, max_cap: 1_500 }
+            CoreError::OperatorBpsExceedsCap {
+                provided: 1_501,
+                max_cap: 1_500
+            }
         );
         assert_eq!(
             quote_split(&SplitRequest {
