@@ -9,13 +9,15 @@ use std::{
 
 use axum::{
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, StatusCode},
+    middleware,
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sweeproute_core::{
+    cors::CorsAllowlist,
     find_chain,
     payment_plane::{select_effective_policy, validate_calldata_guard, RateLimiter},
     quote_split, FeePolicyConfig, SplitRequest, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS,
@@ -27,8 +29,11 @@ use sweeproute_evm::{
     format_eip55, normalize_order_id, parse_address, parse_bytes32, DepositTermsRaw, SweepItemRaw,
     ZERO_ADDRESS,
 };
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
+
+mod cors_middleware;
+
+use cors_middleware::strict_cors;
 
 pub struct AppState {
     pub db: PgStore,
@@ -42,20 +47,10 @@ pub struct AppState {
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let cors = match state
-        .allowed_origin
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(origin) => {
-            if let Ok(hv) = origin.parse::<HeaderValue>() {
-                CorsLayer::new().allow_origin(hv)
-            } else {
-                CorsLayer::new()
-            }
-        }
-        None => CorsLayer::new(), // No wildcard CORS `*`
-    };
+    // Strict CORS (CONTRACTS.md C4.R4/C4.E3): exact allowlist only, never a
+    // wildcard, never credentials. `allowed_origin` holds the raw
+    // comma-separated `ALLOWED_ORIGIN` value.
+    let cors_allowlist = Arc::new(CorsAllowlist::parse(state.allowed_origin.as_deref()));
 
     Router::new()
         .route("/health", get(health))
@@ -77,7 +72,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin", get(admin_html))
         .route("/admin.css", get(admin_css))
         .route("/admin.js", get(admin_js))
-        .layer(cors)
+        .layer(middleware::from_fn_with_state(cors_allowlist, strict_cors))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -675,6 +670,8 @@ async fn upsert_deployment(
 
 #[cfg(test)]
 mod tests {
+    use axum::http::HeaderValue;
+
     use super::*;
 
     fn auth_hdr(val: &str) -> HeaderMap {

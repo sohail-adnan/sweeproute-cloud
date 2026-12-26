@@ -7,6 +7,7 @@ command = "cargo install -q worker-build && worker-build --release"
 
 # Zero private keys stored here. Configure API_AUTH_TOKEN via `wrangler secret put API_AUTH_TOKEN`.
 [vars]
+# Exact CORS allowlist, comma-separated origins only (no wildcard). Empty = no cross-origin access.
 ALLOWED_ORIGIN = ""
 BASE_FACTORY = "0x0000000000000000000000000000000000000000"
 BASE_SEPOLIA_FACTORY = "0x0000000000000000000000000000000000000000"

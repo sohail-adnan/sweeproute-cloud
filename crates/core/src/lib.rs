@@ -13,6 +13,7 @@ pub const MAX_PLATFORM_FEE_BPS: u16 = 100; // 1.00%
 pub const MAX_OPERATOR_FEE_BPS: u16 = 1_500; // 15.00%
 pub const MAX_BATCH_SIZE: usize = 50;
 
+pub mod cors;
 pub mod payment_plane;
 
 pub const VERIFIED_INIT_CODE_HASH: &str =
