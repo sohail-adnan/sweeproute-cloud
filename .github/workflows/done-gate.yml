@@ -1,0 +1,30 @@
+name: Done gate
+
+# Separate from the required PR check (CI / verify): this workflow never
+# triggers on a pull request, so it cannot block a PR merge. It stays red on
+# main while any OPEN clause remains in CONTRACTS.md, and green only when
+# every clause is closed with proof. Red here means "not Done", not
+# "do not merge".
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  done-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: done_gate_verify_contracts
+        run: |
+          BASE="${{ github.event.before }}"
+          python3 scripts/verify_contracts.py --self-test
+          python3 scripts/verify_contracts.py --gate done --base-ref "${BASE:-HEAD~1}"
