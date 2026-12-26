@@ -83,6 +83,7 @@ pub(crate) async fn worker_rpc_call(
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
+        .with_redirect(RequestRedirect::Manual)
         .with_body(Some(body.into()));
     let req = Request::new_with_init(rpc_url, &init)
         .map_err(|_| Error::RustError(format!("RPC request setup failed ({method})")))?;
