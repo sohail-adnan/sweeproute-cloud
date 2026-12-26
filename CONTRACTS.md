@@ -146,7 +146,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   claims confirmed invoices, submits `sweepMany` calldata to the configured
   relayer, polls the receipt, and only then marks invoices `swept`
   → `test_confirmed_payment_swept_exactly_once`, `test_cloud_confirmed_payment_swept_exactly_once_production_cycle`
-- **Ensures:** `C6.E4`: exactly-once claim and submission — concurrent
+- **Ensures:** `C6.E5`: exactly-once claim and submission — concurrent
   scheduled runs claim a confirmed invoice for at most one batch (one atomic
   claim wins), a batch is submitted under one stable idempotency key with
   relayer bearer auth, a retry of the same batch returns the same tx hash,

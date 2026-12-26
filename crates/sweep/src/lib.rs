@@ -17,10 +17,10 @@
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
-use sweeproute_core::{quote_split, SplitRequest, MAX_BATCH_SIZE};
+use sweeproute_core::{quote_split, SplitRequest, MAX_BATCH_SIZE, VERIFIED_INIT_CODE_HASH};
 use sweeproute_evm::{
-    encode_sweep_many, format_eip55, normalize_order_id, parse_address, DepositTermsRaw,
-    SweepItemRaw, ZERO_ADDRESS,
+    compute_create2_address, derive_salt, encode_sweep_many, format_bytes32, format_eip55,
+    normalize_order_id, parse_address, parse_bytes32, DepositTermsRaw, SweepItemRaw, ZERO_ADDRESS,
 };
 
 /// Atomic one-winner claim (D1/SQLite). A single UPDATE: concurrent runs
@@ -34,7 +34,7 @@ pub const CLAIM_CONFIRMED_SQL: &str = "UPDATE invoices SET sweep_batch_id = ?1 \
        AND status = 'confirmed' AND sweep_batch_id IS NULL \
      RETURNING id, chain_id, order_id, recipient, operator_collector, token_address, \
                token_decimals, expected_amount, received_amount, \
-               flat_fee_usd_micros, platform_fee_bps, operator_fee_bps";
+               flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, deposit_address, salt";
 
 /// Batch row is created (status `claiming`) *before* claiming, so a crash
 /// after claim still leaves a resumable batch. Idempotency key = batch id.
@@ -90,7 +90,7 @@ impl BatchStatus {
             BatchStatus::Failed => "failed",
         }
     }
-    pub fn from_str(s: &str) -> Result<Self, String> {
+    pub fn parse_status(s: &str) -> Result<Self, String> {
         Ok(match s {
             "claiming" => BatchStatus::Claiming,
             "queued" => BatchStatus::Queued,
@@ -122,6 +122,10 @@ pub struct ClaimedInvoice {
     pub flat_fee_usd_micros: u32,
     pub platform_fee_bps: u16,
     pub operator_fee_bps: u16,
+    /// Persisted snapshot binding (migration 0003): recomputed salt/deposit
+    /// must match, else the batch fails closed and is never submitted.
+    pub deposit_address: String,
+    pub salt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,9 +199,7 @@ pub fn classify_relayer_http(status: u16, tx_hash: Option<&str>) -> RelayerOutco
 }
 
 pub fn is_tx_hash(s: &str) -> bool {
-    s.len() == 66
-        && s.starts_with("0x")
-        && s[2..].chars().all(|c| c.is_ascii_hexdigit())
+    s.len() == 66 && s.starts_with("0x") && s[2..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,10 +231,7 @@ pub trait SweepStore {
         &self,
         batch_id: &str,
     ) -> impl Future<Output = Result<Vec<ClaimedInvoice>, String>>;
-    fn delete_batch_if_empty(
-        &self,
-        batch_id: &str,
-    ) -> impl Future<Output = Result<(), String>>;
+    fn delete_batch_if_empty(&self, batch_id: &str) -> impl Future<Output = Result<(), String>>;
     fn save_calldata(
         &self,
         batch_id: &str,
@@ -289,10 +288,7 @@ pub trait SweepStore {
 }
 
 pub trait Relayer {
-    fn submit(
-        &self,
-        req: &RelayerRequest,
-    ) -> impl Future<Output = RelayerOutcome>;
+    fn submit(&self, req: &RelayerRequest) -> impl Future<Output = RelayerOutcome>;
 }
 
 pub trait ReceiptSource {
@@ -344,13 +340,17 @@ pub struct SweepCycleReport {
 /// Fails closed on underpayment, dust/unsweepable quotes, or bad terms.
 pub fn build_sweep_calldata(
     chain_id: u64,
+    factory: &[u8; 20],
     invoices: &[ClaimedInvoice],
 ) -> Result<String, String> {
     if invoices.is_empty() {
         return Err("cannot build sweep calldata for zero invoices".to_string());
     }
     if invoices.len() > MAX_BATCH_SIZE {
-        return Err(format!("batch size {} exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}", invoices.len()));
+        return Err(format!(
+            "batch size {} exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}",
+            invoices.len()
+        ));
     }
     let mut sorted: Vec<&ClaimedInvoice> = invoices.iter().collect();
     sorted.sort_by(|a, b| a.id.cmp(&b.id));
@@ -361,7 +361,10 @@ pub fn build_sweep_calldata(
     let mut items = Vec::with_capacity(sorted.len());
     for inv in sorted {
         if inv.chain_id != chain_id {
-            return Err(format!("invoice {} is for chain {}, not {chain_id}", inv.id, inv.chain_id));
+            return Err(format!(
+                "invoice {} is for chain {}, not {chain_id}",
+                inv.id, inv.chain_id
+            ));
         }
         if inv.expected_amount == 0 || inv.received_amount < inv.expected_amount {
             return Err(format!(
@@ -386,25 +389,48 @@ pub fn build_sweep_calldata(
             operator_fee_bps: inv.operator_fee_bps,
         })
         .map_err(|e| e.to_string())?;
-        let min_net_amount: u128 = quote.net_amount.parse().unwrap_or(0);
+        let min_net_amount: u128 = quote
+            .net_amount
+            .parse()
+            .map_err(|_| format!("invoice {} quote net_amount unparseable", inv.id))?;
         sweeproute_core::payment_plane::validate_calldata_guard(
             &quote,
             inv.expected_amount,
             min_net_amount,
         )
         .map_err(|e| format!("invoice {}: {e}", inv.id))?;
+        let terms = DepositTermsRaw {
+            recipient,
+            operator_collector,
+            order_id: normalize_order_id(&inv.order_id)?,
+            token: parse_address(&inv.token_address)?,
+            expected_decimals: inv.token_decimals,
+            flat_fee_usd_micros: inv.flat_fee_usd_micros,
+            platform_fee_bps: inv.platform_fee_bps,
+            operator_fee_bps: inv.operator_fee_bps,
+            min_gross_amount: inv.expected_amount,
+        };
+        // Snapshot binding: the persisted salt/deposit must recompute from
+        // exactly these terms, or calldata could sweep a different deposit
+        // than the one that was funded. Legacy rows without a salt fail
+        // closed (visible failed batch), never submit unverified terms.
+        let salt = derive_salt(chain_id, factory, &terms);
+        if inv.salt.is_empty() || !format_bytes32(&salt).eq_ignore_ascii_case(&inv.salt) {
+            return Err(format!(
+                "invoice {} persisted salt does not match recomputed salt (fail-closed)",
+                inv.id
+            ));
+        }
+        let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH)?;
+        let deposit = compute_create2_address(factory, &salt, &init_hash);
+        if !format_eip55(&deposit).eq_ignore_ascii_case(&inv.deposit_address) {
+            return Err(format!(
+                "invoice {} persisted depositAddress does not match recomputed address (fail-closed)",
+                inv.id
+            ));
+        }
         items.push(SweepItemRaw {
-            terms: DepositTermsRaw {
-                recipient,
-                operator_collector,
-                order_id: normalize_order_id(&inv.order_id)?,
-                token: parse_address(&inv.token_address)?,
-                expected_decimals: inv.token_decimals,
-                flat_fee_usd_micros: inv.flat_fee_usd_micros,
-                platform_fee_bps: inv.platform_fee_bps,
-                operator_fee_bps: inv.operator_fee_bps,
-                min_gross_amount: inv.expected_amount,
-            },
+            terms,
             min_net_amount,
         });
     }
@@ -438,9 +464,15 @@ where
     // this cycle releases its invoices, and they must not be re-claimed
     // and resubmitted in a hot loop within the same cron run.
     if report.batches_processed < cfg.max_batches_per_cycle {
-        let batch = store.create_claiming_batch(cfg.chain_id, cfg.now_unix).await?;
+        let batch = store
+            .create_claiming_batch(cfg.chain_id, cfg.now_unix)
+            .await?;
         let claimed = store
-            .claim_confirmed(cfg.chain_id, &batch.id, cfg.max_batch_size.min(MAX_BATCH_SIZE))
+            .claim_confirmed(
+                cfg.chain_id,
+                &batch.id,
+                cfg.max_batch_size.min(MAX_BATCH_SIZE),
+            )
             .await?;
         if claimed.is_empty() {
             store.delete_batch_if_empty(&batch.id).await?;
@@ -477,37 +509,38 @@ where
         return poll_receipt(store, receipts, cfg, &batch.id, &tx_hash, report).await;
     }
 
-    let calldata = match batch.calldata.clone() {
-        Some(existing) => existing,
-        None => {
-            let mut claimed = store.claimed_invoices(&batch.id).await?;
+    let calldata = if let Some(existing) = batch.calldata.clone() {
+        existing
+    } else {
+        let mut claimed = store.claimed_invoices(&batch.id).await?;
+        if claimed.is_empty() {
+            // Crash after batch creation, before claim: claim now.
+            claimed = store
+                .claim_confirmed(
+                    cfg.chain_id,
+                    &batch.id,
+                    cfg.max_batch_size.min(MAX_BATCH_SIZE),
+                )
+                .await?;
+            report.claimed_invoices += claimed.len();
             if claimed.is_empty() {
-                // Crash after batch creation, before claim: claim now.
-                claimed = store
-                    .claim_confirmed(
-                        cfg.chain_id,
-                        &batch.id,
-                        cfg.max_batch_size.min(MAX_BATCH_SIZE),
-                    )
-                    .await?;
-                report.claimed_invoices += claimed.len();
-                if claimed.is_empty() {
-                    store.delete_batch_if_empty(&batch.id).await?;
-                    return Ok(());
-                }
+                store.delete_batch_if_empty(&batch.id).await?;
+                return Ok(());
             }
-            match build_sweep_calldata(cfg.chain_id, &claimed) {
-                Ok(data) => {
-                    let ids: Vec<String> = claimed.iter().map(|i| i.id.clone()).collect();
-                    store.save_calldata(&batch.id, &ids, &data, cfg.now_unix).await?;
-                    data
-                }
-                Err(e) => {
-                    // Bad terms/dust: keep the claim, fail visibly, never loop.
-                    store.record_failed(&batch.id, &e, cfg.now_unix).await?;
-                    report.failed += 1;
-                    return Ok(());
-                }
+        }
+        match build_sweep_calldata(cfg.chain_id, &cfg.factory, &claimed) {
+            Ok(data) => {
+                let ids: Vec<String> = claimed.iter().map(|i| i.id.clone()).collect();
+                store
+                    .save_calldata(&batch.id, &ids, &data, cfg.now_unix)
+                    .await?;
+                data
+            }
+            Err(e) => {
+                // Bad terms/dust: keep the claim, fail visibly, never loop.
+                store.record_failed(&batch.id, &e, cfg.now_unix).await?;
+                report.failed += 1;
+                return Ok(());
             }
         }
     };
@@ -529,7 +562,9 @@ where
     match relayer.submit(&req).await {
         RelayerOutcome::Submitted { tx_hash } if is_tx_hash(&tx_hash) => {
             let tx_hash = tx_hash.to_lowercase();
-            store.record_submitted(&batch.id, &tx_hash, cfg.now_unix).await?;
+            store
+                .record_submitted(&batch.id, &tx_hash, cfg.now_unix)
+                .await?;
             report.submitted += 1;
             poll_receipt(store, receipts, cfg, &batch.id, &tx_hash, report).await
         }
@@ -545,7 +580,9 @@ where
             Ok(())
         }
         RelayerOutcome::Rejected { error } => {
-            store.record_rejected(&batch.id, &error, cfg.now_unix).await?;
+            store
+                .record_rejected(&batch.id, &error, cfg.now_unix)
+                .await?;
             report.rejected += 1;
             Ok(())
         }
@@ -587,6 +624,27 @@ where
                     .await?;
                 report.submission_unknown += 1;
             }
+            Ok(())
+        }
+        Ok(ReceiptOutcome::Reverted { to })
+            if to
+                .as_deref()
+                .is_some_and(|t| !t.eq_ignore_ascii_case(&format_eip55(&cfg.factory))) =>
+        {
+            // A reverted tx to somewhere else proves nothing about our
+            // submission: keep the claim, never release for re-claim.
+            store
+                .record_submission_unknown(
+                    batch_id,
+                    &format!(
+                        "reverted receipt to {} != factory {}",
+                        to.as_deref().unwrap_or(""),
+                        format_eip55(&cfg.factory)
+                    ),
+                    cfg.now_unix,
+                )
+                .await?;
+            report.submission_unknown += 1;
             Ok(())
         }
         Ok(ReceiptOutcome::Reverted { .. }) => {

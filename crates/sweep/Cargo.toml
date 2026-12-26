@@ -10,5 +10,10 @@ serde.workspace = true
 sweeproute-core = { path = "../core" }
 sweeproute-evm = { path = "../evm" }
 
+[lints]
+workspace = true
+
 [dev-dependencies]
 tokio.workspace = true
+sweeproute-core = { path = "../core" }
+sweeproute-evm = { path = "../evm" }

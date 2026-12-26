@@ -1,25 +1,14 @@
 -- SweepRoute Cloud D1 (SQLite) — P0-2 exactly-once sweep (node issue #3)
 --
--- 1. Persist the fee terms each invoice was created with, so the scheduled
---    sweep can rebuild the exact DepositTerms/calldata for a confirmed
---    payment. Pre-existing rows receive launch-default values: their true
---    historical terms were never recorded (testnet only, no live money).
---    Column names match the P0-3 persisted-terms work so the two branches
---    converge on rebase instead of inventing a second spelling.
--- 2. Rebuild sweep_batches with the exactly-once state machine:
+-- Persisted invoice fee terms already exist (migration 0003, issue #2), so
+-- the scheduled sweep rebuilds exact DepositTerms/calldata from the stored
+-- snapshot. This migration only rebuilds sweep_batches with the exactly-once state machine:
 --    claiming -> queued -> submitting -> submitted -> confirmed
 --                              \-> submission_unknown (ambiguous, retry
 --                                  same idempotency key, never requeue)
 --                              \-> failed (reverted: invoices released;
 --                                  bad terms: claim kept, visible)
 --    idempotency_key and tx_hash are unique.
-
-ALTER TABLE invoices ADD COLUMN flat_fee_usd_micros INTEGER NOT NULL DEFAULT 1000000
-    CHECK (flat_fee_usd_micros BETWEEN 0 AND 1000000);
-ALTER TABLE invoices ADD COLUMN platform_fee_bps INTEGER NOT NULL DEFAULT 100
-    CHECK (platform_fee_bps BETWEEN 0 AND 100);
-ALTER TABLE invoices ADD COLUMN operator_fee_bps INTEGER NOT NULL DEFAULT 0
-    CHECK (operator_fee_bps BETWEEN 0 AND 1500);
 
 CREATE TABLE sweep_batches_new (
     id              TEXT PRIMARY KEY,

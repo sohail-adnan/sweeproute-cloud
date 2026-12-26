@@ -156,9 +156,9 @@ def main() -> int:
     #    extracted from crates/sweep/src/lib.rs, executed for real).
     import re
 
-    mig_0003 = mig_dir / "0003_d1_sweep_exactly_once.sql"
+    mig_0003 = mig_dir / "0005_d1_sweep_exactly_once.sql"
     if not mig_0003.exists():
-        print("FAIL: 0003_d1_sweep_exactly_once.sql missing (confirmed payments never swept)", file=sys.stderr)
+        print("FAIL: 0005_d1_sweep_exactly_once.sql missing (confirmed payments never swept)", file=sys.stderr)
         return 1
     conn.executescript(mig_0003.read_text(encoding="utf-8"))
 

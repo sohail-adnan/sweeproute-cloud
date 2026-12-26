@@ -1,15 +1,8 @@
 -- SweepRoute Cloud — P0-2 exactly-once sweep schema parity (PostgreSQL)
--- Mirrors adapters/cloudflare-worker/migrations/0003_d1_sweep_exactly_once.sql.
+-- Mirrors adapters/cloudflare-worker/migrations/0005_d1_sweep_exactly_once.sql.
 -- The Axum/Postgres adapter has no scheduled sweep path yet; this keeps the
 -- schema honest and identical so the same engine can run there later.
 -- Testnet only, no live money.
-
-ALTER TABLE invoices ADD COLUMN IF NOT EXISTS flat_fee_usd_micros INTEGER NOT NULL DEFAULT 1000000
-    CHECK (flat_fee_usd_micros BETWEEN 0 AND 1000000);
-ALTER TABLE invoices ADD COLUMN IF NOT EXISTS platform_fee_bps INTEGER NOT NULL DEFAULT 100
-    CHECK (platform_fee_bps BETWEEN 0 AND 100);
-ALTER TABLE invoices ADD COLUMN IF NOT EXISTS operator_fee_bps INTEGER NOT NULL DEFAULT 0
-    CHECK (operator_fee_bps BETWEEN 0 AND 1500);
 
 ALTER TABLE sweep_batches ADD COLUMN IF NOT EXISTS idempotency_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE sweep_batches ADD COLUMN IF NOT EXISTS invoice_ids TEXT NOT NULL DEFAULT '[]';
