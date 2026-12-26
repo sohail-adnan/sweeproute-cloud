@@ -264,6 +264,27 @@ pub fn quote_split(req: &SplitRequest) -> Result<SplitQuote, CoreError> {
 mod tests {
     use super::*;
 
+    // One builder for the fee-cap error cases (C13.E5 dedupe): each case
+    // states only what varies, assertions stay exact.
+    fn split_err(
+        chain_id: u64,
+        amount: &str,
+        has_operator: bool,
+        flat_fee_usd_micros: u32,
+        platform_fee_bps: u16,
+        operator_fee_bps: u16,
+    ) -> CoreError {
+        quote_split(&SplitRequest {
+            chain_id,
+            amount: amount.to_string(),
+            has_operator,
+            flat_fee_usd_micros,
+            platform_fee_bps,
+            operator_fee_bps,
+        })
+        .unwrap_err()
+    }
+
     #[test]
     fn small_deposit_is_marked_unsweepable_never_seized() {
         let q = quote_split(&SplitRequest {
@@ -328,45 +349,21 @@ mod tests {
     #[test]
     fn fee_caps_reject_excess_flat_platform_and_operator_fees() {
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 8453,
-                amount: "50000000".to_string(),
-                has_operator: true,
-                flat_fee_usd_micros: 1_000_001,
-                platform_fee_bps: 100,
-                operator_fee_bps: 0,
-            })
-            .unwrap_err(),
+            split_err(8453, "50000000", true, 1_000_001, 100, 0),
             CoreError::FlatFeeExceedsCap {
                 provided: 1_000_001,
                 max_cap: 1_000_000
             }
         );
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 8453,
-                amount: "50000000".to_string(),
-                has_operator: true,
-                flat_fee_usd_micros: 1_000_000,
-                platform_fee_bps: 101,
-                operator_fee_bps: 0,
-            })
-            .unwrap_err(),
+            split_err(8453, "50000000", true, 1_000_000, 101, 0),
             CoreError::PlatformBpsExceedsCap {
                 provided: 101,
                 max_cap: 100
             }
         );
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 56,
-                amount: "50000000000000000000".to_string(),
-                has_operator: true,
-                flat_fee_usd_micros: 1_000_000,
-                platform_fee_bps: 100,
-                operator_fee_bps: 1_501,
-            })
-            .unwrap_err(),
+            split_err(56, "50000000000000000000", true, 1_000_000, 100, 1_501),
             CoreError::OperatorBpsExceedsCap {
                 provided: 1_501,
                 max_cap: 1_500
@@ -464,72 +461,32 @@ mod tests {
     #[test]
     fn test_c2_invalid_inputs_return_core_error() {
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 1,
-                amount: "50000000".to_string(),
-                has_operator: false,
-                flat_fee_usd_micros: 1_000_000,
-                platform_fee_bps: 100,
-                operator_fee_bps: 0,
-            })
-            .unwrap_err(),
+            split_err(1, "50000000", false, 1_000_000, 100, 0),
             CoreError::UnsupportedChain(1)
         );
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 8453,
-                amount: "50000000".to_string(),
-                has_operator: false,
-                flat_fee_usd_micros: 1_000_001,
-                platform_fee_bps: 100,
-                operator_fee_bps: 0,
-            })
-            .unwrap_err(),
+            split_err(8453, "50000000", false, 1_000_001, 100, 0),
             CoreError::FlatFeeExceedsCap {
                 provided: 1_000_001,
                 max_cap: 1_000_000
             }
         );
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 8453,
-                amount: "50000000".to_string(),
-                has_operator: false,
-                flat_fee_usd_micros: 1_000_000,
-                platform_fee_bps: 101,
-                operator_fee_bps: 0,
-            })
-            .unwrap_err(),
+            split_err(8453, "50000000", false, 1_000_000, 101, 0),
             CoreError::PlatformBpsExceedsCap {
                 provided: 101,
                 max_cap: 100
             }
         );
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 56,
-                amount: "50000000000000000000".to_string(),
-                has_operator: true,
-                flat_fee_usd_micros: 1_000_000,
-                platform_fee_bps: 100,
-                operator_fee_bps: 1_501,
-            })
-            .unwrap_err(),
+            split_err(56, "50000000000000000000", true, 1_000_000, 100, 1_501),
             CoreError::OperatorBpsExceedsCap {
                 provided: 1_501,
                 max_cap: 1_500
             }
         );
         assert_eq!(
-            quote_split(&SplitRequest {
-                chain_id: 8453,
-                amount: "50000000".to_string(),
-                has_operator: false,
-                flat_fee_usd_micros: 1_000_000,
-                platform_fee_bps: 100,
-                operator_fee_bps: 50,
-            })
-            .unwrap_err(),
+            split_err(8453, "50000000", false, 1_000_000, 100, 50),
             CoreError::OperatorFeeWithoutCollector
         );
     }
