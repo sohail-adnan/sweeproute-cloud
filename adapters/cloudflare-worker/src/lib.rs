@@ -561,14 +561,24 @@ mod sweep_phase;
 mod watcher;
 
 use watcher::{
-    post_hmac_webhook, rpc_url_for_chain, worker_rpc_call, ActiveEventRow, ScheduledInvoiceRow,
+    dispatch_webhook_outbox, rpc_url_for_chain, worker_rpc_call, ActiveEventRow,
+    ScheduledInvoiceRow, ENQUEUE_WEBHOOK_DELIVERY_SQL,
 };
+
+const UPDATE_INVOICE_RECONCILIATION_SQL: &str = r#"
+    UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3
+    WHERE id = ?4 AND status IN ('pending', 'confirming')
+"#;
 
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
         return;
     };
+    let now_ts = (Date::now().as_millis() / 1000) as u64;
+    if dispatch_webhook_outbox(&db, now_ts).await.is_err() {
+        console_log!("webhook outbox dispatch failed");
+    }
     // Exactly-once sweep phase runs even when no invoice is pending:
     // confirmed invoices must sweep without waiting for new deposits.
     let sweep_now_ts = (event.schedule() / 1000.0) as u64;
@@ -593,8 +603,6 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     for r in rows {
         by_chain.entry(r.chain_id as u64).or_default().push(r);
     }
-    let now_ts = (event.schedule() / 1000.0) as u64;
-
     for (chain_id, invoices) in by_chain {
         let Some(rpc_url) = rpc_url_for_chain(&env, chain_id) else {
             continue;
@@ -739,17 +747,6 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                 sweeproute_core::payment_plane::InvoiceStatus::Confirmed => "confirmed",
                 sweeproute_core::payment_plane::InvoiceStatus::Swept => "swept",
             };
-            if let Ok(up) = db
-                .prepare("UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3 WHERE id = ?4")
-                .bind(&[
-                    total.to_string().into(),
-                    (confs as f64).into(),
-                    next_str.into(),
-                    inv.id.clone().into(),
-                ])
-            {
-                let _ = up.run().await;
-            }
             if next_str == "confirmed" && inv.status != "confirmed" {
                 if let (Some(wurl), Some(wsec)) =
                     (inv.webhook_url.as_deref(), inv.webhook_secret.as_deref())
@@ -764,9 +761,60 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                             wsec,
                             now_ts,
                         );
-                        let _ = post_hmac_webhook(wurl, &delivery).await;
+                        let Ok(enqueue) = db.prepare(ENQUEUE_WEBHOOK_DELIVERY_SQL).bind(&[
+                            delivery.event_id.clone().into(),
+                            inv.id.clone().into(),
+                            wurl.into(),
+                            delivery.event_type.clone().into(),
+                            delivery.payload_json.clone().into(),
+                            delivery.signature_header.clone().into(),
+                            (now_ts as f64).into(),
+                        ]) else {
+                            console_log!(
+                                "failed to prepare confirmation and webhook enqueue for invoice {}",
+                                inv.id
+                            );
+                            continue;
+                        };
+                        let Ok(update) = db.prepare(UPDATE_INVOICE_RECONCILIATION_SQL).bind(&[
+                            total.to_string().into(),
+                            (confs as f64).into(),
+                            next_str.into(),
+                            inv.id.clone().into(),
+                        ]) else {
+                            console_log!(
+                                "failed to prepare invoice confirmation for invoice {}",
+                                inv.id
+                            );
+                            continue;
+                        };
+                        if db.batch(vec![enqueue, update]).await.is_err() {
+                            console_log!(
+                                "failed to persist invoice confirmation and webhook for invoice {}",
+                                inv.id
+                            );
+                        }
+                        continue;
                     }
                 }
+            }
+            let Ok(up) = db.prepare(UPDATE_INVOICE_RECONCILIATION_SQL).bind(&[
+                total.to_string().into(),
+                (confs as f64).into(),
+                next_str.into(),
+                inv.id.clone().into(),
+            ]) else {
+                console_log!(
+                    "failed to prepare invoice reconciliation for invoice {}",
+                    inv.id
+                );
+                continue;
+            };
+            if up.run().await.is_err() {
+                console_log!(
+                    "failed to persist invoice reconciliation for invoice {}",
+                    inv.id
+                );
             }
         }
     }

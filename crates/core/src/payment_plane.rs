@@ -60,6 +60,7 @@ pub struct SweepBatch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookEvent {
+    pub event_id: String,
     pub event_type: String,
     pub invoice_id: String,
     pub payload_json: String,
@@ -189,15 +190,23 @@ pub fn build_webhook_delivery(
     secret: &str,
     timestamp: u64,
 ) -> WebhookEvent {
-    let payload_json = format!(
-        r#"{{"event":"{event_type}","invoiceId":"{invoice_id}","chainId":{chain_id},"receivedAmount":"{received}","confirmations":{confirmations}}}"#
-    );
+    let event_id = format!("{event_type}:{invoice_id}");
+    let payload_json = serde_json::json!({
+        "eventId": event_id,
+        "event": event_type,
+        "invoiceId": invoice_id,
+        "chainId": chain_id,
+        "receivedAmount": received.to_string(),
+        "confirmations": confirmations
+    })
+    .to_string();
     let signature_header = sign_webhook_hmac(
         &SecretString::from(secret.to_string()),
         timestamp,
         &payload_json,
     );
     WebhookEvent {
+        event_id,
         event_type: event_type.to_string(),
         invoice_id: invoice_id.to_string(),
         payload_json,
@@ -395,20 +404,15 @@ impl PaymentLedger {
             inv.confirmations = confs;
             if confs >= inv.confirmations_required && inv.status != InvoiceStatus::Confirmed {
                 inv.status = InvoiceStatus::Confirmed;
-                let body = format!(
-                    r#"{{"invoiceId":"{}","status":"confirmed","amount":"{}"}}"#,
-                    inv.id, inv.received_amount
-                );
-                self.webhooks.push(WebhookEvent {
-                    event_type: "payment.confirmed".to_string(),
-                    invoice_id: inv.id.clone(),
-                    signature_header: sign_webhook_hmac(
-                        &SecretString::from(webhook_secret.to_string()),
-                        now_ts,
-                        &body,
-                    ),
-                    payload_json: body,
-                });
+                self.webhooks.push(build_webhook_delivery(
+                    "payment.confirmed",
+                    &inv.id,
+                    chain_id,
+                    inv.received_amount,
+                    confs,
+                    webhook_secret,
+                    now_ts,
+                ));
                 confirmed_now += 1;
             }
         }
@@ -750,6 +754,49 @@ mod tests {
         );
         assert!(wh.signature_header.starts_with("t=1700000000,v1="));
         assert_eq!(wh.signature_header.len(), "t=1700000000,v1=".len() + 64);
-        assert!(wh.payload_json.contains("\"invoiceId\":\"inv-1\""));
+        let payload: serde_json::Value = serde_json::from_str(&wh.payload_json).unwrap();
+        assert_eq!(payload["eventId"], "payment.confirmed:inv-1");
+        assert_eq!(payload["invoiceId"], "inv-1");
+        assert_eq!(payload["receivedAmount"], "50000000");
+        let webhook_secret = SecretString::from("sec".to_string());
+        assert!(crate::secret_util::verify_webhook_hmac(
+            &webhook_secret,
+            &wh.signature_header,
+            &wh.payload_json,
+            1_700_000_000,
+            0
+        ));
+        assert!(!crate::secret_util::verify_webhook_hmac(
+            &webhook_secret,
+            &wh.signature_header,
+            &format!("{} ", wh.payload_json),
+            1_700_000_000,
+            0
+        ));
+        let retry = build_webhook_delivery(
+            "payment.confirmed",
+            "inv-1",
+            84532,
+            50_000_000,
+            2,
+            "sec",
+            1_700_000_001,
+        );
+        assert_eq!(retry.event_id, wh.event_id);
+        assert_eq!(retry.payload_json, wh.payload_json);
+
+        let escaped = build_webhook_delivery(
+            "payment.confirmed\"",
+            "invoice\n1",
+            84532,
+            50_000_000,
+            2,
+            "sec",
+            1_700_000_000,
+        );
+        let escaped_payload: serde_json::Value =
+            serde_json::from_str(&escaped.payload_json).unwrap();
+        assert_eq!(escaped_payload["invoiceId"], "invoice\n1");
+        assert_eq!(escaped_payload["event"], "payment.confirmed\"");
     }
 }
