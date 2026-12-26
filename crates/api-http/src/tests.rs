@@ -772,7 +772,7 @@ async fn test_tower_governor_429_isolation_and_body_cap() {
     let get_chains = |token: &str| {
         Request::builder()
             .uri("/chains")
-            .header("authorization", format!("{token}"))
+            .header("authorization", token)
             .body(Body::empty())
             .unwrap()
     };
