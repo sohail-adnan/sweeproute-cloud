@@ -6,7 +6,8 @@ in section 4 exists. PR #59 (`fix/cloud-5-wrangler-config-probe`, refs
 #5) merged to `main` on 2026-12-26 (`294528c`): the RPC variables, the
 `scripts/verify_wrangler_config.py` deploy-profile gate and
 `scripts/deploy_worker.sh` are now on `main`. The gate still rejects the
-committed placeholder config, so no deploy can pass until section 4 is
+committed config while factories and the relayer are disabled and required
+Worker secrets are unattested, so no deploy can pass until section 4 is
 done. Note: `main` CI is red only at `ci_verify_contract_clauses`
 because sections C6–C9 still carry `[OPEN]` markers (issue #1); that is
 pre-existing, separate from this plan, and this plan does not close them.
@@ -70,7 +71,7 @@ the Worker:
   but no Worker code reads it; setting it on the Worker would be a spare
   credential with no purpose. It must still differ from `API_AUTH_TOKEN`
   wherever the server adapter runs.
-- `DATABASE_URL`, `POLICY_SIGNER_BACKEND`, `PORT` — server adapter only.
+- `DATABASE_URL`, `PORT` — server adapter only.
   The Worker uses the D1 binding `DB`; there is no database password.
 - Webhook secrets — per-invoice values stored in D1 (`webhook_secret`
   column), generated per merchant/invoice, never an environment variable.
@@ -84,14 +85,15 @@ Sohail supplies the values because only he can create the resources.
 
 | Name | Current committed value | Needed value |
 |---|---|---|
-| `ALLOWED_ORIGIN` | `""` (no cross-origin) | Exact comma-separated HTTPS origins, or stay empty. Never `*`. |
+| `ALLOWED_ORIGIN` | A preview HTTPS origin is currently configured | Set exact comma-separated HTTPS origins, or leave empty for no cross-origin access. Never `*`. |
 | `BASE_SEPOLIA_FACTORY` | zero address (disabled) | Deployed testnet `SweepFactory` address. At least one factory must be non-zero or the #59 gate rejects deploy. |
 | `BSC_TESTNET_FACTORY` | zero address (disabled) | Only if BSC testnet is in scope; then `BSC_TESTNET_USDT` must also be set. |
 | `BASE_FACTORY`, `BSC_FACTORY` | zero address (disabled) | Stay zero for the whole testnet phase. |
 | `BSC_TESTNET_USDT` | `""` | Pinned testnet USDT token address, only with the BSC testnet factory. |
 | `RELAYER_URL` | `""` | Public HTTPS relayer endpoint (no credentials in the URL). Empty = sweep phase skipped and deploy gate fails. |
-| `BASE_RPC_URL`, `BASE_SEPOLIA_RPC_URL`, `BSC_RPC_URL`, `BSC_TESTNET_RPC_URL` | Declared empty in `[vars]` (since #59) | Public keyless HTTPS URL here, **or** leave empty and set the same name as a Worker secret (section 1b). Never a key-bearing URL here. |
-| D1 `database_id` (binding `DB`, name `sweeproute-cloud`) | `00000000-0000-0000-0000-000000000000` placeholder | Real UUID from `wrangler d1 create sweeproute-cloud`. An identifier, not a secret; committed. |
+| `BASE_RPC_URL`, `BSC_RPC_URL` | Empty in `[vars]` | Leave empty for mainnet, or configure public keyless HTTPS URLs; key-bearing URLs belong in Worker secrets. |
+| `BASE_SEPOLIA_RPC_URL`, `BSC_TESTNET_RPC_URL` | Public keyless HTTPS URLs are currently set in `[vars]` | Keep public keyless HTTPS URLs here, or set the same names as Worker secrets if key-bearing. |
+| D1 binding `DB` | Name `sweeproute-testnet`; a non-zero UUID is configured | Verify the configured ID refers to the intended D1 resource before deployment. The ID is a non-secret identifier; update it if the resource changes. |
 | Cron trigger | `*/5 * * * *` | Already set; the scheduled watcher/sweep handler. |
 | `INIT_CODE_HASH` | Absent on purpose | Never add it: single-sourced from shared `sweeproute-core` (C12.R1); the #59 gate rejects a mirrored literal. |
 
@@ -175,20 +177,21 @@ from section 1a. The gate fails until all of that is true.
    throwaway local values for `API_AUTH_TOKEN` and `RELAYER_AUTH_TOKEN`
    (names as in 1b; local-only values, never reused in Cloudflare), then
    `wrangler dev` with local D1. Apply migrations locally
-   (`wrangler d1 migrations apply sweeproute-cloud --local`; files
+   (`wrangler d1 migrations apply sweeproute-testnet --local`; files
    `0001`–`0005` in `adapters/cloudflare-worker/migrations/`).
    Pass: `GET /health` returns `status: ok`, `signingKeysHeld: 0`;
    an unauthenticated `GET /v1/invoices` returns 401; with the local
    bearer token it returns an empty list. Evidence: terminal transcript
    with tokens redacted (names only).
 2. **Negative config tests.** Point the deploy-profile gate at the
-   committed placeholder template. Pass: it fails naming the placeholder
-   D1 id, all-zero factories, empty `RELAYER_URL` and unattested secret
-   names — missing config fails visibly, never silently (issue #5).
-3. **Provision testnet resources (Sohail).** `wrangler d1 create
-   sweeproute-cloud`; commit the real `database_id`, the testnet factory
-   address(es), `RELAYER_URL` and any public RPC URLs by PR (plain values
-   only, section 1c). Set Worker secrets by `wrangler secret put` for
+   committed config. Pass: it fails naming all-zero factories, empty
+   `RELAYER_URL` and unattested secret names — missing config fails
+   visibly, never silently (issue #5).
+3. **Provision testnet resources (Sohail).** Verify that the configured
+   `DB` binding identifies the intended D1 database; if the resource
+   changes, update its name and `database_id` together by PR. Commit the
+   testnet factory address(es), `RELAYER_URL` and any public RPC URLs by
+   PR (plain values only, section 1c). Set Worker secrets by `wrangler secret put` for
    `API_AUTH_TOKEN`, `RELAYER_AUTH_TOKEN` and any key-bearing RPC URL.
    Pass: `wrangler secret list` shows the expected names; the PR diff
    contains no secret value and the gitleaks job is green.
@@ -211,7 +214,7 @@ from section 1a. The gate fails until all of that is true.
    migrations apply, deployment succeeds, and `/health` passes logging
    pass/fail only, never its response body. Evidence: workflow run URL + deployed
    version id from the log. A separate
-   `wrangler d1 migrations list sweeproute-cloud --remote` shows
+   `wrangler d1 migrations list sweeproute-testnet --remote` shows
    `0001`–`0005` applied; a read-only `wrangler d1 execute` count query
    on `invoices` succeeds. Record the output; re-running migrations is a
    no-op.
@@ -245,7 +248,7 @@ from section 1a. The gate fails until all of that is true.
     (`wrangler deployments list`), deploy, then
     `wrangler rollback <previous-version-id>` and re-check `/health`
     and `GET /v1/invoices`. D1: take a Time Travel restore point before
-    migrations (`wrangler d1 time-travel info sweeproute-cloud`) and
+    migrations (`wrangler d1 time-travel info sweeproute-testnet`) and
     record the bookmark; migrations are forward-only, so schema rollback
     means Time Travel restore to that bookmark, tested on a throwaway
     D1 database first, never first on the real one. Secret rollback =
@@ -276,8 +279,9 @@ Sohail puts it himself.
       prevent-self-review off, deployment branches = selected branches
       with only `main`. The environment gate fails until then; there is
       no fallback approval and no deploy around it.
-- [ ] Run `wrangler d1 create sweeproute-cloud`; give the builder the
-      resulting `database_id` (plain identifier, safe to share) for the
+- [ ] Verify that the configured `DB` binding points to the intended D1
+      database (`sweeproute-testnet`). If a different resource is needed,
+      update the database name and `database_id` together in a reviewed
       `wrangler.toml` PR.
 - [ ] Provide the deployed Base Sepolia `SweepFactory` address (and BSC
       testnet factory + `BSC_TESTNET_USDT` only if that chain is in
@@ -310,3 +314,33 @@ already on `main` (pinned gitleaks in CI, identical `.gitleaks.toml`
 allowlist of documented false positives only); a finding is fixed by
 rotation/removal or a reviewed narrow allowlist entry — never by
 disabling the gate.
+
+
+## CI/CD automation (C19, 2026-12-26)
+
+GitHub Actions is the only deployment path; manual dashboard or ad-hoc
+wrangler deploys are forbidden. Every route runs the one shared
+`scripts/deploy_pipeline.sh`, identical locally:
+
+```bash
+scripts/deploy_pipeline.sh check    # config + secret names only
+scripts/deploy_pipeline.sh dry-run  # + D1 verify + pending migrations
+scripts/deploy_pipeline.sh preview  # secret-free bundle build
+scripts/deploy_pipeline.sh deploy   # D1 create/verify, migrations
+                                    # list/apply/verify, deploy, health
+                                    # smoke, automatic rollback on failure
+```
+
+- Pull request: secret-free preview build, no Cloudflare credentials to
+  PR code, no traffic.
+- Merge to `main`: deploy run starts automatically; Sohail approves the
+  `cloudflare-testnet` environment gate, then migrations and deploy run
+  with no further manual steps.
+- Manual dispatch from `main`: `dry-run` or `deploy`, typed confirmation.
+- There is no migrations skip mode. An empty D1 database gets its schema
+  from the pipeline or the run fails before deploy.
+- Missing D1 database: the pipeline creates it, then stops and names the
+  created UUID; that UUID enters `wrangler.toml` by reviewed PR (the
+  pipeline never edits `main`), and the merge deploy then runs fully
+  automatically. An existing database is verified against the reviewed
+  UUID on every run.

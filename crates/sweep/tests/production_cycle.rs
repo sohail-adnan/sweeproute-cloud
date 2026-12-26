@@ -144,6 +144,7 @@ impl SweepStore for MemStore {
         limit: usize,
     ) -> Result<Vec<ClaimedInvoice>, String> {
         // One lock = the atomic UPDATE ... WHERE confirmed AND unclaimed.
+        tokio::task::yield_now().await;
         let mut g = self.inner.lock().unwrap();
         let ids: Vec<String> = g
             .invoices
@@ -640,6 +641,39 @@ async fn test_restart_after_confirmation_still_sweeps_once() {
 }
 
 #[tokio::test]
+async fn test_restart_after_claim_resumes_same_batch_once() {
+    let store = MemStore::default();
+    store.add_confirmed(invoice("inv1"));
+    let claimed_batch = store.create_claiming_batch(CHAIN, NOW).await.unwrap();
+    assert_eq!(
+        store
+            .claim_confirmed(CHAIN, &claimed_batch.id, 50)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Simulate process death after the atomic claim but before calldata or
+    // submission was persisted; the next scheduled cycle resumes this row.
+    let relayer = FakeRelayer::default();
+    let receipts = FakeReceipts::success();
+    let report = run_sweep_cycle(&store, &relayer, &receipts, &cfg())
+        .await
+        .unwrap();
+
+    assert_eq!(report.claimed_invoices, 0, "existing claim is reused");
+    assert_eq!(report.submitted, 1);
+    assert_eq!(report.confirmed, 1);
+    assert_eq!(store.invoice_state("inv1").0, InvState::Swept);
+    assert_eq!(*relayer.broadcasts.lock().unwrap(), 1);
+    let batches = store.batches();
+    assert_eq!(batches.len(), 1, "restart must not create another batch");
+    assert_eq!(batches[0].id, claimed_batch.id);
+    assert_eq!(batches[0].idempotency_key, claimed_batch.id);
+}
+
+#[tokio::test]
 async fn test_receipt_for_wrong_factory_never_confirms() {
     let store = MemStore::default();
     store.add_confirmed(invoice("inv1"));
@@ -660,8 +694,65 @@ async fn test_receipt_for_wrong_factory_never_confirms() {
     );
     let batch = &store.batches()[0];
     assert_eq!(batch.status, BatchStatus::SubmissionUnknown);
+    assert_eq!(
+        store.invoice_state("inv1").1.as_deref(),
+        Some(batch.id.as_str()),
+        "wrong-factory receipt must not release the claim"
+    );
     assert!(batch.last_error.as_deref().unwrap().contains("factory"));
     assert_eq!(r.stuck_batch_ids, vec![batch.id.clone()]);
+}
+
+#[tokio::test]
+async fn test_reverted_receipt_without_factory_target_keeps_claim() {
+    let store = MemStore::default();
+    store.add_confirmed(invoice("inv1"));
+    let relayer = FakeRelayer::default();
+    let receipts = FakeReceipts {
+        outcome: Mutex::new(ReceiptOutcome::Reverted { to: None }),
+    };
+
+    let report = run_sweep_cycle(&store, &relayer, &receipts, &cfg())
+        .await
+        .unwrap();
+
+    assert_eq!(report.reverted, 0);
+    assert_eq!(report.submission_unknown, 1);
+    let batch = &store.batches()[0];
+    assert_eq!(batch.status, BatchStatus::SubmissionUnknown);
+    assert!(batch.last_error.as_deref().unwrap().contains("<missing>"));
+    assert_eq!(
+        store.invoice_state("inv1"),
+        (InvState::Confirmed, Some(batch.id.clone())),
+        "an unverified revert must not make the invoice re-claimable"
+    );
+    assert_eq!(report.stuck_batch_ids, vec![batch.id.clone()]);
+}
+
+#[tokio::test]
+async fn test_reverted_receipt_for_wrong_factory_keeps_claim() {
+    let store = MemStore::default();
+    store.add_confirmed(invoice("inv1"));
+    let relayer = FakeRelayer::default();
+    let receipts = FakeReceipts {
+        outcome: Mutex::new(ReceiptOutcome::Reverted {
+            to: Some("0x000000000000000000000000000000000000dEaD".to_string()),
+        }),
+    };
+
+    let report = run_sweep_cycle(&store, &relayer, &receipts, &cfg())
+        .await
+        .unwrap();
+
+    assert_eq!(report.reverted, 0);
+    assert_eq!(report.submission_unknown, 1);
+    let batch = &store.batches()[0];
+    assert_eq!(batch.status, BatchStatus::SubmissionUnknown);
+    assert_eq!(
+        store.invoice_state("inv1"),
+        (InvState::Confirmed, Some(batch.id.clone())),
+        "a different factory's revert must not release the claim"
+    );
 }
 
 #[tokio::test]
@@ -681,16 +772,25 @@ async fn test_stuck_sweep_batch_is_visible() {
         },
     ]);
     let receipts = FakeReceipts::success();
-    for _ in 0..3 {
-        run_sweep_cycle(&store, &relayer, &receipts, &cfg())
+    let mut third_report = None;
+    for attempt in 0..3 {
+        let report = run_sweep_cycle(&store, &relayer, &receipts, &cfg())
             .await
             .unwrap();
+        if attempt == 2 {
+            third_report = Some(report);
+        }
     }
     let batch = &store.batches()[0];
     assert_eq!(batch.attempts, 3);
     assert_eq!(batch.status, BatchStatus::Queued);
     assert!(batch.is_stuck(NOW, 3600), "attempts>=3 is stuck-visible");
     assert!(batch.last_error.is_some());
+    assert_eq!(
+        third_report.unwrap().stuck_batch_ids,
+        vec![batch.id.clone()],
+        "the production-cycle report must surface repeated failures"
+    );
     let r = run_sweep_cycle(&store, &relayer, &receipts, &cfg())
         .await
         .unwrap();

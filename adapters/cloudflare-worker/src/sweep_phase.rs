@@ -20,7 +20,7 @@ use sweeproute_sweep::{
     classify_relayer_http, run_sweep_cycle, BatchStatus, ClaimedInvoice, ReceiptOutcome,
     ReceiptSource, Relayer, RelayerOutcome, RelayerRequest, SweepBatchRecord, SweepCycleConfig,
     SweepStore, CLAIM_CONFIRMED_SQL, CONFIRM_BATCH_SQL, CONFIRM_INVOICES_SQL, CREATE_BATCH_SQL,
-    PIN_IDEMPOTENCY_KEY_SQL, RELEASE_INVOICES_SQL, REVERT_BATCH_SQL,
+    RELEASE_INVOICES_SQL, REVERT_BATCH_SQL,
 };
 
 const BATCH_COLS: &str = "id, chain_id, idempotency_key, invoice_ids, calldata, tx_hash, status, \
@@ -194,11 +194,7 @@ impl SweepStore for D1SweepStore<'_> {
             .into_iter()
             .next()
             .ok_or("create sweep batch returned no row")?;
-        self.run(PIN_IDEMPOTENCY_KEY_SQL, &[row.id.clone().into()])
-            .await?;
-        let mut record = row.into_record()?;
-        record.idempotency_key = record.id.clone();
-        Ok(record)
+        row.into_record()
     }
 
     async fn claim_confirmed(
@@ -552,7 +548,9 @@ pub(crate) async fn list_sweeps(env: &Env) -> Result<serde_json::Value> {
     let stmt = db.prepare(
         "SELECT id, chain_id, idempotency_key, invoice_ids, tx_hash, status, attempts, \
                 last_error, created_at_unix, updated_at_unix \
-         FROM sweep_batches ORDER BY created_at_unix DESC, id DESC LIMIT 100",
+         FROM sweep_batches \
+         ORDER BY CASE WHEN status IN ('confirmed', 'failed') THEN 1 ELSE 0 END, \
+                  created_at_unix DESC, id DESC LIMIT 100",
     );
     let res = stmt.all().await?;
     let now_unix = (worker::Date::now().as_millis() / 1000) as i64;

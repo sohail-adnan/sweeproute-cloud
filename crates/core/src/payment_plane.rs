@@ -161,6 +161,10 @@ pub fn compute_confirmations(latest_block: u64, log_block: u64) -> u64 {
     }
 }
 
+pub fn sum_transfer_amounts(amounts: impl IntoIterator<Item = u128>) -> Option<u128> {
+    amounts.into_iter().try_fold(0_u128, u128::checked_add)
+}
+
 pub fn next_invoice_status(
     received: u128,
     expected: u128,
@@ -656,13 +660,17 @@ mod tests {
         .unwrap();
         assert!(validate_calldata_guard(&ok, 50_000_000, 0).is_err());
         assert!(validate_calldata_guard(&ok, 0, 1).is_err());
-        assert!(validate_calldata_guard(&ok, 50_000_000, 48_500_000).is_ok());
+        let exact_net: u128 = ok.net_amount.parse().unwrap();
+        assert_eq!(exact_net, 48_500_000);
+        assert!(validate_calldata_guard(&ok, 50_000_000, exact_net).is_ok());
+        assert!(validate_calldata_guard(&ok, 50_000_000, exact_net + 1).is_err());
     }
 
     #[test]
     fn test_epoch_monotonic_and_audit_append_only() {
         assert!(enforce_monotonic_epoch(1, 2).is_ok());
         assert!(enforce_monotonic_epoch(2, 2).is_err());
+        // A regression attempt is rejected just like a duplicate epoch.
         assert!(enforce_monotonic_epoch(3, 1).is_err());
         let mut audit = AuditTrail::default();
         audit.append(1, "admin-bearer");
@@ -722,6 +730,8 @@ mod tests {
         .is_none());
 
         assert_eq!(compute_confirmations(101, 100), 2);
+        assert_eq!(sum_transfer_amounts([5, 7, 11]), Some(23));
+        assert_eq!(sum_transfer_amounts([u128::MAX, 1]), None);
         assert_eq!(
             next_invoice_status(0, 50_000_000, 10, 2),
             InvoiceStatus::Pending

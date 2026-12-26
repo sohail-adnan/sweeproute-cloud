@@ -864,6 +864,173 @@ async fn test_tower_governor_429_isolation_and_body_cap() {
         "first rotating-token requests should pass the limiter"
     );
     assert!(saw_429, "global governor must bound rotating-token floods");
+
+    // Missing and malformed bearer headers share the same unauthenticated
+    // bucket, while an actual presented key retains an isolated bucket.
+    let unauth_app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 2));
+    let request = |authorization: Option<&str>| {
+        let mut builder = Request::builder().uri("/chains");
+        if let Some(value) = authorization {
+            builder = builder.header("authorization", value);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    for authorization in [None, Some("not-bearer api-secret")] {
+        let resp = unauth_app
+            .clone()
+            .oneshot(request(authorization))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let resp = unauth_app.clone().oneshot(request(None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let resp = unauth_app
+        .oneshot(request(Some("Bearer api-secret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_authenticated_responses_send_cache_control_no_store() {
+    use axum::body::Body;
+    use axum::http::{header::CACHE_CONTROL, Request};
+    use tower::ServiceExt;
+
+    let app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 2));
+
+    // Authenticated success: GET /chains (200)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "authenticated 200 GET /chains must send Cache-Control: no-store"
+    );
+
+    // Authenticated success: GET /admin/operators (200)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/operators")
+                .header("authorization", "Bearer admin-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "authenticated 200 GET /admin/operators must send Cache-Control: no-store"
+    );
+
+    // Authenticated error: 401 Unauthorized (missing token)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "401 on authenticated route must send Cache-Control: no-store"
+    );
+
+    // Authenticated error: 400 Bad Request on POST /predict
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/predict")
+                .header("authorization", "Bearer api-secret")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        resp.status().is_client_error(),
+        "invalid /predict payload must return 4xx"
+    );
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "4xx error on authenticated route must send Cache-Control: no-store"
+    );
+
+    // Authenticated error: 429 Too Many Requests (burst=2, 3rd request on same key)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/chains")
+                .header("authorization", "Bearer api-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        resp.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "429 on authenticated route must send Cache-Control: no-store"
+    );
+
+    // Public /health and embedded static UI assets (/admin, /admin.css, /admin.js)
+    // must not be broken and must not be forced no-store.
+    let public_app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 10));
+    for path in ["/health", "/admin", "/admin.css", "/admin.js"] {
+        let resp = public_app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "public {path} must return 200"
+        );
+        assert_ne!(
+            resp.headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "public {path} must not be forced Cache-Control: no-store"
+        );
+    }
 }
 
 async fn send_raw_write(

@@ -104,13 +104,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(30),
-        ));
+        ))
+        .layer(middleware::from_fn(cache_control_no_store));
     Router::new()
         .route("/health", get(health))
         .merge(api)
         .layer(middleware::from_fn_with_state(cors_allowlist, strict_cors))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn cache_control_no_store(
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let method = req.method().as_str().to_owned();
+    let path = req.uri().path().to_owned();
+    let mut resp = next.run(req).await;
+    if let Some(value) = sweeproute_core::cache_control::no_store_header_for(&method, &path) {
+        resp.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static(value),
+        );
+    }
+    resp
 }
 
 pub(crate) type ApiError = (StatusCode, Json<Value>);

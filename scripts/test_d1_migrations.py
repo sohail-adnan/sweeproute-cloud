@@ -20,11 +20,13 @@ def main() -> int:
     sql_0001 = (mig_dir / "0001_d1_init.sql").read_text(encoding="utf-8")
     sql_0002 = (mig_dir / "0002_d1_payment_plane.sql").read_text(encoding="utf-8")
     sql_0003 = (mig_dir / "0003_d1_invoice_fee_terms.sql").read_text(encoding="utf-8")
+    sql_0006 = (mig_dir / "0006_d1_policy_integrity_hardening.sql").read_text(encoding="utf-8")
 
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.executescript(sql_0001)
     conn.executescript(sql_0002)
+    conn.executescript(sql_0006)
     conn.executescript(sql_0003)
 
     # 1. Unsupported chain_id MUST fail CHECK constraint.
@@ -82,8 +84,22 @@ def main() -> int:
             return 1
         except sqlite3.IntegrityError as exc:
             assert "append-only" in str(exc), f"unexpected error: {exc}"
+    audit_row = conn.execute(
+        "SELECT reason FROM fee_policy_audit_log WHERE id = 1"
+    ).fetchone()
+    assert audit_row == ("init",), f"audit mutation attempt changed the row: {audit_row}"
 
     # 4. Policy epoch MUST strictly increase.
+    try:
+        conn.execute(
+            """INSERT INTO fee_policies
+               (id, chain_id, operator_collector, recipient, epoch, updated_by)
+               VALUES ('pol-negative', 8453, '0x09e2', '0xa002', -1, 'admin')"""
+        )
+        print("FAIL: fee_policies accepted a negative initial epoch", file=sys.stderr)
+        return 1
+    except sqlite3.IntegrityError as exc:
+        assert "non-negative" in str(exc), f"unexpected error: {exc}"
     conn.execute(
         """INSERT INTO fee_policies (id, chain_id, operator_collector, recipient, epoch, updated_by)
            VALUES ('pol-1', 8453, '0x09e2', '0xa001', 1, 'admin')"""
@@ -95,6 +111,8 @@ def main() -> int:
             return 1
         except sqlite3.IntegrityError as exc:
             assert "strictly increase" in str(exc), f"unexpected error: {exc}"
+    got_epoch = conn.execute("SELECT epoch FROM fee_policies WHERE id = 'pol-1'").fetchone()[0]
+    assert got_epoch == 1, f"rejected epoch regression mutated the policy: {got_epoch}"
     conn.execute("UPDATE fee_policies SET epoch = 2 WHERE id = 'pol-1'")
     got_epoch = conn.execute("SELECT epoch FROM fee_policies WHERE id = 'pol-1'").fetchone()[0]
     assert got_epoch == 2, f"expected epoch 2, got {got_epoch}"
@@ -161,6 +179,33 @@ def main() -> int:
         print("FAIL: 0005_d1_sweep_exactly_once.sql missing (confirmed payments never swept)", file=sys.stderr)
         return 1
     conn.executescript(mig_0003.read_text(encoding="utf-8"))
+    mig_0007 = mig_dir / "0007_d1_watcher_cursors.sql"
+    if not mig_0007.exists():
+        print("FAIL: 0007_d1_watcher_cursors.sql missing (watcher catch-up is not persistent)", file=sys.stderr)
+        return 1
+    conn.executescript(mig_0007.read_text(encoding="utf-8"))
+
+    cursor_upsert = (
+        "INSERT INTO watcher_cursors (chain_id, next_block, updated_at) "
+        "VALUES (?, ?, datetime('now')) "
+        "ON CONFLICT (chain_id) DO UPDATE SET "
+        "next_block = MAX(watcher_cursors.next_block, excluded.next_block), "
+        "updated_at = datetime('now')"
+    )
+    conn.execute(cursor_upsert, (84532, 500))
+    conn.execute(cursor_upsert, (84532, 250))
+    conn.execute(cursor_upsert, (97, 1000))
+    cursors = conn.execute(
+        "SELECT chain_id, next_block FROM watcher_cursors ORDER BY chain_id"
+    ).fetchall()
+    assert cursors == [(97, 1000), (84532, 500)], f"chain cursor isolation/monotonicity failed: {cursors}"
+    for bad_cursor in ((1, 10), (56, -1)):
+        try:
+            conn.execute(cursor_upsert, bad_cursor)
+            print(f"FAIL: watcher cursor accepted invalid value {bad_cursor}", file=sys.stderr)
+            return 1
+        except sqlite3.IntegrityError:
+            pass
 
     sweep_rs = (root / "crates" / "sweep" / "src" / "lib.rs").read_text(encoding="utf-8")
 
@@ -176,7 +221,6 @@ def main() -> int:
 
     claim_sql = sql_const("CLAIM_CONFIRMED_SQL")
     create_sql = sql_const("CREATE_BATCH_SQL")
-    pin_sql = sql_const("PIN_IDEMPOTENCY_KEY_SQL")
 
     # inv-1 becomes confirmed; a second confirmed invoice joins it.
     conn.execute(
@@ -195,7 +239,10 @@ def main() -> int:
     def new_batch():
         cur = ex(create_sql, 84532, 1700000000)
         row = cur.fetchone()
-        ex(pin_sql, row[0])
+        key = conn.execute(
+            "SELECT idempotency_key FROM sweep_batches WHERE id = ?", (row[0],)
+        ).fetchone()[0]
+        assert key == row[0], f"batch creation must persist its idempotency key: {key}"
         return row[0]
 
     batch_a = new_batch()
@@ -242,7 +289,43 @@ def main() -> int:
     swept = conn.execute("SELECT COUNT(*) FROM invoices WHERE status = 'swept'").fetchone()[0]
     assert swept == 2, f"expected 2 swept, got {swept}"
 
-    print("OK: D1 migrations verified against real SQLite (UNIQUE, CHECK, append-only audit, monotonic epoch, exactly-once sweep claim)")
+    # Keyset pages include every active invoice beyond the previous
+    # one-page limit without skipping rows at page boundaries.
+    conn.executemany(
+        """INSERT INTO invoices
+           (id, chain_id, order_id, deposit_address, recipient, operator_collector,
+            token_address, token_decimals, expected_amount)
+           VALUES (?, 84532, ?, '0x1111111111111111111111111111111111111111',
+                   '0x2222222222222222222222222222222222222222',
+                   '0x3333333333333333333333333333333333333333',
+                   '0x4444444444444444444444444444444444444444', 6, '1')""",
+        [(f"page-{i:03}", f"page-order-{i:03}") for i in range(205)],
+    )
+    paged_ids = []
+    last_id = None
+    while True:
+        if last_id is None:
+            page = conn.execute(
+                "SELECT id FROM invoices WHERE status IN ('pending', 'confirming') "
+                "ORDER BY id LIMIT 100"
+            ).fetchall()
+        else:
+            page = conn.execute(
+                "SELECT id FROM invoices WHERE status IN ('pending', 'confirming') AND id > ? "
+                "ORDER BY id LIMIT 100",
+                (last_id,),
+            ).fetchall()
+        if not page:
+            break
+        paged_ids.extend(row[0] for row in page)
+        last_id = page[-1][0]
+        if len(page) < 100:
+            break
+    assert [item for item in paged_ids if item.startswith("page-")] == [
+        f"page-{i:03}" for i in range(205)
+    ], "keyset pagination skipped or duplicated invoices past the first 100"
+
+    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination)")
     return 0
 
 

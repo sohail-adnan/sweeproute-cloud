@@ -1,95 +1,97 @@
-# Manual Cloudflare deploy for sweeproute-cloud-worker (testnet first).
-# Plan + secret-name inventory: docs/CLOUDFLARE-TEST-PLAN.md
-# Contract clause: CONTRACTS.md C16 (probe ci_cloudflare_deploy_gate_probe).
+# Cloudflare CI/CD for sweeproute-cloud-worker (CONTRACTS.md C19).
 #
-# This workflow is the ONLY Cloudflare deploy lane. There is no preview
-# deploy job and no second deploy workflow: preview means a local
-# `wrangler versions upload` preview URL (plan section 3 step 4), and the
-# concurrency group below serialises dispatches so two deploys (or a
-# dry-run and a deploy) can never run at the same time.
+# This workflow is the ONLY Cloudflare deployment path. Nobody deploys by
+# hand in the dashboard or with ad-hoc wrangler commands: every route
+# below runs scripts/deploy_pipeline.sh, the same one command a human
+# runs locally, so CI and local can never drift.
 #
-# Rules enforced here:
-# - Dispatch only, from main, with a typed `deploy-testnet` confirmation.
-#   Applying D1 migrations needs a SECOND, separate typed confirmation
-#   (`apply-migrations`); a `dry-run` dispatch lists pending remote
-#   migrations and stops before deploy. Run dry-run first, then apply.
-# - The `environment-gate` job (no environment binding, no secrets)
-#   verifies via the GitHub API that the `cloudflare-testnet`
-#   environment really requires the repository owner's review and only
-#   allows the main branch, BEFORE the deploy job can start and any
-#   environment secret is released. The deploy job re-runs the same
-#   check after checkout, before any step receives a secret (the
-#   vault secrets are step-level env only, never job-level), so
-#   protection removed
-#   between the gate and approval still fails closed. A named but
-#   unprotected environment is not an approval gate, and there is no
-#   fallback: typed confirmations never substitute for environment
-#   approval. If the gate fails, fix Settings -> Environments and
-#   dispatch again; never deploy around it (e.g. via repository secrets).
-# - Secret VALUES never appear in this file, in prompts, or in logs.
-#   CI reads exactly two GitHub secrets: CLOUDFLARE_API_TOKEN and
-#   CLOUDFLARE_ACCOUNT_ID (environment secrets, entered by Sohail in the
-#   GitHub UI). Worker runtime secrets live only in the Cloudflare
-#   secret store (`wrangler secret put`), never in GitHub.
-# - No step echoes a secret or a response body; preflights print missing
-#   NAMES only and the /health smoke check logs pass/fail only.
-# - The #59 deploy-profile gate (scripts/verify_wrangler_config.py
-#   --deploy-profile, via scripts/deploy_worker.sh) must pass before any
-#   deploy; it rejects the committed placeholder config, so deploy fails
-#   closed until the real D1 id, factories, relayer and secret names exist.
-# - The pinned gitleaks scan (same pinned, checksum-verified scanner as
-#   CI step ci_secret_scan_gitleaks, C15) gates every dispatch. Pull
-#   requests are scanned by CI, so this workflow has no pull_request
-#   trigger and does not duplicate that scan.
-# - Every action is pinned by full commit SHA.
+#   pull_request   -> preview job: secret-free build preview
+#                     (wrangler deploy --dry-run). Pull-request code never
+#                     receives Cloudflare credentials.
+#   push to main   -> deploy job: merge is the release decision; the
+#                     cloudflare-testnet environment approval (Sohail)
+#                     is the final gate before secrets are released.
+#   workflow_dispatch -> dry-run (default) or deploy, from main only,
+#                     typed deploy-testnet confirmation. Same gates.
+#
+# Deploy always: secret NAMES checked first, deploy-profile gate with
+# Worker secret attestation, D1 create/verify against the reviewed
+# wrangler.toml UUID, migrations list -> apply -> verify none pending,
+# deploy, /health smoke, automatic Worker rollback on smoke failure.
+# There is no mode that deploys against an empty/unmigrated database.
+#
+# Secret VALUES never appear here or in logs. CI reads exactly two
+# GitHub Environment secrets: CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID. Worker runtime secrets live only in the
+# Cloudflare secret store. Every action is pinned by full commit SHA.
 
-name: Cloudflare deploy (manual, testnet)
+name: Cloudflare deploy (CI/CD, testnet)
 
 "on":
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       confirm:
-        description: "Type deploy-testnet to confirm this testnet dispatch"
+        description: "Type deploy-testnet to confirm this dispatch"
         required: true
         type: string
-      worker_url:
-        description: "Deployed Worker base URL for the /health smoke check (no trailing slash; not needed for dry-run)"
-        required: false
-        type: string
-        default: ""
-      migrations_mode:
-        description: "D1 migration handling before deploy (dry-run first, in its own dispatch)"
+      mode:
+        description: "dry-run lists pending migrations and stops; deploy applies migrations and deploys"
         required: true
         type: choice
         options:
-          - none
           - dry-run
-          - apply
-        default: none
-      migrations_confirm:
-        description: "Only for migrations_mode=apply: type apply-migrations as a separate confirmation"
-        required: false
-        type: string
-        default: ""
+          - deploy
+        default: dry-run
 
 permissions:
   contents: read
 
+# Deploy routes (push + dispatch) share ONE group so they can never race
+# migrations/rollback; PR previews are separate per ref and never queue
+# behind an approval-waiting deploy.
 concurrency:
-  group: cloudflare-deploy
+  group: ${{ github.event_name == 'pull_request' && format('cloudflare-preview-{0}', github.ref) || 'cloudflare-deploy' }}
   cancel-in-progress: false
 
 jobs:
+  preview:
+    name: preview (PR, secret-free build)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain (same pin as CI)
+        uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install wrangler (pinned)
+        run: npm install --global wrangler@4.136.3
+
+      - name: Preview build (dry-run bundle, no secrets, no traffic)
+        env:
+          PREVIEW_OUTDIR: ${{ runner.temp }}/sweeproute-preview
+        run: bash scripts/deploy_pipeline.sh preview
+
   environment-gate:
     name: environment-gate (required reviewers verified)
     if: >-
+      github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
-      inputs.confirm == 'deploy-testnet' &&
-      (inputs.migrations_mode == 'none' ||
-       inputs.migrations_mode == 'dry-run' ||
-       inputs.migrations_mode == 'apply') &&
-      (inputs.migrations_mode != 'apply' ||
-       inputs.migrations_confirm == 'apply-migrations')
+      (github.event_name == 'push' || inputs.confirm == 'deploy-testnet')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -111,13 +113,9 @@ jobs:
   secret-scan:
     name: secret-scan (gitleaks, pinned)
     if: >-
+      github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
-      inputs.confirm == 'deploy-testnet' &&
-      (inputs.migrations_mode == 'none' ||
-       inputs.migrations_mode == 'dry-run' ||
-       inputs.migrations_mode == 'apply') &&
-      (inputs.migrations_mode != 'apply' ||
-       inputs.migrations_confirm == 'apply-migrations')
+      (github.event_name == 'push' || inputs.confirm == 'deploy-testnet')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -140,13 +138,9 @@ jobs:
     name: deploy (testnet, gated)
     needs: [environment-gate, secret-scan]
     if: >-
+      github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
-      inputs.confirm == 'deploy-testnet' &&
-      (inputs.migrations_mode == 'none' ||
-       inputs.migrations_mode == 'dry-run' ||
-       inputs.migrations_mode == 'apply') &&
-      (inputs.migrations_mode != 'apply' ||
-       inputs.migrations_confirm == 'apply-migrations')
+      (github.event_name == 'push' || inputs.confirm == 'deploy-testnet')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -154,72 +148,37 @@ jobs:
       actions: read
     environment:
       name: cloudflare-testnet
-    # No job-level secret env: the two vault secrets are injected only
-    # into the steps below that need them, all of which run after the
-    # environment-protection re-verification. Checkout and the recheck
-    # itself run with no secret in their environment.
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      # Re-verify before any secret is used: protection removed between
-      # the environment-gate job and approval must still fail closed.
+      # Re-verify before any step receives a secret: protection removed
+      # between the gate job and approval must still fail closed.
       - name: Preflight - environment approval and branch protection
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_environment_protection.py
 
-      - name: Preflight - dispatch confirmations
-        env:
-          MIGRATIONS_MODE: ${{ inputs.migrations_mode }}
-          MIGRATIONS_CONFIRM: ${{ inputs.migrations_confirm }}
-          WORKER_URL: ${{ inputs.worker_url }}
-        run: |
-          set -euo pipefail
-          case "$MIGRATIONS_MODE" in
-            none|dry-run|apply) ;;
-            *) echo "FAIL: migrations_mode must be none, dry-run, or apply"; exit 1 ;;
-          esac
-          if [ "$MIGRATIONS_MODE" = "apply" ] && [ "$MIGRATIONS_CONFIRM" != "apply-migrations" ]; then
-            echo "FAIL: applying D1 migrations needs the separate apply-migrations confirmation"
-            exit 1
-          fi
-          if [ "$MIGRATIONS_MODE" != "dry-run" ] && [ -z "$WORKER_URL" ]; then
-            echo "FAIL: worker_url is required unless migrations_mode is dry-run"
-            exit 1
-          fi
-          echo "OK: dispatch confirmations present"
-
+      # Secret NAMES next, before toolchain install/build: fail early if
+      # the vault is incomplete. Values are never printed.
       - name: Preflight - required secret names present (values never printed)
         env:
-          # Names only in this file; values come from the environment vault.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           missing=0
           for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
             if [ -z "${!name:-}" ]; then
-              echo "MISSING GitHub environment secret: $name (Sohail: add it in Settings -> Environments -> cloudflare-testnet)"
+              echo "MISSING GitHub environment secret: $name (add it in Settings -> Environments -> cloudflare-testnet)"
               missing=1
             fi
           done
           if [ "$missing" -ne 0 ]; then exit 1; fi
           echo "OK: required secret names are present (values not shown)"
 
-      - name: Preflight - #59 deploy-profile gate must exist (fail closed)
-        run: |
-          if [ ! -f scripts/verify_wrangler_config.py ] || [ ! -f scripts/deploy_worker.sh ]; then
-            echo "FAIL: scripts/verify_wrangler_config.py / scripts/deploy_worker.sh not on this ref."
-            echo "Deploying without the deploy-profile gate is refused."
-            exit 1
-          fi
-          echo "OK: deploy-profile gate present"
-
       - name: Install Rust toolchain (same pin as CI)
-        # The action's 1.95.0 branch action.yml hardcodes toolchain 1.95.0;
-        # pinned here by that branch's full commit SHA, never by branch name.
         uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
         with:
           targets: wasm32-unknown-unknown
@@ -232,109 +191,23 @@ jobs:
       - name: Install wrangler (pinned)
         run: npm install --global wrangler@4.136.3
 
-      - name: Deploy-profile gate (#59) - placeholders and unattested secrets rejected
+      # One command, identical locally: D1 create/verify, migrations
+      # list/apply/verify, deploy, health smoke, automatic rollback.
+      # Push to main always deploys; dispatch honours the mode input.
+      - name: Run deployment pipeline (dry-run or deploy)
         env:
-          # Names only in this file; values come from the environment vault.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          # Attests Worker secret NAMES via `wrangler secret list`
-          # (API_AUTH_TOKEN, RELAYER_AUTH_TOKEN, key-bearing RPC URLs).
-          # Names only; no value is read or printed.
-          if [ -z "${SWEEPROUTE_ATTESTED_SECRETS:-}" ]; then
-            secret_list_json="$(cd adapters/cloudflare-worker && wrangler secret list)"
-            SWEEPROUTE_ATTESTED_SECRETS="$(printf '%s' "$secret_list_json" | python3 -c 'import json,sys; print(",".join(sorted(e["name"] for e in json.load(sys.stdin))))')"
-            export SWEEPROUTE_ATTESTED_SECRETS
-          fi
-          echo "Attested Worker secret names: $SWEEPROUTE_ATTESTED_SECRETS"
-          python3 scripts/verify_wrangler_config.py --deploy-profile
-
-      - name: List D1 migrations (remote dry-run)
-        env:
-          # Names only in this file; values come from the environment vault.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        if: inputs.migrations_mode == 'dry-run' || inputs.migrations_mode == 'apply'
-        working-directory: adapters/cloudflare-worker
-        run: wrangler d1 migrations list sweeproute-cloud --remote
-
-      - name: Stop after D1 migration dry-run
-        if: inputs.migrations_mode == 'dry-run'
-        run: "echo 'OK: dry-run complete; stopping before deploy'"
-
-      - name: Apply D1 migrations (remote, separate confirmation checked above)
-        env:
-          # Names only in this file; values come from the environment vault.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        if: inputs.migrations_mode == 'apply'
-        working-directory: adapters/cloudflare-worker
-        run: wrangler d1 migrations apply sweeproute-cloud --remote
-
-      - name: Deploy Worker (via #59 wrapper; no --env/--var/--name overrides)
-        env:
-          # Names only in this file; values come from the environment vault.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        if: inputs.migrations_mode != 'dry-run'
-        run: bash scripts/deploy_worker.sh
-
-      # Pass/fail only: the response body and the URL are never logged.
-      - name: Smoke check - GET /health (unauthenticated route only)
-        if: inputs.migrations_mode != 'dry-run'
-        env:
-          WORKER_URL: ${{ inputs.worker_url }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          python3 -c '
-          import sys
-          from urllib.parse import urlsplit
-
-          url = sys.argv[1]
-          try:
-              parsed = urlsplit(url)
-              valid = (
-                  parsed.scheme == "https"
-                  and parsed.hostname is not None
-                  and parsed.username is None
-                  and parsed.password is None
-                  and parsed.path == ""
-                  and parsed.query == ""
-                  and parsed.fragment == ""
-                  and "?" not in url
-                  and "#" not in url
-                  and "\\" not in url
-                  and not parsed.netloc.endswith(":")
-                  and not any(character.isspace() for character in url)
-              )
-              parsed.port
-          except ValueError:
-              valid = False
-          if not valid:
-              print("FAIL: worker_url must be an HTTPS origin without userinfo, path, query, or fragment")
-              sys.exit(1)
-          ' "$WORKER_URL"
-
-          if ! body="$(curl --proto '=https' --fail --silent --show-error \
-            --max-time 30 --max-redirs 0 "$WORKER_URL/health" 2>/dev/null)"; then
-            echo "FAIL: /health request failed"
-            exit 1
+          if [ "$EVENT_NAME" = "push" ]; then
+            mode="deploy"
+          else
+            case "$DISPATCH_MODE" in
+              dry-run|deploy) mode="$DISPATCH_MODE" ;;
+              *) echo "FAIL: mode must be dry-run or deploy"; exit 1 ;;
+            esac
           fi
-          printf '%s' "$body" | python3 -c '
-          import json
-          import sys
-
-          try:
-              health = json.load(sys.stdin)
-              valid = (
-                  health.get("status") == "ok"
-                  and type(health.get("signingKeysHeld")) is int
-                  and health["signingKeysHeld"] == 0
-              )
-          except (json.JSONDecodeError, AttributeError, TypeError):
-              valid = False
-          if not valid:
-              print("FAIL: /health response did not meet the expected checks")
-              sys.exit(1)
-          print("OK: /health smoke check passed")
-          '
+          bash scripts/deploy_pipeline.sh "$mode"
