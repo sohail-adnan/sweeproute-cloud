@@ -26,7 +26,12 @@ pub fn is_safe_ip(ip: IpAddr) -> bool {
             }
             let s = v6.segments();
             // NAT64 well-known prefix (64:ff9b::/96) and local-use (64:ff9b:1::/48)
-            let is_nat64 = (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+            let is_nat64 = (s[0] == 0x0064
+                && s[1] == 0xff9b
+                && s[2] == 0
+                && s[3] == 0
+                && s[4] == 0
+                && s[5] == 0)
                 || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001);
             // 6to4 (2002::/16) — always block embedding prefix
             let is_6to4 = s[0] == 0x2002;
@@ -133,10 +138,10 @@ pub fn validate_webhook_url(raw: &str) -> Result<Url, String> {
             if host.is_empty() {
                 return Err("webhook URL missing host".to_string());
             }
+            let tld = host.rsplit('.').next().unwrap_or("");
             if host == "localhost"
-                || host.ends_with(".localhost")
-                || host.ends_with(".local")
-                || host.ends_with(".internal")
+                || (host.contains('.')
+                    && (tld == "localhost" || tld == "local" || tld == "internal"))
                 || host == "metadata.google.internal"
             {
                 return Err(format!("blocked internal webhook host: {host}"));
@@ -188,10 +193,15 @@ mod tests {
             "https://[2001:db8::1]/hook",
             "https://[100::1]/hook",
         ] {
-            assert!(validate_webhook_url(bad).is_err(), "expected block for {bad}");
+            assert!(
+                validate_webhook_url(bad).is_err(),
+                "expected block for {bad}"
+            );
         }
         // Valid public HTTPS URLs (including trailing dot domain, path containing "localhost", public IPv4 & IPv6)
-        assert!(validate_webhook_url("https://merchant.example.com/webhooks/localhost-test").is_ok());
+        assert!(
+            validate_webhook_url("https://merchant.example.com/webhooks/localhost-test").is_ok()
+        );
         assert!(validate_webhook_url("https://merchant.example.com./hook").is_ok());
         assert!(validate_webhook_url("https://93.184.216.34/webhook").is_ok());
         assert!(validate_webhook_url("https://[2606:2800:220:1:248:1893:25c8:1946]/hook").is_ok());
