@@ -504,7 +504,14 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     return err_json(&env, 500, e.to_string());
                 }
             };
-            if insert_result.meta().ok().flatten().and_then(|m| m.changes).unwrap_or(0) == 0 {
+            if insert_result
+                .meta()
+                .ok()
+                .flatten()
+                .and_then(|m| m.changes)
+                .unwrap_or(0)
+                == 0
+            {
                 if let Some(key) = idempotency_key.as_deref() {
                     match attach_idempotency_key(
                         &env,
@@ -531,9 +538,15 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Ok(Some(persisted)) => match decide_invoice_creation(Some(&persisted), snap) {
                     InvoiceCreateDecision::Conflict(msg) => err_json(&env, 409, msg),
                     _ => {
-                        let replay = idempotency_key
-                            .is_some()
-                            .then_some(insert_result.meta().ok().flatten().and_then(|m| m.changes).unwrap_or(0) == 0);
+                        let replay = idempotency_key.is_some().then_some(
+                            insert_result
+                                .meta()
+                                .ok()
+                                .flatten()
+                                .and_then(|m| m.changes)
+                                .unwrap_or(0)
+                                == 0,
+                        );
                         let value = invoice_response_with_replay(&persisted, replay);
                         ok_json(&env, &value)
                     }
