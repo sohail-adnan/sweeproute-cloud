@@ -16,6 +16,16 @@ if (ROOT/"Cargo.toml").is_file():
     if "rust-version" not in cargo: errors.append("MSRV rust-version missing in Cargo.toml")
     if 'unsafe_code = "forbid"' not in cargo: errors.append("unsafe_code=forbid lint missing")
 files=sorted(p for p in ROOT.rglob("*.rs") if "target" not in p.parts and "lib" not in p.relative_to(ROOT).parts[:1])
+# Test-only files are not production: integration tests under tests/ and
+# modules declared #[cfg(test)] are never compiled into production builds,
+# so they are excluded from production counts, line caps and duplication.
+# (Inline #[cfg(test)] blocks in production files are handled per-file below.)
+cfg_test_files=set()
+for p in files:
+    for m in re.finditer(r"#\[cfg\(test\)\]\s*(?:pub(?:\(crate\))?\s+)?mod\s+(\w+)\s*;", p.read_text(errors="replace")):
+        cfg_test_files.add(p.parent/(m.group(1)+".rs"))
+        cfg_test_files.add(p.parent/m.group(1)/"mod.rs")
+files=[p for p in files if "tests" not in p.relative_to(ROOT).parts and p not in cfg_test_files]
 patterns={"unwrap":r"\.unwrap\(\)","expect":r"\.expect\(","panic":r"\bpanic!\(","todo":r"\b(?:todo|unimplemented)!\(","unsafe":r"\bunsafe\s*(?:\{|fn\b|impl\b|trait\b)"}
 tot={k:0 for k in patterns}; dup_windows={}
 for p in files:

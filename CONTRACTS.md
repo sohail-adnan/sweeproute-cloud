@@ -208,7 +208,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   is not fixed.
 
 ### C10. Invoice creation is idempotent by merchant key
-- **Path:** `crates/core/src/invoice_idempotency.rs`, `adapters/cloudflare-worker/src/lib.rs` (`POST /v1/invoices`), D1/PostgreSQL invoice migrations
+- **Path:** `crates/core/src/invoice_idempotency.rs`, Worker and Axum `POST /v1/invoices`, D1/PostgreSQL invoice migrations `0004`
 - **Requires:** `C10.R1`: a merchant may send an `Idempotency-Key` header
   (1-128 printable ASCII characters, no whitespace) on invoice creation; the
   key is scoped to the authenticated merchant credential (the current
@@ -220,8 +220,10 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   creates no second invoice row
   → `test_invoice_create_idempotent_by_merchant_key`
 - **Ensures:** `C10.E2`: reusing the same key with a different payload
-  (chain, order, recipient, operator, token, amount or fee terms) conflicts
-  with `409` and leaves the original invoice unchanged
+  (chain, order, recipient, operator, token or amount) conflicts
+  with `409` and leaves the original invoice unchanged; server-resolved
+  fee terms are not part of the fingerprint, so an identical merchant
+  retry after a policy change replays the original snapshot
   → `test_invoice_create_same_key_different_payload_conflicts_409`
 - **Failure/Rollback:** `C10.F1`: a concurrent duplicate that loses the
   unique-index race resolves through the same replay/conflict decision

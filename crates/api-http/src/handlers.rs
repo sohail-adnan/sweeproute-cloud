@@ -8,6 +8,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sweeproute_core::invoice_idempotency::validate_idempotency_key;
 use sweeproute_core::{
     find_chain, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
     MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
@@ -15,8 +16,9 @@ use sweeproute_core::{
 use sweeproute_evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
-    fee_preview_response, invoice_response, predict_response, terms_from_snapshot, BuiltTerms,
-    FeePreviewReq, PredictReq, SweepItemInput, SweepManyReq, SweepReq,
+    fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
+    terms_from_snapshot, BuiltTerms, FeePreviewReq, PredictReq, SweepItemInput, SweepManyReq,
+    SweepReq,
 };
 
 use crate::helpers::init_hash;
@@ -111,16 +113,34 @@ pub(crate) async fn create_invoice(
     Json(body): Json<PredictReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
+    // Merchant-key idempotency (C10): invalid key rejected before any row.
+    let raw_key = headers.get("idempotency-key").and_then(|v| v.to_str().ok());
+    let idempotency_key =
+        validate_idempotency_key(raw_key).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
     ensure_invoice_sweepable(body.chain_id, &built)
         .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
     match state
         .db
-        .create_invoice(&built.snapshot)
+        .create_invoice(
+            &built.snapshot,
+            idempotency_key
+                .as_deref()
+                .map(|key| (key, fingerprint.as_str())),
+        )
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
     {
-        Ok(snapshot) => Ok(Json(invoice_response(&snapshot))),
+        Ok((snapshot, replay)) => {
+            let mut value = invoice_response(&snapshot);
+            if idempotency_key.is_some() {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("idempotentReplay".to_string(), json!(replay));
+                }
+            }
+            Ok(Json(value))
+        }
         Err(conflict) => Err(api_err(StatusCode::CONFLICT, conflict)),
     }
 }

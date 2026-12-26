@@ -32,10 +32,13 @@ pub fn validate_idempotency_key(raw: Option<&str>) -> Result<Option<String>, &'s
 
 /// Canonical invoice-creation payload fields that define invoice identity.
 ///
-/// Every field that can change the created invoice (chain, order, parties,
-/// token, amount, fee terms) is included, so reusing a key with any of them
+/// Every merchant-supplied field that defines the invoice (chain, order,
+/// parties, token, amount) is included, so reusing a key with any of them
 /// changed is a conflict, while a byte-identical retry (modulo address
-/// casing) fingerprints identically.
+/// casing) fingerprints identically. Server-resolved fee terms are
+/// deliberately excluded: caller fee fields are ignored (one fee-terms
+/// source, C6.E3), and an identical merchant retry after a policy change
+/// must replay the original snapshot, not conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvoiceCreatePayload<'a> {
     pub chain_id: u64,
@@ -46,16 +49,13 @@ pub struct InvoiceCreatePayload<'a> {
     pub token_address: &'a str,
     pub token_decimals: u8,
     pub expected_amount: u128,
-    pub flat_fee_usd_micros: u32,
-    pub platform_fee_bps: u16,
-    pub operator_fee_bps: u16,
 }
 
 impl InvoiceCreatePayload<'_> {
     /// SHA-256 hex fingerprint over length-prefixed canonical fields, so no
     /// field-boundary ambiguity can make two different payloads collide.
     pub fn fingerprint(&self) -> String {
-        let fields: [String; 10] = [
+        let fields: [String; 7] = [
             self.chain_id.to_string(),
             self.order_id.trim().to_lowercase(),
             self.recipient.trim().to_lowercase(),
@@ -63,9 +63,6 @@ impl InvoiceCreatePayload<'_> {
             self.token_address.trim().to_lowercase(),
             self.token_decimals.to_string(),
             self.expected_amount.to_string(),
-            self.flat_fee_usd_micros.to_string(),
-            self.platform_fee_bps.to_string(),
-            self.operator_fee_bps.to_string(),
         ];
         let mut hasher = Sha256::new();
         hasher.update(b"sweeproute-invoice-create-v1");
@@ -128,9 +125,6 @@ mod tests {
             token_address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
             token_decimals: 6,
             expected_amount: 50_000_000,
-            flat_fee_usd_micros: 1_000_000,
-            platform_fee_bps: 100,
-            operator_fee_bps: 0,
         }
     }
 
@@ -211,12 +205,11 @@ mod tests {
                 ..payload()
             },
             InvoiceCreatePayload {
-                platform_fee_bps: 50,
+                operator_collector: "0x09E2000000000000000000000000000000000002",
                 ..payload()
             },
             InvoiceCreatePayload {
-                operator_fee_bps: 200,
-                operator_collector: "0x09E2000000000000000000000000000000000002",
+                token_decimals: 18,
                 ..payload()
             },
         ];

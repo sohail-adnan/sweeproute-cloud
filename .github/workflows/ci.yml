@@ -61,6 +61,7 @@ jobs:
           grep -q 'event(scheduled)' adapters/cloudflare-worker/src/lib.rs
           test -f adapters/cloudflare-worker/migrations/0002_d1_payment_plane.sql
           test -f adapters/cloudflare-worker/migrations/0003_d1_invoice_fee_terms.sql
+          test -f adapters/cloudflare-worker/migrations/0004_d1_invoice_idempotency.sql
           grep -rq 'FROM fee_policies' adapters/cloudflare-worker/src/
           grep -q 'sweeproute_fee_terms' adapters/cloudflare-worker/src/lib.rs
           grep -rq 'sweeproute_fee_terms' crates/api-http/src/
@@ -68,7 +69,9 @@ jobs:
           grep -q 'flat_fee_usd_micros' migrations/0003_invoice_fee_terms.sql
 
       - name: ci_d1_migration_integrity_probe
-        run: python3 scripts/test_d1_migrations.py
+        run: |
+          python3 scripts/test_d1_migrations.py
+          python3 scripts/test_invoice_idempotency_migration.py
 
       - name: ci_docs_match_code_probe
         run: |
