@@ -25,12 +25,14 @@ pub const MAX_OPERATOR_FEE_BPS: u16 = 1_500; // 15.00%
 pub const MAX_BATCH_SIZE: usize = 50;
 
 pub mod cors;
+pub mod evm;
 pub mod invoice_idempotency;
 pub mod payment_plane;
 pub mod webhook_url;
 
-pub const VERIFIED_INIT_CODE_HASH: &str =
-    "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072";
+/// Final contracts init-code hash pin, from shared core only (C12.E2).
+/// Never re-declare the literal in cloud.
+pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CoreError {

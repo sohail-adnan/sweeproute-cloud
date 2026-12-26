@@ -13,7 +13,7 @@ use sweeproute_core::{
     find_chain, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
     MAX_PLATFORM_FLAT_USD_MICROS, SUPPORTED_CHAINS,
 };
-use sweeproute_evm::{format_eip55, parse_address, ZERO_ADDRESS};
+use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_idempotency_fingerprint, invoice_response, predict_response,
@@ -76,7 +76,7 @@ pub(crate) async fn fee_preview(
         ));
     }
     let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
         None => ZERO_ADDRESS,
     };
     let operator_collector = match body
@@ -84,7 +84,7 @@ pub(crate) async fn fee_preview(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
         None => ZERO_ADDRESS,
     };
     let stored = state
@@ -95,7 +95,7 @@ pub(crate) async fn fee_preview(
             &format_eip55(&recipient),
         )
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     fee_preview_response(
         body.chain_id,
         &body.amount,
@@ -104,7 +104,7 @@ pub(crate) async fn fee_preview(
         stored,
     )
     .map(Json)
-    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 pub(crate) async fn create_invoice(
@@ -116,10 +116,10 @@ pub(crate) async fn create_invoice(
     // Merchant-key idempotency (C10): invalid key rejected before any row.
     let raw_key = headers.get("idempotency-key").and_then(|v| v.to_str().ok());
     let idempotency_key =
-        validate_idempotency_key(raw_key).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        validate_idempotency_key(raw_key).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
     ensure_invoice_sweepable(body.chain_id, &built)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
     match state
         .db
@@ -130,7 +130,7 @@ pub(crate) async fn create_invoice(
                 .map(|key| (key, fingerprint.as_str())),
         )
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     {
         Ok((snapshot, replay)) => {
             let mut value = invoice_response(&snapshot);
@@ -154,7 +154,7 @@ pub(crate) async fn list_invoices(
         .db
         .list_invoices(100)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({
         "invoices": invoices.iter().map(invoice_response).collect::<Vec<_>>()
     })))
@@ -187,7 +187,7 @@ pub(crate) async fn build_sweep_item(
                 .db
                 .get_invoice_by_salt(invoice_id.trim())
                 .await
-                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
                 .ok_or_else(|| {
                     api_err(
                         StatusCode::NOT_FOUND,
@@ -204,7 +204,7 @@ pub(crate) async fn build_sweep_item(
                 ));
             }
             let built = terms_from_snapshot(&factory, &init_hash(state)?, &snapshot)
-                .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+                .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
             Ok((factory, built, min_net_amount))
         }
         _ => Err(api_err(
@@ -224,7 +224,7 @@ pub(crate) async fn calldata_sweep(
         build_sweep_item(&state, body.chain_id, &body.item).await?;
     calldata_sweep_response(body.chain_id, &factory, &built, min_net_amount)
         .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 pub(crate) async fn calldata_sweep_many(
@@ -251,5 +251,5 @@ pub(crate) async fn calldata_sweep_many(
     }
     calldata_sweep_many_response(body.chain_id, &factory, &parsed)
         .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))
 }

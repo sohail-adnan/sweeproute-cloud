@@ -14,9 +14,9 @@ use sweeproute_core::{
     invoice_idempotency::InvoiceCreatePayload, payment_plane::select_effective_policy,
     FeePolicyConfig,
 };
-use sweeproute_evm::{
+use sweeproute_core::evm::{
     compute_create2_address, derive_salt, format_bytes32, format_eip55, normalize_order_id,
-    parse_address, DepositTermsRaw, ZERO_ADDRESS,
+    parse_address, DepositTerms, ZERO_ADDRESS,
 };
 
 mod requests;
@@ -92,7 +92,7 @@ pub struct PersistedInvoiceTerms {
 /// Terms built from one resolved fee-terms source, ready for salt/calldata.
 #[derive(Debug, Clone)]
 pub struct BuiltTerms {
-    pub terms: DepositTermsRaw,
+    pub terms: DepositTerms,
     pub resolved: ResolvedFeeTerms,
     pub salt: [u8; 32],
     pub deposit_address: [u8; 20],
@@ -152,7 +152,7 @@ pub fn resolve_fee_terms(
 }
 
 pub fn parse_caller_addresses(caller: &CallerTerms) -> Result<([u8; 20], [u8; 20]), String> {
-    let recipient = parse_address(&caller.recipient)?;
+    let recipient = parse_address(&caller.recipient).map_err(|e| e.to_string())?;
     if recipient == ZERO_ADDRESS {
         return Err("recipient cannot be zero".to_string());
     }
@@ -161,7 +161,7 @@ pub fn parse_caller_addresses(caller: &CallerTerms) -> Result<([u8; 20], [u8; 20
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(s) => parse_address(s)?,
+        Some(s) => parse_address(s).map_err(|e| e.to_string())?,
         None => ZERO_ADDRESS,
     };
     Ok((recipient, operator_collector))
@@ -196,10 +196,10 @@ pub fn build_terms(
         &format_eip55(&operator_collector),
         &format_eip55(&recipient),
     )?;
-    let terms = DepositTermsRaw {
+    let terms = DepositTerms {
         recipient,
         operator_collector,
-        order_id: normalize_order_id(&caller.order_id)?,
+        order_id: normalize_order_id(&caller.order_id).map_err(|e| e.to_string())?,
         token: *token,
         expected_decimals: token_decimals,
         flat_fee_usd_micros: resolved.flat_fee_usd_micros,
@@ -223,7 +223,7 @@ fn finish_build(
     chain_id: u64,
     factory: &[u8; 20],
     init_code_hash: &[u8; 32],
-    terms: DepositTermsRaw,
+    terms: DepositTerms,
     resolved: ResolvedFeeTerms,
     order_id: String,
     status: String,
@@ -266,12 +266,12 @@ pub fn terms_from_snapshot(
     init_code_hash: &[u8; 32],
     snapshot: &PersistedInvoiceTerms,
 ) -> Result<BuiltTerms, String> {
-    let recipient = parse_address(&snapshot.recipient)?;
+    let recipient = parse_address(&snapshot.recipient).map_err(|e| e.to_string())?;
     if recipient == ZERO_ADDRESS {
         return Err("persisted invoice recipient cannot be zero".to_string());
     }
-    let operator_collector = parse_address(&snapshot.operator_collector)?;
-    let token = parse_address(&snapshot.token_address)?;
+    let operator_collector = parse_address(&snapshot.operator_collector).map_err(|e| e.to_string())?;
+    let token = parse_address(&snapshot.token_address).map_err(|e| e.to_string())?;
     // Caps and operator/collector consistency, exactly as for a stored policy.
     FeePolicyConfig {
         chain_id: snapshot.chain_id,
@@ -291,10 +291,10 @@ pub fn terms_from_snapshot(
         policy_epoch: snapshot.policy_epoch,
         policy_source: snapshot.policy_source.clone(),
     };
-    let terms = DepositTermsRaw {
+    let terms = DepositTerms {
         recipient,
         operator_collector,
-        order_id: normalize_order_id(&snapshot.order_id)?,
+        order_id: normalize_order_id(&snapshot.order_id).map_err(|e| e.to_string())?,
         token,
         expected_decimals: snapshot.token_decimals,
         flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
@@ -384,8 +384,8 @@ pub fn invoice_idempotency_fingerprint(snapshot: &PersistedInvoiceTerms) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sweeproute_evm::{
-        compute_create2_address, derive_salt, encode_sweep, format_bytes32, format_eip55,
+    use sweeproute_core::evm::{
+        compute_create2_address, derive_salt, encode_sweep_calldata, format_bytes32, format_eip55,
         normalize_order_id, parse_address, parse_bytes32,
     };
 
@@ -473,14 +473,14 @@ mod tests {
         assert_eq!(built.snapshot.salt, predict["salt"].as_str().unwrap());
 
         // Calldata is exactly the ABI encoding of the policy terms.
-        let expected_data = encode_sweep(&sweeproute_evm::SweepItemRaw {
-            terms: built.terms.clone(),
+        let expected_data = encode_sweep_calldata(&sweeproute_core::evm::SweepItem {
+            terms: built.terms,
             min_net_amount: 48_500_000,
         });
         assert_eq!(calldata["data"].as_str().unwrap(), expected_data);
 
         // The caller-fee salt (the old predict behaviour) is a different address.
-        let mut caller_terms = built.terms.clone();
+        let mut caller_terms = built.terms;
         caller_terms.flat_fee_usd_micros = 1_000_000;
         caller_terms.platform_fee_bps = 100;
         caller_terms.operator_fee_bps = 0;

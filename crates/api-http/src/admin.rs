@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sweeproute_core::FeePolicyConfig;
 use sweeproute_db_postgres::FactoryDeploymentRecord;
-use sweeproute_evm::{format_eip55, parse_address, ZERO_ADDRESS};
+use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 use sweeproute_fee_terms::volume_tier_policy;
 
 use crate::{api_err, check_bearer, ApiError, AppState};
@@ -66,7 +66,7 @@ pub(crate) async fn create_operator(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let addr =
-        parse_address(&body.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        parse_address(&body.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     if addr == ZERO_ADDRESS {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -77,7 +77,7 @@ pub(crate) async fn create_operator(
         .db
         .create_operator(body.name.trim(), &format_eip55(&addr))
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((StatusCode::CREATED, Json(json!(rec))))
 }
 
@@ -90,7 +90,7 @@ pub(crate) async fn list_operators(
         .db
         .list_operators()
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "operators": list })))
 }
 
@@ -110,11 +110,11 @@ pub(crate) async fn get_policy(
 ) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let op = format_eip55(
-        &parse_address(&q.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        &parse_address(&q.operator_collector).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
     );
     let rec = match q.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(s) => {
-            format_eip55(&parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?)
+            format_eip55(&parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?)
         }
         None => format_eip55(&ZERO_ADDRESS),
     };
@@ -122,7 +122,7 @@ pub(crate) async fn get_policy(
         .db
         .get_policy(q.chain_id, &op, &rec)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(
         json!({ "policy": found.unwrap_or_else(|| FeePolicyConfig::default_launch(q.chain_id)) }),
     ))
@@ -154,10 +154,10 @@ pub(crate) async fn upsert_policy(
     };
     normalized.operator_collector = format_eip55(
         &parse_address(&normalized.operator_collector)
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
     );
     normalized.recipient = format_eip55(
-        &parse_address(&normalized.recipient).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        &parse_address(&normalized.recipient).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
     );
 
     // Server-assigned actor (never trust self-claimed actor from request body).
@@ -165,7 +165,7 @@ pub(crate) async fn upsert_policy(
         .db
         .upsert_policy(&normalized, "admin-bearer", body.reason.as_deref())
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     {
         Ok(()) => Ok(Json(json!({ "status": "updated", "policy": normalized }))),
         Err(e) => Err(api_err(StatusCode::BAD_REQUEST, e.to_string())),
@@ -191,7 +191,7 @@ pub(crate) async fn list_audit_log(
         .db
         .list_audit_logs(q.limit)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "auditLogs": logs })))
 }
 
@@ -204,7 +204,7 @@ pub(crate) async fn list_deployments(
         .db
         .list_deployments()
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "deployments": list })))
 }
 
@@ -218,6 +218,6 @@ pub(crate) async fn upsert_deployment(
         .db
         .upsert_deployment(&rec)
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "status": "updated", "deployment": rec })))
 }

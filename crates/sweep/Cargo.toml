@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 sweeproute-core = { package = "sweeproute-cloud-core", path = "../core" }
-sweeproute-evm = { path = "../evm" }
 
 [lints]
 workspace = true
@@ -16,4 +15,3 @@ workspace = true
 [dev-dependencies]
 tokio.workspace = true
 sweeproute-core = { package = "sweeproute-cloud-core", path = "../core" }
-sweeproute-evm = { path = "../evm" }

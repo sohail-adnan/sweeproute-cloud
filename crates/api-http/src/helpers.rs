@@ -8,7 +8,7 @@ use axum::{
 };
 use serde_json::json;
 use sweeproute_core::find_chain;
-use sweeproute_evm::{format_eip55, parse_address, parse_bytes32};
+use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32};
 use sweeproute_fee_terms::{build_terms, parse_caller_addresses, BuiltTerms, CallerTerms};
 
 use crate::{ApiError, AppState};
@@ -86,7 +86,7 @@ pub(crate) fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20
             format!("factory not pinned for chainId {chain_id}"),
         )
     })?;
-    parse_address(raw).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+    parse_address(raw).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 pub(crate) fn resolve_pinned_token(
@@ -100,12 +100,12 @@ pub(crate) fn resolve_pinned_token(
         )
     })?;
     let addr =
-        parse_address(addr_str).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        parse_address(addr_str).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((addr, *dec))
 }
 
 pub(crate) fn init_hash(state: &AppState) -> Result<[u8; 32], ApiError> {
-    parse_bytes32(&state.init_code_hash).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))
+    parse_bytes32(&state.init_code_hash).map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// Resolve caller identity fields against the one fee-terms source: look up
@@ -119,7 +119,7 @@ pub(crate) async fn build_from_caller(
     let factory = resolve_factory(state, chain_id)?;
     let (token, decimals) = resolve_pinned_token(state, chain_id)?;
     let (recipient, operator_collector) =
-        parse_caller_addresses(caller).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        parse_caller_addresses(caller).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     let stored = state
         .db
         .get_policy(
@@ -128,7 +128,7 @@ pub(crate) async fn build_from_caller(
             &format_eip55(&recipient),
         )
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let built = build_terms(
         chain_id,
         &factory,
@@ -138,6 +138,6 @@ pub(crate) async fn build_from_caller(
         caller,
         stored,
     )
-    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok((factory, built))
 }

@@ -13,7 +13,6 @@ serde_json.workspace = true
 tower-http.workspace = true
 sweeproute-core = { package = "sweeproute-cloud-core", path = "../core" }
 sweeproute-db-postgres = { path = "../db-postgres" }
-sweeproute-evm = { path = "../evm" }
 sweeproute-fee-terms = { path = "../fee-terms" }
 
 [lints]

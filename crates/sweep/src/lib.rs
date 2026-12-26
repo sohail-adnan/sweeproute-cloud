@@ -18,9 +18,9 @@ use std::future::Future;
 
 use serde::{Deserialize, Serialize};
 use sweeproute_core::{quote_split, SplitRequest, MAX_BATCH_SIZE, VERIFIED_INIT_CODE_HASH};
-use sweeproute_evm::{
-    compute_create2_address, derive_salt, encode_sweep_many, format_bytes32, format_eip55,
-    normalize_order_id, parse_address, parse_bytes32, DepositTermsRaw, SweepItemRaw, ZERO_ADDRESS,
+use sweeproute_core::evm::{
+    compute_create2_address, derive_salt, encode_sweep_many_calldata, format_bytes32, format_eip55,
+    normalize_order_id, parse_address, parse_bytes32, DepositTerms, SweepItem, ZERO_ADDRESS,
 };
 
 /// Atomic one-winner claim (D1/SQLite). A single UPDATE: concurrent runs
@@ -372,11 +372,11 @@ pub fn build_sweep_calldata(
                 inv.id, inv.received_amount, inv.expected_amount
             ));
         }
-        let recipient = parse_address(&inv.recipient)?;
+        let recipient = parse_address(&inv.recipient).map_err(|e| e.to_string())?;
         if recipient == ZERO_ADDRESS {
             return Err(format!("invoice {} recipient is zero", inv.id));
         }
-        let operator_collector = parse_address(&inv.operator_collector)?;
+        let operator_collector = parse_address(&inv.operator_collector).map_err(|e| e.to_string())?;
         if operator_collector == ZERO_ADDRESS && inv.operator_fee_bps != 0 {
             return Err(format!("invoice {} operator bps without collector", inv.id));
         }
@@ -399,11 +399,11 @@ pub fn build_sweep_calldata(
             min_net_amount,
         )
         .map_err(|e| format!("invoice {}: {e}", inv.id))?;
-        let terms = DepositTermsRaw {
+        let terms = DepositTerms {
             recipient,
             operator_collector,
-            order_id: normalize_order_id(&inv.order_id)?,
-            token: parse_address(&inv.token_address)?,
+            order_id: normalize_order_id(&inv.order_id).map_err(|e| e.to_string())?,
+            token: parse_address(&inv.token_address).map_err(|e| e.to_string())?,
             expected_decimals: inv.token_decimals,
             flat_fee_usd_micros: inv.flat_fee_usd_micros,
             platform_fee_bps: inv.platform_fee_bps,
@@ -421,7 +421,7 @@ pub fn build_sweep_calldata(
                 inv.id
             ));
         }
-        let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH)?;
+        let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| e.to_string())?;
         let deposit = compute_create2_address(factory, &salt, &init_hash);
         if !format_eip55(&deposit).eq_ignore_ascii_case(&inv.deposit_address) {
             return Err(format!(
@@ -429,12 +429,12 @@ pub fn build_sweep_calldata(
                 inv.id
             ));
         }
-        items.push(SweepItemRaw {
+        items.push(SweepItem {
             terms,
             min_net_amount,
         });
     }
-    Ok(encode_sweep_many(&items))
+    Ok(encode_sweep_many_calldata(&items))
 }
 
 /// One production sweep cycle for one chain: resume open batches first

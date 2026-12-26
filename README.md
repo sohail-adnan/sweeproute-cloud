@@ -11,7 +11,7 @@ Multi-cloud non-custodial payment control plane for **SweepRoute** (Cloudflare W
 
 ## Crates & Adapters
 - `crates/core` — Domain types, pinned v1 registry, non-seizing split math, and portable `payment_plane` (`PaymentLedger`, `RateLimiter`, `sign_webhook_hmac`, `validate_calldata_guard`, `resolve_api_token`, monotonic epoch & append-only audit guards).
-- `crates/evm` — Byte-for-byte `CREATE2`, `DepositTerms` salt, EIP-55, and `sweep` / `sweepMany` ABI encoders matching `SweepFactory.sol`.
+- Shared `sweeproute-core` (aliased `sweeproute-shared-core`, exact rev pin) — SSRF policy, byte-for-byte `CREATE2`/`DepositTerms` salt/EIP-55/`sweep`+`sweepMany` ABI encoders, fee math, caps and chain registry, consumed through the `crates/core` facade (CONTRACTS.md C12). Local `crates/evm` is deleted.
 - `crates/fee-terms` — Shared one-fee-terms-source builder used by both adapters: stored-policy/default resolution, predict/invoice/calldata responses, persisted invoice snapshots and policy-change isolation.
 - `crates/db-postgres` & `migrations/` — PostgreSQL store with payment-plane tables (`invoices`, `deposit_events`, `sweep_batches`), append-only audit triggers, and monotonic epoch triggers.
 - `crates/api-http` & `adapters/server` — Portable `axum` server adapter exposing `/health`, `/chains`, `/predict`, `/fee-preview`, `/calldata/sweep`, `/calldata/sweep-many`, `/v1/invoices`, and `/admin/*`.
@@ -22,7 +22,7 @@ Multi-cloud non-custodial payment control plane for **SweepRoute** (Cloudflare W
 
 ## Verify Locally
 ```bash
-cargo test -p sweeproute-cloud-core -p sweeproute-evm -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
+cargo test -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-api-http -p sweeproute-cloud-server
 cargo check -p sweeproute-cloud-server
 cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
 cargo deny check licenses

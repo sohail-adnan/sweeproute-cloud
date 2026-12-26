@@ -16,7 +16,7 @@ use sweeproute_core::{
     cors::{CorsAllowlist, CorsDecision},
     find_chain, MAX_BATCH_SIZE, SUPPORTED_CHAINS, VERIFIED_INIT_CODE_HASH,
 };
-use sweeproute_evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_many_response, calldata_sweep_response, decide_invoice_creation,
     ensure_invoice_sweepable, fee_preview_response, invoice_idempotency_fingerprint,
@@ -88,7 +88,7 @@ async fn build_from_caller(
         &format_eip55(&recipient),
     )
     .await?;
-    let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e))?;
+    let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e.to_string()))?;
     let built = build_terms(
         chain_id, &factory, &init_hash, &token, decimals, caller, stored,
     )
@@ -131,7 +131,7 @@ async fn build_sweep_item(
                     ),
                 ));
             }
-            let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e))?;
+            let init_hash = parse_bytes32(VERIFIED_INIT_CODE_HASH).map_err(|e| (500, e.to_string()))?;
             let built =
                 terms_from_snapshot(&factory, &init_hash, &snapshot).map_err(|e| (400, e))?;
             Ok((factory, built, min_net_amount))
@@ -230,7 +230,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
                 Some(s) => match parse_address(s) {
                     Ok(a) => a,
-                    Err(e) => return err_json(&env, 400, e),
+                    Err(e) => return err_json(&env, 400, e.to_string()),
                 },
                 None => ZERO_ADDRESS,
             };
@@ -241,7 +241,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             {
                 Some(s) => match parse_address(s) {
                     Ok(a) => a,
-                    Err(e) => return err_json(&env, 400, e),
+                    Err(e) => return err_json(&env, 400, e.to_string()),
                 },
                 None => ZERO_ADDRESS,
             };
@@ -350,7 +350,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     raw_key.as_deref(),
                 ) {
                     Ok(k) => k,
-                    Err(e) => return err_json(&env, 400, e),
+                    Err(e) => return err_json(&env, 400, e.to_string()),
                 };
             let (_factory, built) = match build_from_caller(&env, body.chain_id, &body.terms).await
             {
