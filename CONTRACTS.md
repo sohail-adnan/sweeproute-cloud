@@ -260,6 +260,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   admin token chains 401 and admin 200, vault tokens present and
   distinct, status codes only, no secret values shown), so C8 is
   closed on that deployed evidence plus the named tests
+  → `ci_c8c9_proof_probe`
 
 ### C9. Dust, epoch, policy honesty
 - **Forbidden:** `C9.E1`: calldata builders refuse dust / `minNetAmount = 0`
@@ -302,7 +303,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   passed its migration uniqueness and trigger proof step, after gated
   deploy run 52011195032 succeeded at that main commit, so C9 is
   closed on that deployed evidence plus the named tests, with no
-  clause text weakened or removed
+  clause text weakened or removed → `ci_c8c9_proof_probe`
 
 ## Factory Amendment 2026-12-25 (Sohail) — binding on Muse and Antigravity
 
