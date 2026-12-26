@@ -493,6 +493,12 @@ def main() -> int:
     cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
     assert "watcher_lookback_done" in cols
 
+    mig_0011 = mig_dir / "0011_d1_watcher_lookback_progress.sql"
+    assert mig_0011.exists(), "0011 watcher lookback progress migration missing"
+    conn.executescript(mig_0011.read_text(encoding="utf-8"))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
+    assert "watcher_lookback_next_block" in cols
+
     print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 

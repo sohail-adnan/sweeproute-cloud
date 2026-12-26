@@ -85,7 +85,7 @@ fn test_watcher_lookback_from_invoice_creation_block() {
         5_000
     );
     // Lookback already done (caller passes none): normal overlap only.
-    assert_eq!(scan_start_with_creation(Some(20_050), 20_100, &[]), 19_900);
+    assert_eq!(scan_start_with_creation(Some(20_050), 20_100, &[]), 19_850);
     // Cursor inside the lookback window: scan from lookback start
     // (bounded, events deduped) so pre-creation payments are found.
     assert_eq!(
@@ -98,12 +98,13 @@ fn test_watcher_lookback_from_invoice_creation_block() {
         scan_start_with_creation(Some(1_000), 60_100, &[60_000]),
         55_000
     );
-    // Old pending invoice never disables lookback for a new one:
-    // cursor 1_001 passed old creation 500, new invoice created 10_010
-    // with a pre-creation payment: scan from 5_010.
+    // Old pending invoice lookback not done: its window starts at
+    // block 0, so the minimum contribution is 0. Segment planning
+    // (C22.E6) scans recent first and resumes this lookback by
+    // persisted progress, so it cannot trap new payments.
     assert_eq!(
         scan_start_with_creation(Some(1_001), 10_100, &[500, 10_010]),
-        5_010
+        0
     );
     // Cursor landed at created + 1 before the row was inserted.
     assert_eq!(
@@ -120,4 +121,33 @@ fn test_watcher_lookback_from_invoice_creation_block() {
     // No creation block recorded: previous behaviour unchanged.
     assert_eq!(scan_start_with_creation(None, 1_000, &[]), 800);
     assert_eq!(scan_start_with_creation(Some(900), 1_000, &[]), 700);
+}
+
+#[test]
+fn test_watcher_recent_segment_before_lookback_and_progress_resumes() {
+    // Live defect shape: cursor 76875696, latest 76898313, old pending
+    // created 76860693 with no lookback progress, new payment after cursor.
+    // Recent segment must come first and cover the cursor area; lookback
+    // segment is bounded and resumes from persisted progress next run.
+    let pending = vec![(76860693, None), (76875696, None)];
+    let segments = plan_scan_segments(Some(76875696), 76898313, &pending);
+    assert_eq!(segments[0].0, 76875496);
+    assert!(segments[0].1 >= 76876174);
+    assert_eq!(segments[1], (76855693, 76857692));
+    let resumed = plan_scan_segments(
+        Some(76875696),
+        76898313,
+        &[(76860693, Some(76857693)), (76875696, None)],
+    );
+    assert_eq!(resumed[1].0, 76857693);
+    // Stale cursor jumps to lookback start, single segment.
+    assert_eq!(
+        plan_scan_segments(Some(1_000), 60_100, &[(60_000, None)]),
+        vec![(55_000, 56_999)]
+    );
+    // No lookback pending: single recent segment.
+    assert_eq!(
+        plan_scan_segments(Some(20_050), 20_100, &[]),
+        vec![(19_850, 20_100)]
+    );
 }
