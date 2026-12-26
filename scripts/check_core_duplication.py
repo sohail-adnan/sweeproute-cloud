@@ -4,7 +4,9 @@
 Fails if money/security logic that lives in sweeproute-core is
 reimplemented in cloud outside the facade re-export files, if the
 pinned core revision disagrees between Cargo.toml, CONTRACTS.md and
-docs/STANDARDIZATION.md, or if a documented WASM/platform waiver row
+docs/CLOUD-STANDARD-RECORD.md, if docs/STANDARD.md (verbatim STD-1..STD-10,
+byte-identical across all four repos) loses a clause heading, or if a
+documented WASM/platform waiver row
 disappears. There is deliberately no baseline to raise: zero means
 zero. HMAC/ct_eq migrated in #62 (C14) and RateLimiter in #63;
 no deferred copies remain.
@@ -37,7 +39,7 @@ def read(rel):
     p = ROOT / rel
     return p.read_text() if p.is_file() else ""
 
-# 1. Same pinned rev in Cargo.toml, CONTRACTS.md, STANDARDIZATION.md.
+# 1. Same pinned rev in Cargo.toml, CONTRACTS.md, CLOUD-STANDARD-RECORD.md.
 cargo = read("Cargo.toml")
 m = re.search(r'sweeproute-shared-core = \{ package = "sweeproute-core".*?rev = "([0-9a-f]{40})"', cargo)
 if not m:
@@ -45,7 +47,7 @@ if not m:
     rev = None
 else:
     rev = m.group(1)
-    for rel in ["CONTRACTS.md", "docs/STANDARDIZATION.md"]:
+    for rel in ["CONTRACTS.md", "docs/CLOUD-STANDARD-RECORD.md"]:
         if rev not in read(rel):
             errors.append(f"{rel}: pinned core rev {rev} not recorded (C13.R1 same-rev record)")
 
@@ -82,11 +84,11 @@ for base in ["crates", "adapters", "docs", ".github", "scripts"]:
         if rel == "scripts/check_core_duplication.py":
             continue
         text = f.read_text(errors="ignore")
-        if golden_hash and rel != GOLDEN_FILE and golden_hash in text.lower():
+        if golden_hash and rel not in (GOLDEN_FILE, "docs/STANDARD.md") and golden_hash in text.lower():
             errors.append(f"{rel}: init-code hash literal outside the golden assertion (single source is shared core, C12.R1)")
         if re.search(r"INIT_CODE_HASH\s*=\s*\"0x[0-9a-fA-F]{64}\"", text):
             errors.append(f"{rel}: INIT_CODE_HASH assigned a literal (single source is shared core, C12.R1)")
-        if f.suffix != ".rs" and re.search(r"0x[0-9a-fA-F]{64}", text):
+        if f.suffix != ".rs" and rel != "docs/STANDARD.md" and re.search(r"0x[0-9a-fA-F]{64}", text):
             errors.append(f"{rel}: 64-hex literal in config/CI/docs (hash pin is single-sourced in shared core, C12.R1)")
 for rel in ["CONTRACTS.md", "README.md", "Cargo.toml"]:
     if re.search(r"0x[0-9a-fA-F]{64}", read(rel)):
@@ -119,11 +121,20 @@ for rel, needle in [
         errors.append(f"{rel}: facade re-export missing: {needle}")
 
 # 6. Waiver rows + vocabulary record present.
-std_doc = read("docs/STANDARDIZATION.md")
+std_doc = read("docs/CLOUD-STANDARD-RECORD.md")
 for needle in ["alloy", "tokio", "sqlx", "tower-governor", "WASM waiver",
                "merchant", "invoice", "operator", "CORE-1", "CORE-9"]:
     if needle not in std_doc:
-        errors.append(f"docs/STANDARDIZATION.md: missing standardization record: {needle}")
+        errors.append(f"docs/CLOUD-STANDARD-RECORD.md: missing standardization record: {needle}")
+
+# 6b. Standard parity (STD-8): verbatim STANDARD.md present with every
+# STD heading; the old cloud-only name must not return.
+std_text = read("docs/STANDARD.md")
+for n in range(1, 11):
+    if f"## STD-{n} " not in std_text and f"## STD-{n} —" not in std_text:
+        errors.append(f"docs/STANDARD.md: missing STD-{n} heading (STD-8 verbatim parity)")
+if (ROOT / "docs/STANDARDIZATION.md").exists():
+    errors.append("docs/STANDARDIZATION.md exists again: standard is docs/STANDARD.md (STD-8)")
 
 # 7. No deferred copies remain: #62 migrated HMAC/ct_eq to shared core
 # via secret_util (C14) and #63 migrated the rate limiter to shared

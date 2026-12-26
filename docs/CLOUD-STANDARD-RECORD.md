@@ -1,4 +1,8 @@
-# SweepRoute Standardization — cloud record (CONTRACTS.md C13)
+# SweepRoute cloud standard record (CONTRACTS.md C13)
+
+Cross-repo standard text: `docs/STANDARD.md` (verbatim, STD-1..STD-10).
+This file is the cloud-only record: pinned rev, clause alignment,
+vocabulary mapping, native-library waivers, duplication gate.
 
 Owner standard (2026-12-26, core clause CORE-10, canonical wording there): money/security logic exists exactly once in
 `sweeproute-core`, consumed by node and cloud at the same pinned

@@ -1,12 +1,12 @@
 {
-  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message. Duplicate-window count measured after rustfmt (same PR that introduces fmt gate); pre-fmt count 11 under-counted formatted duplicates.",
+  "note": "Ratchet only: lower these numbers as debt is removed; never raise without owner approval in commit message. Duplicate windows ratcheted 9 to 0 and expect 5 to 4 on 2026-12-26 (C13.E5/STD-7: fee-cap test helper + Worker idempotency-replay helper).",
   "production_counts": {
     "unwrap": 0,
-    "expect": 5,
+    "expect": 4,
     "panic": 1,
     "todo": 0,
     "unsafe": 0
   },
   "file_line_caps": {},
-  "duplicate_10line_windows": 9
+  "duplicate_10line_windows": 0
 }
