@@ -18,6 +18,15 @@ const UPDATE_INVOICE_RECONCILIATION_SQL: &str = r#"
     WHERE id = ?4 AND status = ?5
 "#;
 
+const LOOKBACK_PROGRESS_SQL: &str = r#"
+    UPDATE invoices SET watcher_lookback_next_block =
+      MAX(COALESCE(watcher_lookback_next_block, 0), ?1)
+    WHERE chain_id = ?2 AND status IN ('pending', 'confirming')
+      AND watcher_lookback_done = 0 AND created_block IS NOT NULL
+      AND COALESCE(watcher_lookback_next_block, MAX(created_block - 5000, 0)) >= ?3
+      AND COALESCE(watcher_lookback_next_block, MAX(created_block - 5000, 0)) <= ?1
+"#;
+
 const INVOICE_PAGE_SIZE: usize = 100;
 const LOG_ADDRESS_BATCH_SIZE: usize = 100;
 const MAX_LOG_BLOCKS: u64 = 200;
@@ -539,23 +548,16 @@ async fn scan_segments(
             save_next_block(db, chain_id, end.saturating_add(1)).await?;
             // Persist lookback progress per finished range (C22.E6) so the
             // next run resumes instead of restarting the lookback window.
-            db.prepare(
-                "UPDATE invoices SET watcher_lookback_next_block = \
-               MAX(COALESCE(watcher_lookback_next_block, 0), ?1) \
-             WHERE chain_id = ?2 AND status IN ('pending', 'confirming') \
-               AND watcher_lookback_done = 0 AND created_block IS NOT NULL \
-               AND COALESCE(watcher_lookback_next_block, created_block - 5000) >= ?3 \
-               AND COALESCE(watcher_lookback_next_block, created_block - 5000) <= ?1",
-            )
-            .bind(&[
-                (end.saturating_add(1) as f64).into(),
-                (chain_id as f64).into(),
-                (segment_start as f64).into(),
-            ])
-            .map_err(|e| format!("D1 lookback progress bind failed: {e}"))?
-            .run()
-            .await
-            .map_err(|e| format!("D1 lookback progress update failed: {e}"))?;
+            db.prepare(LOOKBACK_PROGRESS_SQL)
+                .bind(&[
+                    (end.saturating_add(1) as f64).into(),
+                    (chain_id as f64).into(),
+                    (segment_start as f64).into(),
+                ])
+                .map_err(|e| format!("D1 lookback progress bind failed: {e}"))?
+                .run()
+                .await
+                .map_err(|e| format!("D1 lookback progress update failed: {e}"))?;
         }
     }
     Ok(())
