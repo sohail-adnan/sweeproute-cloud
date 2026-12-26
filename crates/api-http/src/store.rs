@@ -27,6 +27,15 @@ pub trait CloudStore: Send + Sync {
         snapshot: &PersistedInvoiceTerms,
         idempotency: Option<(&str, &str)>,
     ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>>;
+    fn get_invoice_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> BoxFuture<'_, Result<Option<(PersistedInvoiceTerms, Option<String>)>, String>>;
+    fn get_invoice_by_chain_order(
+        &self,
+        chain_id: u64,
+        order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>>;
     fn get_invoice_by_salt(
         &self,
         salt: &str,
@@ -86,6 +95,29 @@ impl CloudStore for PgStore {
             )
             .await
             .map_err(|e| e.to_string())
+        })
+    }
+    fn get_invoice_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> BoxFuture<'_, Result<Option<(PersistedInvoiceTerms, Option<String>)>, String>> {
+        let key = key.to_string();
+        Box::pin(async move {
+            PgStore::get_invoice_by_idempotency_key(self, &key)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+    fn get_invoice_by_chain_order(
+        &self,
+        chain_id: u64,
+        order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<PersistedInvoiceTerms>, String>> {
+        let order_id = order_id.to_string();
+        Box::pin(async move {
+            PgStore::get_invoice_by_chain_order(self, chain_id, &order_id)
+                .await
+                .map_err(|e| e.to_string())
         })
     }
     fn get_invoice_by_salt(

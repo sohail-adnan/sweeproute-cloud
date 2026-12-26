@@ -2,7 +2,7 @@
 //! invoice fee-terms snapshots. Zero custody keys.
 
 use serde::Deserialize;
-use sweeproute_core::FeePolicyConfig;
+use sweeproute_core::{invoice_idempotency::decide_idempotency, FeePolicyConfig};
 use sweeproute_fee_terms::PersistedInvoiceTerms;
 use worker::Env;
 
@@ -173,7 +173,8 @@ pub(crate) async fn attach_idempotency_key(
     order_id: &str,
     key: &str,
     fingerprint: &str,
-) -> std::result::Result<(), (u16, String)> {
+    expected_salt: &str,
+) -> std::result::Result<Option<PersistedInvoiceTerms>, (u16, String)> {
     let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
     let stmt = db
         .prepare(
@@ -187,6 +188,30 @@ pub(crate) async fn attach_idempotency_key(
             order_id.into(),
         ])
         .map_err(|e| (500, e.to_string()))?;
-    stmt.run().await.map_err(|e| (500, e.to_string()))?;
-    Ok(())
+    let result = stmt.run().await;
+    if let Ok(result) = &result {
+        if result.meta.changes > 0 {
+            return Ok(None);
+        }
+    }
+    let (code, msg) = match result {
+        Ok(_) => (
+            409,
+            "Idempotency-Key cannot be bound to an existing invoice".to_string(),
+        ),
+        Err(error) => (500, error.to_string()),
+    };
+    if let Some((existing, stored_fingerprint)) = load_invoice_by_idempotency_key(env, key).await? {
+        if existing.salt.eq_ignore_ascii_case(expected_salt)
+            && decide_idempotency(stored_fingerprint.as_deref(), fingerprint)
+                == sweeproute_core::invoice_idempotency::IdempotencyDecision::Replay
+        {
+            return Ok(Some(existing));
+        }
+        return Err((
+            409,
+            "Idempotency-Key already used with a different payload".to_string(),
+        ));
+    }
+    Err((code, msg))
 }

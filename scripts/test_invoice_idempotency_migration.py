@@ -17,6 +17,7 @@ INSERT = """INSERT INTO invoices
     request_fingerprint)
    VALUES (?, 84532, ?, '0x8867', '0xa001', '0x0000', '0x036c', 6,
            '50000000', ?, ?)"""
+INSERT_ON_ORDER_CONFLICT = INSERT + " ON CONFLICT (chain_id, order_id) DO NOTHING"
 
 
 def expect_integrity_error(conn, params, label):
@@ -59,8 +60,41 @@ def main() -> int:
             "malformed request_fingerprint"):
         return 1
 
+    # A concurrent create that loses the (chain_id, order_id) insert race
+    # must bind its key to the existing keyless invoice, not report success
+    # while leaving that key unclaimed.
+    conn.execute(INSERT, ("inv-7", "ord-race", None, fp))
+    cursor = conn.execute(
+        INSERT_ON_ORDER_CONFLICT,
+        ("inv-8", "ord-race", "race-key", fp),
+    )
+    assert cursor.rowcount == 0, cursor.rowcount
+    cursor = conn.execute(
+        """UPDATE invoices SET idempotency_key = ?, request_fingerprint = ?
+           WHERE chain_id = 84532 AND order_id = ? AND idempotency_key IS NULL""",
+        ("race-key", fp, "ord-race"),
+    )
+    assert cursor.rowcount == 1, cursor.rowcount
+    assert conn.execute(
+        "SELECT order_id FROM invoices WHERE idempotency_key = ?", ("race-key",)
+    ).fetchone() == ("ord-race",)
+
+    # A row already bound to a different key cannot silently claim a second
+    # key: zero changed rows must become an explicit conflict in the adapter.
+    conn.execute(INSERT, ("inv-9", "ord-bound", "bound-key", fp))
+    cursor = conn.execute(
+        """UPDATE invoices SET idempotency_key = ?, request_fingerprint = ?
+           WHERE chain_id = 84532 AND order_id = ? AND idempotency_key IS NULL""",
+        ("unbound-key", fp, "ord-bound"),
+    )
+    assert cursor.rowcount == 0, cursor.rowcount
+    assert conn.execute(
+        "SELECT id FROM invoices WHERE idempotency_key = ?", ("unbound-key",)
+    ).fetchone() is None
+
     rows = conn.execute(
-        "SELECT id, idempotency_key FROM invoices ORDER BY id").fetchall()
+        "SELECT id, idempotency_key FROM invoices WHERE id IN "
+        "('inv-1', 'inv-3', 'inv-4') ORDER BY id").fetchall()
     assert rows == [("inv-1", "merchant-key-1"), ("inv-3", None),
                     ("inv-4", None)], rows
     print("OK: D1 invoice idempotency migration verified against real SQLite "
