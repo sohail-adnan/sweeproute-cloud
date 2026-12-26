@@ -16,6 +16,13 @@ const INVOICE_PAGE_SIZE: usize = 100;
 const LOG_ADDRESS_BATCH_SIZE: usize = 100;
 const MAX_LOG_BLOCKS: u64 = 200;
 const REORG_OVERLAP_BLOCKS: u64 = 200;
+/// Lookback before an invoice's creation block (C22.E3): a payment sent
+/// to a predicted deposit shortly before invoice creation must still be
+/// found. 5,000 blocks is ~2.8 hours on Base (2s blocks).
+const CREATION_LOOKBACK_BLOCKS: u64 = 5_000;
+/// Bounded scan per cron run; the persisted cursor carries progress to
+/// the next run, so a deep lookback never becomes an unbounded scan.
+const MAX_SCAN_BLOCKS_PER_RUN: u64 = 10_000;
 
 pub(crate) fn rpc_url_for_chain(env: &Env, chain_id: u64) -> Option<String> {
     let key = match chain_id {
@@ -187,6 +194,24 @@ fn scan_start(next_block: Option<u64>, latest_block: u64) -> u64 {
         .unwrap_or(recent_start)
 }
 
+/// Scan start honouring invoice creation lookback (C22.E3). The lookback
+/// applies only until the persisted cursor has passed the creation
+/// block; after that the normal reorg overlap applies, so a pending
+/// invoice never traps the watcher rescanning the lookback window.
+fn scan_start_with_creation(
+    next_block: Option<u64>,
+    latest_block: u64,
+    earliest_created_block: Option<u64>,
+) -> u64 {
+    let base = scan_start(next_block, latest_block);
+    match earliest_created_block {
+        Some(created) if next_block.is_none_or(|next| next <= created) => {
+            base.min(created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
+        }
+        _ => base,
+    }
+}
+
 fn parse_watcher_log(
     raw: &serde_json::Value,
     chain_id: u64,
@@ -298,14 +323,14 @@ async fn load_pending_invoices(
         let mut statement = if last_id.is_some() {
             db.prepare(
                 "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                        confirmations_required, status, webhook_url, webhook_secret \
+                        confirmations_required, status, webhook_url, webhook_secret, created_block \
                  FROM invoices WHERE status IN ('pending', 'confirming') AND id > ?1 \
                  ORDER BY id LIMIT ?2",
             )
         } else {
             db.prepare(
                 "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                        confirmations_required, status, webhook_url, webhook_secret \
+                        confirmations_required, status, webhook_url, webhook_secret, created_block \
                  FROM invoices WHERE status IN ('pending', 'confirming') \
                  ORDER BY id LIMIT ?1",
             )
@@ -420,7 +445,18 @@ async fn process_chain(
         .as_str()
         .ok_or_else(|| "RPC eth_blockNumber result is not a string".to_string())?;
     let latest_block = parse_rpc_hex_u64(latest_hex, "blockNumber")?;
-    let from_block = scan_start(load_next_block(db, chain_id).await?, latest_block);
+    let earliest_created = invoices
+        .iter()
+        .filter_map(|invoice| invoice.created_block)
+        .filter_map(|block| u64::try_from(block).ok())
+        .min();
+    let from_block = scan_start_with_creation(
+        load_next_block(db, chain_id).await?,
+        latest_block,
+        earliest_created,
+    );
+    // Bounded per run (C22.E3); cursor progress persists per range.
+    let scan_to = latest_block.min(from_block.saturating_add(MAX_SCAN_BLOCKS_PER_RUN - 1));
     let address_topics = invoices
         .iter()
         .scan(BTreeSet::new(), |seen, invoice| {
@@ -451,7 +487,7 @@ async fn process_chain(
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
-    for (start, end) in scan_ranges(from_block, latest_block) {
+    for (start, end) in scan_ranges(from_block, scan_to) {
         for (invoice_batch, topic_batch) in invoices
             .chunks(LOG_ADDRESS_BATCH_SIZE)
             .zip(address_topics.chunks(LOG_ADDRESS_BATCH_SIZE))
@@ -705,6 +741,7 @@ pub(crate) struct ScheduledInvoiceRow {
     pub(crate) status: String,
     pub(crate) webhook_url: Option<String>,
     pub(crate) webhook_secret: Option<String>,
+    pub(crate) created_block: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -714,80 +751,5 @@ pub(crate) struct ActiveEventRow {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scan_ranges_cover_more_than_two_hundred_blocks_without_gaps() {
-        assert_eq!(
-            scan_ranges(10, 459).collect::<Vec<_>>(),
-            vec![(10, 209), (210, 409), (410, 459)]
-        );
-        assert!(scan_ranges(5, 4).next().is_none());
-        assert_eq!(scan_start(Some(1), 1000), 0);
-        assert_eq!(scan_start(Some(900), 1000), 700);
-        assert_eq!(scan_start(None, 1000), 800);
-        assert_eq!(scan_start(Some(1000), 500), 300);
-    }
-
-    #[test]
-    fn malformed_json_rpc_envelopes_fail_closed() {
-        let valid = serde_json::json!({"jsonrpc":"2.0","id":1,"result":null});
-        assert_eq!(rpc_result(&valid, "test"), Ok(serde_json::Value::Null));
-        for invalid in [
-            serde_json::json!({"jsonrpc":"1.0","id":1,"result":"0x1"}),
-            serde_json::json!({"jsonrpc":"2.0","id":2,"result":"0x1"}),
-            serde_json::json!({"jsonrpc":"2.0","id":1}),
-            serde_json::json!({"jsonrpc":"2.0","id":1,"error":null,"result":"0x1"}),
-        ] {
-            assert!(rpc_result(&invalid, "test").is_err());
-        }
-        let error_response =
-            serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"message":"secret-value"}});
-        assert_eq!(
-            rpc_result(&error_response, "test").unwrap_err(),
-            "RPC error response (test)"
-        );
-    }
-
-    #[test]
-    fn rpc_hex_and_log_decoding_reject_malformed_values() {
-        assert_eq!(parse_rpc_hex_u64("0x10", "test"), Ok(16));
-        assert!(parse_rpc_hex_u64("0x", "test").is_err());
-        assert!(parse_rpc_hex_u64("10", "test").is_err());
-        assert!(parse_rpc_hex_u64("0xzz", "test").is_err());
-        assert!(parse_watcher_log(&serde_json::json!({}), 84532).is_err());
-        assert!(rpc_logs(&serde_json::json!({"logs":[]})).is_err());
-        assert!(matches!(rpc_logs(&serde_json::json!([])), Ok(logs) if logs.is_empty()));
-
-        let mut log = serde_json::json!({
-            "topics": [
-                payment_plane::ERC20_TRANSFER_TOPIC,
-                payment_plane::address_to_topic("0x1111111111111111111111111111111111111111"),
-                payment_plane::address_to_topic("0x2222222222222222222222222222222222222222")
-            ],
-            "data": format!("0x{}01", "00".repeat(31)),
-            "transactionHash": format!("0x{}", "aa".repeat(32)),
-            "logIndex": "0x1",
-            "blockNumber": "0x10",
-            "address": "0x3333333333333333333333333333333333333333",
-            "removed": false
-        });
-        assert_eq!(
-            parse_watcher_log(&log, 84532).map(|(parsed, _)| (parsed.amount, parsed.block_number)),
-            Ok((1, 16))
-        );
-        log["data"] = serde_json::json!("0x1");
-        assert!(parse_watcher_log(&log, 84532).is_err());
-    }
-
-    #[test]
-    fn invoice_address_batches_cover_more_than_one_hundred_addresses() {
-        let addresses = vec![(); 201];
-        let batches = addresses.chunks(LOG_ADDRESS_BATCH_SIZE).collect::<Vec<_>>();
-        assert_eq!(
-            batches.iter().map(|batch| batch.len()).collect::<Vec<_>>(),
-            vec![100, 100, 1]
-        );
-    }
-}
+#[path = "watcher_tests.rs"]
+mod tests;

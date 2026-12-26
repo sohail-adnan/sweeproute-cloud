@@ -66,6 +66,52 @@ pub struct SweepManyReq {
     pub items: Vec<SweepItemInput>,
 }
 
+/// Invoice creation request: predict terms plus optional webhook delivery
+/// destination (C22.E1). Both webhook fields together or neither.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateInvoiceReq {
+    pub chain_id: u64,
+    pub terms: CallerTerms,
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub webhook_secret: Option<String>,
+}
+
+/// Validated webhook destination persisted on the invoice row. The secret
+/// is never serialised into any response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookInput {
+    pub url: String,
+    pub secret: String,
+}
+
+/// Validate optional webhook input before any invoice row is written:
+/// both fields or neither, shared SSRF URL policy, secret 16..=256 chars.
+pub fn validate_webhook_input(
+    url: Option<&str>,
+    secret: Option<&str>,
+) -> Result<Option<WebhookInput>, String> {
+    let url = url.map(str::trim).filter(|s| !s.is_empty());
+    let secret = secret.filter(|s| !s.is_empty());
+    match (url, secret) {
+        (None, None) => Ok(None),
+        (Some(url), Some(secret)) => {
+            let parsed = sweeproute_core::webhook_url::validate_webhook_url(url)
+                .map_err(|e| format!("invalid webhookUrl: {e}"))?;
+            if !(16..=256).contains(&secret.chars().count()) {
+                return Err("webhookSecret must be 16..=256 characters".to_string());
+            }
+            Ok(Some(WebhookInput {
+                url: parsed.to_string(),
+                secret: secret.to_string(),
+            }))
+        }
+        _ => Err("webhookUrl and webhookSecret must be provided together".to_string()),
+    }
+}
+
 /// Sanitized JSON parsing and schema validation error shared by adapters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonBodyError {

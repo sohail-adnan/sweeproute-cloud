@@ -399,3 +399,46 @@ fn test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata() {
         .iter()
         .all(|t| t.flat_fee_usd_micros == 1_000_000));
 }
+
+#[test]
+fn test_webhook_input_validation_and_delivery_fields() {
+    // Neither field: no webhook, valid.
+    assert_eq!(validate_webhook_input(None, None).unwrap(), None);
+    // Both fields, public HTTPS + 16..=256 char secret: persisted pair.
+    let ok = validate_webhook_input(
+        Some("https://merchant.example.com/hook"),
+        Some("webhook-secret-for-tests-123"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(ok.url, "https://merchant.example.com/hook");
+    assert_eq!(ok.secret, "webhook-secret-for-tests-123");
+    // One alone, unsafe URL, and short secret all fail closed.
+    assert!(validate_webhook_input(Some("https://merchant.example.com/hook"), None).is_err());
+    assert!(validate_webhook_input(None, Some("webhook-secret-for-tests-123")).is_err());
+    assert!(validate_webhook_input(
+        Some("http://merchant.example.com/hook"),
+        Some("webhook-secret-for-tests-123")
+    )
+    .is_err());
+    assert!(validate_webhook_input(
+        Some("https://127.0.0.1/hook"),
+        Some("webhook-secret-for-tests-123")
+    )
+    .is_err());
+    assert!(
+        validate_webhook_input(Some("https://merchant.example.com/hook"), Some("short")).is_err()
+    );
+    // Wire shape: CreateInvoiceReq carries the fields, PredictReq does not need them.
+    let req: CreateInvoiceReq = serde_json::from_value(serde_json::json!({
+        "chainId": CHAIN,
+        "terms": {"recipient": RECIPIENT, "orderId": "ord-hook-1"},
+        "webhookUrl": "https://merchant.example.com/hook",
+        "webhookSecret": "webhook-secret-for-tests-123"
+    }))
+    .unwrap();
+    assert_eq!(
+        req.webhook_url.as_deref(),
+        Some("https://merchant.example.com/hook")
+    );
+}

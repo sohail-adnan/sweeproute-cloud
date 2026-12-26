@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin};
 
 use sweeproute_core::{CoreError, FeePolicyConfig};
 use sweeproute_db_postgres::{AuditLogRecord, FactoryDeploymentRecord, OperatorRecord, PgStore};
-use sweeproute_fee_terms::PersistedInvoiceTerms;
+use sweeproute_fee_terms::{PersistedInvoiceTerms, WebhookInput};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -29,6 +29,7 @@ pub trait CloudStore: Send + Sync {
         &self,
         snapshot: &PersistedInvoiceTerms,
         idempotency: Option<(&str, &str)>,
+        webhook: Option<&WebhookInput>,
     ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>>;
     fn get_invoice_by_idempotency_key(
         &self,
@@ -87,14 +88,17 @@ impl CloudStore for PgStore {
         &self,
         snapshot: &PersistedInvoiceTerms,
         idempotency: Option<(&str, &str)>,
+        webhook: Option<&WebhookInput>,
     ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>> {
         let snapshot = snapshot.clone();
         let idempotency = idempotency.map(|(k, f)| (k.to_string(), f.to_string()));
+        let webhook = webhook.cloned();
         Box::pin(async move {
             PgStore::create_invoice(
                 self,
                 &snapshot,
                 idempotency.as_ref().map(|(k, f)| (k.as_str(), f.as_str())),
+                webhook.as_ref(),
             )
             .await
             .map_err(|e| e.to_string())

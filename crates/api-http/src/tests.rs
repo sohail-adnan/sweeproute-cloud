@@ -17,8 +17,8 @@ use sweeproute_core::{
 use sweeproute_db_postgres::{AuditLogRecord, FactoryDeploymentRecord, OperatorRecord};
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_response, decide_invoice_creation, invoice_response,
-    predict_response, CallerTerms, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq,
-    SweepItemInput, SweepReq,
+    predict_response, CallerTerms, CreateInvoiceReq, InvoiceCreateDecision, PersistedInvoiceTerms,
+    PredictReq, SweepItemInput, SweepReq, WebhookInput,
 };
 
 use super::*;
@@ -117,6 +117,7 @@ struct FakeStore {
     invoices: Mutex<Vec<PersistedInvoiceTerms>>,
     // idempotency key -> (request fingerprint, invoice salt)
     idempotency_keys: Mutex<HashMap<String, (String, String)>>,
+    webhooks: Mutex<Vec<(String, String)>>,
     operators: Mutex<Vec<OperatorRecord>>,
     deployments: Mutex<Vec<FactoryDeploymentRecord>>,
     policy_delay: Option<Duration>,
@@ -174,7 +175,12 @@ impl CloudStore for FakeStore {
         &self,
         snapshot: &PersistedInvoiceTerms,
         idempotency: Option<(&str, &str)>,
+        webhook: Option<&WebhookInput>,
     ) -> BoxFuture<'_, Result<InvoiceCreateResult, String>> {
+        if let Some(w) = webhook {
+            // Record only on first creation below via pending slot.
+            let _ = w;
+        }
         let snapshot = snapshot.clone();
         let idempotency = idempotency.map(|(k, f)| (k.to_string(), f.to_string()));
         let mut invoices = self.invoices.lock().unwrap();
@@ -200,6 +206,12 @@ impl CloudStore for FakeStore {
             .cloned();
         let result = match decide_invoice_creation(existing.as_ref(), &snapshot) {
             InvoiceCreateDecision::Create => {
+                if let Some(w) = webhook {
+                    self.webhooks
+                        .lock()
+                        .unwrap()
+                        .push((w.url.clone(), w.secret.clone()));
+                }
                 if let Some((key, fingerprint)) = &idempotency {
                     keys.insert(key.clone(), (fingerprint.clone(), snapshot.salt.clone()));
                 }
@@ -423,9 +435,11 @@ async fn test_shared_builder_and_axum_responses_byte_for_byte() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller.clone(),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -477,9 +491,11 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-1"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -545,9 +561,11 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let recreated = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-1"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -570,9 +588,11 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: conflicting,
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -631,9 +651,11 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-def-operator"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -662,9 +684,11 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: default_terms,
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -732,9 +756,11 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-tier-axum-1"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -781,9 +807,11 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let first = create_invoice(
         State(state.clone()),
         headers.clone(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-1"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -802,9 +830,11 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let replay = create_invoice(
         State(state.clone()),
         headers.clone(),
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-1"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await
@@ -820,9 +850,11 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let conflict = create_invoice(
         State(state.clone()),
         headers,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-2"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await;
@@ -835,9 +867,11 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let rejected = create_invoice(
         State(state.clone()),
         bad,
-        ValidatedJson(PredictReq {
+        ValidatedJson(CreateInvoiceReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-3"),
+            webhook_url: None,
+            webhook_secret: None,
         }),
     )
     .await;
@@ -1937,4 +1971,46 @@ async fn health_returns_minimal_body_only() {
         .await
         .unwrap();
     assert_eq!(auth_chains.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_axum_invoice_webhook_input_persisted_and_secret_never_returned() {
+    let store = Arc::new(FakeStore::default());
+    store.set_policy(stored_policy());
+    let state = test_state(store.clone());
+    let invoice = create_invoice(
+        State(state.clone()),
+        api_auth(),
+        ValidatedJson(CreateInvoiceReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-hook-axum-1"),
+            webhook_url: Some("https://merchant.example.com/hook".to_string()),
+            webhook_secret: Some("webhook-secret-for-tests-123".to_string()),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(!serde_json::to_string(&invoice)
+        .unwrap()
+        .contains("webhook-secret-for-tests-123"));
+    let saved = store.webhooks.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0, "https://merchant.example.com/hook");
+    assert_eq!(saved[0].1, "webhook-secret-for-tests-123");
+    // Invalid webhook input is rejected before any row is written.
+    let err = create_invoice(
+        State(state),
+        api_auth(),
+        ValidatedJson(CreateInvoiceReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-hook-axum-2"),
+            webhook_url: Some("http://127.0.0.1/hook".to_string()),
+            webhook_secret: Some("webhook-secret-for-tests-123".to_string()),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert_eq!(store.invoices.lock().unwrap().len(), 1);
 }

@@ -475,7 +475,19 @@ def main() -> int:
         f"page-{i:03}" for i in range(205)
     ], "keyset pagination skipped or duplicated invoices past the first 100"
 
-    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination)")
+    mig_0009 = mig_dir / "0009_d1_invoice_created_block.sql"
+    if not mig_0009.exists():
+        print("FAIL: 0009_d1_invoice_created_block.sql missing (C22.E3 lookback)", file=sys.stderr)
+        return 1
+    conn.executescript(mig_0009.read_text(encoding="utf-8"))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()]
+    assert "created_block" in cols, f"created_block column missing: {cols}"
+    conn.execute("UPDATE invoices SET created_block = 76815623 WHERE id = 'inv-1'")
+    assert conn.execute(
+        "SELECT created_block FROM invoices WHERE id = 'inv-1'"
+    ).fetchone()[0] == 76815623
+
+    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 
 

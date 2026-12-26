@@ -6,8 +6,8 @@ every action SHA-pinned (deploy + CI workflows), PR preview secret-free,
 push-to-main deploy behind environment approval, dispatch dry-run/deploy
 from main only, migrations always list/apply/verify with no skip mode,
 environment-protection
-verification before secret release with no fallback, exactly the two
-vault secret names, no duplicate pull-request secret scan, and a
+verification before secret release with no fallback, exactly the four
+vault secret names (C22.E5 API/ADMIN sync), no duplicate pull-request secret scan, and a
 /health smoke check that logs pass/fail only, never the body.
 
 Run by CI probe `ci_cloudflare_deploy_gate_probe`, together with
@@ -265,8 +265,13 @@ def main():
     )
     secret_refs = sorted(set(re.findall(r"secrets\.([A-Z_]+)", deploy)))
     check(
-        secret_refs == ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
-        f"exactly the two vault secret names referenced: {secret_refs}",
+        secret_refs == [
+            "ADMIN_AUTH_TOKEN",
+            "API_AUTH_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CLOUDFLARE_API_TOKEN",
+        ],
+        f"exactly the four vault secret names referenced: {secret_refs}",
     )
     check(
         "continue-on-error" not in deploy,
@@ -296,8 +301,8 @@ def main():
         "health smoke fixture never logs the URL or curl error details",
     )
     check(
-        "--max-redirs 0" in smoke and "signingKeysHeld" in smoke,
-        "health smoke check refuses redirects and checks zero signing keys",
+        "--max-redirs 0" in smoke and 'health == {"status": "ok"}' in smoke,
+        "health smoke check refuses redirects and accepts only the C20 minimal body",
     )
 
     check(

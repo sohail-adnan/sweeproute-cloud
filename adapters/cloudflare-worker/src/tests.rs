@@ -25,3 +25,35 @@ fn test_worker_cache_control_policy_for_auth_and_public_routes() {
         );
     }
 }
+
+#[test]
+fn test_admin_auth_separation_never_api_token() {
+    use super::auth::{admin_auth_decision, AdminAuth};
+    // Distinct admin secret configured: only it authorises.
+    assert_eq!(
+        admin_auth_decision("admin-secret", Some("admin-secret"), Some("api-secret")),
+        AdminAuth::Authorized
+    );
+    assert_eq!(
+        admin_auth_decision("api-secret", Some("admin-secret"), Some("api-secret")),
+        AdminAuth::Forbidden
+    );
+    assert_eq!(
+        admin_auth_decision("wrong", Some("admin-secret"), Some("api-secret")),
+        AdminAuth::Forbidden
+    );
+    // Unset/empty admin secret fails closed even for the API token.
+    assert_eq!(
+        admin_auth_decision("api-secret", None, Some("api-secret")),
+        AdminAuth::NotConfigured
+    );
+    assert_eq!(
+        admin_auth_decision("anything", Some(""), None),
+        AdminAuth::NotConfigured
+    );
+    // Admin secret accidentally equal to API secret is refused, never merged.
+    assert_eq!(
+        admin_auth_decision("same", Some("same"), Some("same")),
+        AdminAuth::NotConfigured
+    );
+}

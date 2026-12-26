@@ -46,6 +46,7 @@ pub(crate) async fn post_hmac_webhook(
     let url = parsed.as_str();
     let headers = Headers::new();
     headers.set("Content-Type", "application/json")?;
+    headers.set("User-Agent", crate::sweep_phase::RELAYER_USER_AGENT)?;
     headers.set("X-SweepRoute-Signature", &delivery.signature_header)?;
     headers.set("X-SweepRoute-Event", &delivery.event_type)?;
     let mut init = RequestInit::new();
