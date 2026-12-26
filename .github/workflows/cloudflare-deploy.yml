@@ -1,0 +1,161 @@
+# Manual Cloudflare deploy for sweeproute-cloud-worker (testnet first).
+# Plan + secret-name inventory: docs/CLOUDFLARE-TEST-PLAN.md
+#
+# Rules enforced here:
+# - Deploy runs ONLY on workflow_dispatch from main, with a typed
+#   confirmation, behind the `cloudflare-testnet` GitHub Environment
+#   (required reviewer + branch restriction are configured by Sohail in
+#   Settings -> Environments; this file only names the environment).
+# - Secret VALUES never appear in this file, in prompts, or in logs.
+#   CI reads exactly two GitHub secrets: CLOUDFLARE_API_TOKEN and
+#   CLOUDFLARE_ACCOUNT_ID (environment secrets, entered by Sohail in the
+#   GitHub UI). Worker runtime secrets live only in the Cloudflare
+#   secret store (`wrangler secret put`), never in GitHub.
+# - No step echoes a secret; the preflight prints missing NAMES only.
+# - The #59 deploy-profile gate (scripts/verify_wrangler_config.py
+#   --deploy-profile, via scripts/deploy_worker.sh) must pass before any
+#   deploy. Until PR #59 merges those files do not exist on main and
+#   this workflow fails closed by design.
+# - A pinned gitleaks scan gates both pull requests and deploys.
+
+name: Cloudflare deploy (manual, testnet)
+
+"on":
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type deploy-testnet to confirm a testnet deploy"
+        required: true
+        type: string
+      worker_url:
+        description: "Deployed Worker base URL for the /health smoke check (no trailing slash)"
+        required: true
+        type: string
+      apply_migrations:
+        description: "Apply D1 migrations (--remote) before deploy"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-deploy
+  cancel-in-progress: false
+
+jobs:
+  secret-scan:
+    name: secret-scan (gitleaks, pinned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (full history for the scan)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Pinned by full commit SHA; scanner version pinned exactly.
+      # Personal-account repo: no GITLEAKS_LICENSE needed. If this repo
+      # ever moves to an organisation, add that secret NAME in the
+      # GitHub UI and pass it here as an env var (value never in repo).
+      - name: Gitleaks scan (fail on any finding)
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
+
+  deploy:
+    name: deploy (testnet, gated)
+    needs: secret-scan
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.confirm == 'deploy-testnet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: cloudflare-testnet
+      url: ${{ inputs.worker_url }}
+    env:
+      # Names only in this file; values come from the environment vault.
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Preflight - required secret names present (values never printed)
+        run: |
+          missing=0
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!name:-}" ]; then
+              echo "MISSING GitHub environment secret: $name (Sohail: add it in Settings -> Environments -> cloudflare-testnet)"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          echo "OK: required secret names are present (values not shown)"
+
+      - name: Preflight - #59 deploy-profile gate must exist (fail closed)
+        run: |
+          if [ ! -f scripts/verify_wrangler_config.py ] || [ ! -f scripts/deploy_worker.sh ]; then
+            echo "FAIL: scripts/verify_wrangler_config.py / scripts/deploy_worker.sh not on this ref."
+            echo "Merge PR #59 first; deploying without the deploy-profile gate is refused."
+            exit 1
+          fi
+          echo "OK: deploy-profile gate present"
+
+      - name: Install Rust toolchain (same pin as CI)
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install wrangler (pinned)
+        run: npm install --global wrangler@4.136.3
+
+      - name: Deploy-profile gate (#59) - placeholders and unattested secrets rejected
+        run: |
+          # Attests Worker secret NAMES via `wrangler secret list`
+          # (API_AUTH_TOKEN, RELAYER_AUTH_TOKEN, key-bearing RPC URLs).
+          # Names only; no value is read or printed.
+          if [ -z "${SWEEPROUTE_ATTESTED_SECRETS:-}" ]; then
+            secret_list_json="$(cd adapters/cloudflare-worker && wrangler secret list)"
+            SWEEPROUTE_ATTESTED_SECRETS="$(printf '%s' "$secret_list_json" | python3 -c 'import json,sys; print(",".join(sorted(e["name"] for e in json.load(sys.stdin))))')"
+            export SWEEPROUTE_ATTESTED_SECRETS
+          fi
+          echo "Attested Worker secret names: $SWEEPROUTE_ATTESTED_SECRETS"
+          python3 scripts/verify_wrangler_config.py --deploy-profile
+
+      - name: Apply D1 migrations (remote, only when requested)
+        if: inputs.apply_migrations
+        working-directory: adapters/cloudflare-worker
+        run: wrangler d1 migrations apply sweeproute-cloud --remote
+
+      - name: Deploy Worker (via #59 wrapper; no --env/--var/--name overrides)
+        run: bash scripts/deploy_worker.sh
+
+      - name: Smoke check - GET /health (unauthenticated route only)
+        env:
+          WORKER_URL: ${{ inputs.worker_url }}
+        run: |
+          case "$WORKER_URL" in
+            https://*) ;;
+            *) echo "FAIL: worker_url must start with https://"; exit 1 ;;
+          esac
+          body="$(curl --fail --silent --show-error --max-time 30 "$WORKER_URL/health")"
+          printf '%s\n' "$body"
+          printf '%s' "$body" | grep -q '"status":"ok"' || {
+            echo "FAIL: /health did not report status ok"
+            exit 1
+          }
+          echo "OK: /health smoke check passed"
