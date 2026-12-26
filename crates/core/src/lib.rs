@@ -26,6 +26,7 @@ pub mod cors;
 pub mod evm;
 pub mod invoice_idempotency;
 pub mod payment_plane;
+pub mod secret_util;
 pub mod webhook_url;
 
 /// Final contracts init-code hash pin, from shared core only (C12.E2).
