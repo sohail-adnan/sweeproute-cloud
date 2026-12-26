@@ -1,4 +1,5 @@
-use super::{health_body, worker_cache_control_header};
+use super::health_body;
+use sweeproute_core::cache_control::no_store_header_for as worker_cache_control_header;
 
 #[test]
 fn test_worker_cache_control_policy_for_auth_and_public_routes() {

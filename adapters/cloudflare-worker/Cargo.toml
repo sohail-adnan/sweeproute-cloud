@@ -5,6 +5,26 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Operator-control modules only (CONTRACTS.md C24). Merchant
+# invoice/watcher/sweep/webhook capability is removed from cloud,
+# never feature-flagged. Default keeps every operator module on;
+# runtime MODULE_*_ENABLED=false may disable, never enable absent.
+default = [
+    "mod-admin-ui",
+    "mod-admin-operators",
+    "mod-admin-policies",
+    "mod-admin-audit",
+    "mod-admin-deployments",
+    "mod-chains",
+]
+mod-admin-ui = []
+mod-admin-operators = []
+mod-admin-policies = []
+mod-admin-audit = []
+mod-admin-deployments = []
+mod-chains = []
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
