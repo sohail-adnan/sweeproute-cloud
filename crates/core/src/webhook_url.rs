@@ -1,106 +1,153 @@
-//! Strict webhook URL & IP SSRF validator shared by cloud adapters (replaces substring check, Refs node #6).
-//! Zero external dependencies (uses `std::net::IpAddr` only).
+//! Strict webhook URL & IP SSRF validator powered by the `url` crate (Refs node #6, cloud #58).
+//!
+//! Blocks HTTPS bypasses: trailing-dot hosts, userinfo credentials, obfuscated/shorthand/hex/octal
+//! IPv4 forms, loopback, RFC1918, link-local/metadata, CGNAT (`100.64.0.0/10`), multicast,
+//! documentation, benchmarking, reserved, IPv4-mapped (`::ffff:*`), IPv4-compatible (`::/96`),
+//! NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4 (`2002::/16`), and Teredo (`2001:0000::/32`).
+//!
+//! Residual limitation (documented honestly in CONTRACTS.md): Cloudflare Workers' managed `Fetch`
+//! API resolves DNS inside the platform runtime and does not expose socket-level IP pinning;
+//! socket-level DNS-rebinding pinning is enforced in `sweeproute-node` (PR #119).
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
+use url::{Host, Url};
 
-/// Returns true iff `ip` is a globally routable unicast address.
-/// Blocks loopback, RFC1918 private, link-local/metadata, CGNAT (`100.64.0.0/10`),
-/// IPv4-mapped IPv6 (`::ffff:*`), IPv6 link-local (`fe80::/10`), unique-local (`fc00::/7`),
-/// site-local (`fec0::/10`), multicast, documentation, benchmarking, and reserved ranges.
+/// Returns true iff `ip` is a globally routable unicast address and does not embed a blocked IPv4.
 pub fn is_safe_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            let is_this_net = o[0] == 0;
-            let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
-            let is_ietf_proto = o[0] == 192 && o[1] == 0 && o[2] == 0;
-            let is_doc_v4 = (o[0] == 192 && o[1] == 0 && o[2] == 2)
-                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
-                || (o[0] == 203 && o[1] == 0 && o[2] == 113);
-            let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
-            let is_reserved = o[0] >= 240;
-
-            !v4.is_loopback()
-                && !v4.is_private()
-                && !v4.is_link_local()
-                && !v4.is_unspecified()
-                && !v4.is_broadcast()
-                && !v4.is_multicast()
-                && !is_this_net
-                && !is_cgnat
-                && !is_ietf_proto
-                && !is_doc_v4
-                && !is_benchmark
-                && !is_reserved
-        }
+        IpAddr::V4(v4) => is_safe_ipv4(v4),
         IpAddr::V6(v6) => {
             if let Some(mapped_v4) = v6.to_ipv4_mapped() {
-                return is_safe_ip(IpAddr::V4(mapped_v4));
+                return is_safe_ipv4(mapped_v4);
+            }
+            if let Some(compat_v4) = v6.to_ipv4() {
+                // Blocks deprecated IPv4-compatible `::a.b.c.d` if embedded IPv4 is non-global.
+                return is_safe_ipv4(compat_v4);
             }
             let s = v6.segments();
+            // NAT64 well-known prefix (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+            let is_nat64 = (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001);
+            // 6to4 (2002::/16) — always block embedding prefix
+            let is_6to4 = s[0] == 0x2002;
+            // Teredo (2001:0000::/32) — always block embedding prefix
+            let is_teredo = s[0] == 0x2001 && s[1] == 0x0000;
+            // ULA (fc00::/7), link-local (fe80::/10), site-local (fec0::/10), doc (2001:db8::/32)
             let is_ula = (s[0] & 0xfe00) == 0xfc00;
             let is_link_local = (s[0] & 0xffc0) == 0xfe80;
             let is_site_local = (s[0] & 0xffc0) == 0xfec0;
             let is_doc_v6 = s[0] == 0x2001 && s[1] == 0x0db8;
+            // Discard-only prefix (100::/64)
+            let is_discard = s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0;
+
             !v6.is_loopback()
                 && !v6.is_unspecified()
                 && !v6.is_multicast()
+                && !is_nat64
+                && !is_6to4
+                && !is_teredo
                 && !is_ula
                 && !is_link_local
                 && !is_site_local
                 && !is_doc_v6
+                && !is_discard
         }
     }
 }
 
-/// Validates an outbound webhook URL without fragile substring checks.
-/// Requires HTTPS, rejects URL userinfo credentials, blocks local/internal hostnames,
-/// and rejects any special/private/IPv4-mapped/CGNAT/link-local IP literal.
-pub fn validate_webhook_url(raw: &str) -> Result<(), String> {
-    let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .ok_or_else(|| "webhook URL must use https://".to_string())?;
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    if authority.is_empty() {
-        return Err("webhook URL missing host".to_string());
+fn is_safe_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let is_this_net = o[0] == 0;
+    let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+    let is_ietf_proto = o[0] == 192 && o[1] == 0 && o[2] == 0;
+    let is_doc_v4 = (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113);
+    let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+    let is_reserved = o[0] >= 240;
+
+    !v4.is_loopback()
+        && !v4.is_private()
+        && !v4.is_link_local()
+        && !v4.is_unspecified()
+        && !v4.is_broadcast()
+        && !v4.is_multicast()
+        && !is_this_net
+        && !is_cgnat
+        && !is_ietf_proto
+        && !is_doc_v4
+        && !is_benchmark
+        && !is_reserved
+}
+
+fn looks_like_obfuscated_ipv4(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
     }
-    if authority.contains('@') {
+    // Single-token decimal/hex/octal or shorthand 2/3-label numeric host (e.g. 127.1, 0177.0.0.1, 0x7f.1)
+    let all_numeric_ish = parts.iter().all(|p| {
+        if p.is_empty() {
+            return false;
+        }
+        if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+            return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+        }
+        p.chars().all(|c| c.is_ascii_digit())
+    });
+    if !all_numeric_ish {
+        return false;
+    }
+    // Shorthand (<4 labels), hex prefix, or leading-zero octal label
+    if parts.len() < 4 {
+        return true;
+    }
+    parts
+        .iter()
+        .any(|p| p.starts_with("0x") || p.starts_with("0X") || (p.len() > 1 && p.starts_with('0')))
+}
+
+/// Validates an outbound webhook URL using the `url` crate (no hand-rolled URL parser).
+pub fn validate_webhook_url(raw: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|e| format!("invalid webhook URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("webhook URL must use https://".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("webhook URL must not contain userinfo credentials".to_string());
     }
-    let host_raw = if authority.starts_with('[') {
-        let close = authority
-            .find(']')
-            .ok_or_else(|| "invalid IPv6 bracket host".to_string())?;
-        &authority[1..close]
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    let host = host_raw.to_ascii_lowercase();
-    if host.is_empty() {
-        return Err("webhook URL missing host".to_string());
-    }
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host == "metadata.google.internal"
-    {
-        return Err(format!("blocked internal webhook host: {host}"));
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !is_safe_ip(ip) {
-            return Err(format!("blocked non-global webhook IP: {ip}"));
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => {
+            if !is_safe_ipv4(v4) {
+                return Err(format!("blocked non-global webhook IPv4: {v4}"));
+            }
         }
+        Some(Host::Ipv6(v6)) => {
+            if !is_safe_ip(IpAddr::V6(v6)) {
+                return Err(format!("blocked non-global webhook IPv6: {v6}"));
+            }
+        }
+        Some(Host::Domain(dom)) => {
+            // Normalize trailing dot (e.g. "localhost." / "metadata.google.internal.")
+            let host = dom.trim_end_matches('.').to_ascii_lowercase();
+            if host.is_empty() {
+                return Err("webhook URL missing host".to_string());
+            }
+            if host == "localhost"
+                || host.ends_with(".localhost")
+                || host.ends_with(".local")
+                || host.ends_with(".internal")
+                || host == "metadata.google.internal"
+            {
+                return Err(format!("blocked internal webhook host: {host}"));
+            }
+            if looks_like_obfuscated_ipv4(&host) {
+                return Err(format!("blocked shorthand/hex/octal IPv4 host: {host}"));
+            }
+        }
+        None => return Err("webhook URL missing host".to_string()),
     }
-    // Reject obfuscated decimal/hex/octal single-token IPv4 forms (e.g. 2130706433 or 0x7f000001).
-    if host.chars().all(|c| c.is_ascii_digit())
-        || (host.starts_with("0x") && host[2..].chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err(format!("blocked numeric/obfuscated webhook host: {host}"));
-    }
-    Ok(())
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -113,9 +160,16 @@ mod tests {
             "http://merchant.example.com/hook",
             "https://user:pass@merchant.example.com/hook",
             "https://localhost/hook",
-            "https://sub.localhost/hook",
-            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://localhost./hook",
+            "https://sub.localhost./hook",
+            "https://metadata.google.internal./computeMetadata/v1/",
             "https://127.0.0.1/hook",
+            "https://127.1/hook",
+            "https://127.0.1/hook",
+            "https://0177.0.0.1/hook",
+            "https://0x7f.0.0.1/hook",
+            "https://0x7f000001/hook",
+            "https://2130706433/hook",
             "https://169.254.169.254/latest/meta-data",
             "https://10.0.0.5/hook",
             "https://100.64.0.1/hook",
@@ -123,17 +177,23 @@ mod tests {
             "https://198.18.0.1/hook",
             "https://224.0.0.1/hook",
             "https://[::1]/hook",
+            "https://[::127.0.0.1]/hook",
             "https://[::ffff:127.0.0.1]/hook",
+            "https://[64:ff9b::7f00:1]/hook",
+            "https://[64:ff9b:1::10.0.0.1]/hook",
+            "https://[2002:7f00:1::]/hook",
+            "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/hook",
             "https://[fe80::1]/hook",
             "https://[fc00::1]/hook",
             "https://[2001:db8::1]/hook",
-            "https://2130706433/hook",
-            "https://0x7f000001/hook",
+            "https://[100::1]/hook",
         ] {
             assert!(validate_webhook_url(bad).is_err(), "expected block for {bad}");
         }
-        // Valid public HTTPS webhook containing word "localhost" in PATH (must NOT false-positive like substring check!)
+        // Valid public HTTPS URLs (including trailing dot domain, path containing "localhost", public IPv4 & IPv6)
         assert!(validate_webhook_url("https://merchant.example.com/webhooks/localhost-test").is_ok());
+        assert!(validate_webhook_url("https://merchant.example.com./hook").is_ok());
         assert!(validate_webhook_url("https://93.184.216.34/webhook").is_ok());
+        assert!(validate_webhook_url("https://[2606:2800:220:1:248:1893:25c8:1946]/hook").is_ok());
     }
 }

@@ -1641,6 +1641,7 @@ dependencies = [
  "serde",
  "sha2",
  "thiserror",
+ "url",
 ]
 
 [[package]]
