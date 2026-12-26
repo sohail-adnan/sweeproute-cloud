@@ -78,17 +78,15 @@ impl CorsAllowlist {
                 let method_ok = CORS_ALLOWED_METHODS
                     .split(", ")
                     .any(|m| m.eq_ignore_ascii_case(method.trim()));
-                let headers_ok = preflight_headers
-                    .map(|raw| {
-                        raw.split(',').all(|h| {
-                            let h = h.trim();
-                            h.is_empty()
-                                || CORS_ALLOWED_HEADERS
-                                    .split(", ")
-                                    .any(|allowed| allowed.eq_ignore_ascii_case(h))
-                        })
+                let headers_ok = preflight_headers.is_none_or(|raw| {
+                    raw.split(',').all(|h| {
+                        let h = h.trim();
+                        h.is_empty()
+                            || CORS_ALLOWED_HEADERS
+                                .split(", ")
+                                .any(|allowed| allowed.eq_ignore_ascii_case(h))
                     })
-                    .unwrap_or(true);
+                });
                 match listed {
                     Some(origin) if method_ok && headers_ok => {
                         CorsDecision::PreflightAllowed { origin }

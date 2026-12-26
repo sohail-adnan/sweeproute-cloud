@@ -54,7 +54,7 @@
   - `C4.R4`: CORS origins come only from the exact comma-separated allowlist in `ALLOWED_ORIGIN` (shared by `api-http` and `cloudflare-worker`); wildcard, `null`, non-http(s), or otherwise invalid entries are dropped and never match, and an empty allowlist allows no cross-origin access → `test_cors_allowlist_never_wildcard_or_invalid`
 - **Ensures:**
   - `C4.E1`: No wildcard CORS (`allow_origin(Any)` / `"*"`) exists in `api-http` or `cloudflare-worker` → `ci_static_no_wildcard_cors`
-  - `C4.E3`: A CORS preflight from an unlisted origin (or for an unlisted method/header) is refused with `403` and no `Access-Control-Allow-Origin`; a preflight from a listed origin returns that exact origin with only `GET, POST, PUT, OPTIONS` methods and `Authorization, Content-Type` headers; actual responses carry the exact listed origin or none; every CORS response carries `Vary: Origin`, and `Access-Control-Allow-Credentials` and a wildcard origin are never emitted → `test_cors_preflight_unlisted_refused_listed_exact_with_vary`
+  - `C4.E3`: A CORS preflight from an unlisted origin (or for an unlisted method/header) is refused with `403` and no `Access-Control-Allow-Origin`; a preflight from a listed origin returns that exact origin with only `GET, POST, PUT, OPTIONS` methods and `Authorization, Content-Type, Idempotency-Key` headers; actual responses carry the exact listed origin or none; every CORS response carries `Vary: Origin`, and `Access-Control-Allow-Credentials` and a wildcard origin are never emitted → `test_cors_preflight_unlisted_refused_listed_exact_with_vary`
   - `C4.E2`: Worker target compiles cleanly to `wasm32-unknown-unknown` and all Rust crates pass permissive license gate → `ci_wasm_and_server_build`, `ci_cargo_deny_licenses`
 
 ---

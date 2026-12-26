@@ -57,7 +57,7 @@ fn test_cors_preflight_unlisted_refused_listed_exact_with_vary() {
     assert_eq!(header(&headers, "access-control-allow-origin"), None);
     assert_eq!(header(&headers, "access-control-allow-credentials"), None);
     assert!(
-        header(&headers, "vary").unwrap().contains("Origin"),
+        header(&headers, "vary").is_some_and(|v| v.contains("Origin")),
         "headers: {headers:?}"
     );
 
@@ -104,7 +104,7 @@ fn test_cors_preflight_unlisted_refused_listed_exact_with_vary() {
         Some("Authorization, Content-Type, Idempotency-Key")
     );
     assert_eq!(header(&headers, "access-control-allow-credentials"), None);
-    let vary = header(&headers, "vary").unwrap();
+    let vary = header(&headers, "vary").unwrap_or_default();
     assert!(vary.contains("Origin"), "vary: {vary}");
     assert!(
         vary.contains("Access-Control-Request-Method"),
@@ -143,16 +143,16 @@ fn test_cors_preflight_unlisted_refused_listed_exact_with_vary() {
         header(&headers, "access-control-allow-origin"),
         Some("https://app.example.com")
     );
-    assert!(header(&headers, "vary").unwrap().contains("Origin"));
+    assert!(header(&headers, "vary").is_some_and(|v| v.contains("Origin")));
     assert_eq!(header(&headers, "access-control-allow-credentials"), None);
 
     let actual_unlisted = list.decide(Some("https://evil.example.com"), None, None);
+    assert_eq!(actual_unlisted, CorsDecision::Actual { allow_origin: None });
     assert_eq!(
-        actual_unlisted,
-        CorsDecision::Actual { allow_origin: None }
-    );
-    assert_eq!(
-        header(&actual_unlisted.response_headers(), "access-control-allow-origin"),
+        header(
+            &actual_unlisted.response_headers(),
+            "access-control-allow-origin"
+        ),
         None
     );
 
