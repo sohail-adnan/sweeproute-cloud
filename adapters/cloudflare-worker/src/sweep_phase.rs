@@ -14,7 +14,7 @@ use sweeproute_core::SUPPORTED_CHAINS;
 use worker::*;
 
 use crate::auth::resolve_factory;
-use crate::watcher::{rpc_url_for_chain, worker_rpc_call};
+use crate::watcher::{rpc_url_for_chain, validate_outbound_url, worker_rpc_call};
 
 use sweeproute_sweep::{
     classify_relayer_http, run_sweep_cycle, BatchStatus, ClaimedInvoice, ReceiptOutcome,
@@ -503,12 +503,10 @@ pub(crate) async fn run_sweep_phase(env: &Env, db: &D1Database, now_unix: u64) {
         );
         return;
     };
-    let lower = relayer_url.to_lowercase();
-    if !(lower.starts_with("https://")
-        || lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost"))
-    {
-        console_log!("sweep phase skipped: RELAYER_URL must be https (or local testnet http)");
+    if !validate_outbound_url(&relayer_url) {
+        console_log!(
+            "sweep phase skipped: RELAYER_URL must be public https (or exact local testnet http)"
+        );
         return;
     }
     let store = D1SweepStore { db };
