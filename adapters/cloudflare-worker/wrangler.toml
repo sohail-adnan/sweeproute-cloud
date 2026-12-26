@@ -8,7 +8,7 @@ command = "cargo install -q worker-build && worker-build --release"
 # Zero private keys stored here. Configure API_AUTH_TOKEN via `wrangler secret put API_AUTH_TOKEN`.
 [vars]
 # Exact CORS allowlist, comma-separated origins only (no wildcard). Empty = no cross-origin access.
-ALLOWED_ORIGIN = ""
+ALLOWED_ORIGIN = "https://sweeproute-cloud-preview.sohail-adnan-c17.workers.dev"
 BASE_FACTORY = "0x0000000000000000000000000000000000000000"
 BASE_SEPOLIA_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_FACTORY = "0x0000000000000000000000000000000000000000"
@@ -20,21 +20,22 @@ BSC_TESTNET_USDT = ""
 # confirmed invoices stay visible unswept (never falsely swept).
 RELAYER_URL = ""
 
-# RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`)
+# RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`).
+# Testnet values below are public, keyless endpoints; mainnet stays blank in the testnet phase.
 BASE_RPC_URL = ""
-BASE_SEPOLIA_RPC_URL = ""
+BASE_SEPOLIA_RPC_URL = "https://sepolia.base.org"
 BSC_RPC_URL = ""
-BSC_TESTNET_RPC_URL = ""
+BSC_TESTNET_RPC_URL = "https://bsc-testnet-dataseed.bnbchain.org"
 
 # No INIT_CODE_HASH var: the init-code hash is single-sourced from shared
 # sweeproute-core (VERIFIED_INIT_CODE_HASH, CONTRACTS.md C12.R1/E2). Worker
 # code reads that constant; a mirrored literal here would be a second source.
 
-# Active Cloudflare D1 binding (replace database_id with output of `wrangler d1 create sweeproute-cloud`)
+# Active Cloudflare D1 binding (testnet database; database_id is a non-secret identifier)
 [[d1_databases]]
 binding = "DB"
-database_name = "sweeproute-cloud"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_name = "sweeproute-testnet"
+database_id = "858473cf-c0f8-4725-aafa-a70bc43853d6"
 migrations_dir = "migrations"
 
 # Active cron trigger running the scheduled watcher/reconciliation handler
