@@ -90,10 +90,9 @@ pub(crate) async fn worker_rpc_call(
             "RPC HTTP failure ({method}): {status}"
         )));
     }
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|_| Error::RustError(format!("invalid RPC JSON response ({method})")))?;
+    let val: serde_json::Value = resp.json().await.map_err(|_| {
+        Error::RustError(format!("invalid RPC JSON response ({method})"))
+    })?;
     rpc_result(&val, method).map_err(Error::RustError)
 }
 
