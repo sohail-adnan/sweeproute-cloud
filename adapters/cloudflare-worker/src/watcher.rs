@@ -205,8 +205,19 @@ fn scan_start_with_creation(
 ) -> u64 {
     let base = scan_start(next_block, latest_block);
     match earliest_created_block {
-        Some(created) if next_block.is_none_or(|next| next <= created) => {
+        // Fresh cursor: look back from creation. Stale cursor far behind
+        // the earliest pending creation: jump to the lookback start
+        // instead of rescanning the whole stale gap at the bounded
+        // per-run rate (proof defect: payment sat pending ~25 minutes).
+        // Safe because `created` is the earliest *pending* creation.
+        Some(created) if next_block.is_none() => {
             base.min(created.saturating_sub(CREATION_LOOKBACK_BLOCKS))
+        }
+        Some(created)
+            if next_block
+                .is_some_and(|next| next <= created.saturating_sub(CREATION_LOOKBACK_BLOCKS)) =>
+        {
+            created.saturating_sub(CREATION_LOOKBACK_BLOCKS)
         }
         _ => base,
     }
