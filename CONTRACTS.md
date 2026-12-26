@@ -339,15 +339,15 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   open #62 SecretString and #63 governor lanes); no second copy of any
   of them is introduced here → `ci_shared_core_consumption_probe`
 
-### C13. SweepRoute standardization: one core, one vocabulary, zero duplication
+### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
 - **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
   `.github/workflows/ci.yml`
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
-  (`fc7c0a4524d05f302f45ca3f08acc2d9f83d07ad` at adoption; core `main`
+  (`6973276c08514d70d8dd02615e8b47ff5c1e1c23` at adoption; core `main`
   may move ahead, the pin moves only in a coordinated node+cloud bump
-  after core review passes, never one side alone and never a floating
-  branch) → `ci_shared_core_consumption_probe`
+  in paired PRs (core review PASS at this pin), never one side alone,
+  never a floating branch, and a rev skew is a red build → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E1`: money/security logic exists exactly once in
   shared core (fee math CORE-1, salt/CREATE2/hash pin CORE-2/CORE-7,
   SSRF CORE-3, webhook signing CORE-4, state vocabulary CORE-5, errors

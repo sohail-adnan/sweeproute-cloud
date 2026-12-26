@@ -1,6 +1,6 @@
 # SweepRoute Standardization — cloud record (CONTRACTS.md C13)
 
-Owner standard (2026-12-26): money/security logic exists exactly once in
+Owner standard (2026-12-26, core clause CORE-10, canonical wording there): money/security logic exists exactly once in
 `sweeproute-core`, consumed by node and cloud at the same pinned
 revision, golden-vector tests in both CIs, duplication gate fails any
 reimplementation outside core. Platform adapters may differ; adapters
@@ -11,7 +11,7 @@ same as clause weakening.
 
 ## Pinned revision (C13.R1)
 
-- Shared core pin: `fc7c0a4524d05f302f45ca3f08acc2d9f83d07ad`
+- Shared core pin: `6973276c08514d70d8dd02615e8b47ff5c1e1c23`
   (`sweeproute-shared-core` alias in workspace `Cargo.toml`, exact rev).
 - Node must pin the identical revision. Core `main` moving ahead does
   not move the pin: bumps happen in one coordinated node+cloud train
@@ -32,6 +32,7 @@ same as clause weakening.
 | C12.E2/E4 | CORE-7 | single hash pin, caps, chain/token registry |
 | C12.E5 (deferred #63) | CORE-8 | rate-limit policy math |
 | C13.E4 | CORE-9 | pure/WASM-safe, aligned quality gates |
+| C13 (all) | CORE-10 | shared-core standard: same-rev, vocabulary, ratchet-zero gate, matrix/waivers, aligned gates |
 | C12.F1 | — (gap) | fee-terms resolution + volume tiers: no core API yet |
 
 ## One vocabulary (C13.E3)
