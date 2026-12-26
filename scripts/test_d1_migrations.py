@@ -25,7 +25,7 @@ def main() -> int:
     sql_0002 = (mig_dir / "0002_d1_payment_plane.sql").read_text(encoding="utf-8")
     sql_0003 = (mig_dir / "0003_d1_invoice_fee_terms.sql").read_text(encoding="utf-8")
     sql_0006 = (mig_dir / "0006_d1_policy_integrity_hardening.sql").read_text(encoding="utf-8")
-    sql_0007 = (mig_dir / "0007_d1_webhook_outbox.sql").read_text(encoding="utf-8")
+    sql_0008 = (mig_dir / "0008_d1_webhook_outbox.sql").read_text(encoding="utf-8")
 
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -33,7 +33,7 @@ def main() -> int:
     conn.executescript(sql_0002)
     conn.executescript(sql_0006)
     conn.executescript(sql_0003)
-    conn.executescript(sql_0007)
+    conn.executescript(sql_0008)
 
     # 1. Unsupported chain_id MUST fail CHECK constraint.
     try:
