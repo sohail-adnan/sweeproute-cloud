@@ -1,19 +1,91 @@
 //! Auth, rate-limit and fee-terms resolution helpers shared by handlers.
 
+use std::collections::BTreeMap;
+
 use axum::{
+    body::Bytes,
+    extract::{FromRequest, Request},
     http::{HeaderMap, StatusCode},
     Json,
 };
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32};
-use sweeproute_core::find_chain;
 use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
-use sweeproute_fee_terms::{build_terms, parse_caller_addresses, BuiltTerms, CallerTerms};
+use sweeproute_core::{find_chain, CoreError};
+use sweeproute_fee_terms::{
+    build_terms, parse_caller_addresses, parse_json_body, BuiltTerms, CallerTerms,
+};
 
 use crate::{ApiError, AppState};
 
 pub(crate) fn api_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": msg.into() })))
+}
+
+pub(crate) fn api_validation_err(
+    msg: impl Into<String>,
+    field_errors: BTreeMap<String, String>,
+) -> ApiError {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": msg.into(),
+            "fieldErrors": field_errors,
+        })),
+    )
+}
+
+pub(crate) fn api_field_err(field: impl Into<String>, msg: impl Into<String>) -> ApiError {
+    let message = msg.into();
+    let mut field_errors = BTreeMap::new();
+    field_errors.insert(field.into(), message.clone());
+    api_validation_err(message, field_errors)
+}
+
+/// Axum JSON extractor that returns `400 Bad Request` with sanitized
+/// `fieldErrors` on malformed JSON, wrong types, missing fields, or
+/// rejected unknown fields (never 422/500 or raw parser internals).
+pub(crate) struct ValidatedJson<T>(pub(crate) T);
+
+impl<S, T> FromRequest<S> for ValidatedJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if let Some(ct) = req.headers().get("content-type") {
+            let ct_str = ct.to_str().unwrap_or("");
+            let media = ct_str.split(';').next().unwrap_or("").trim();
+            if !media.eq_ignore_ascii_case("application/json") {
+                return Err(api_field_err("contentType", "expected application/json"));
+            }
+        }
+        let bytes = Bytes::from_request(req, state).await.map_err(|rej| {
+            if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                api_err(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
+            } else {
+                api_field_err("body", "failed to read request body")
+            }
+        })?;
+        let parsed = parse_json_body::<T>(&bytes)
+            .map_err(|e| api_validation_err(e.message, e.field_errors))?;
+        Ok(Self(parsed))
+    }
+}
+
+pub(crate) fn policy_core_error_to_api(err: &CoreError) -> ApiError {
+    let field = match err {
+        CoreError::UnsupportedChain(_) => "policy.chainId",
+        CoreError::FlatFeeExceedsCap { .. } => "policy.flatFeeUsdMicros",
+        CoreError::PlatformBpsExceedsCap { .. } => "policy.platformFeeBps",
+        CoreError::OperatorBpsExceedsCap { .. } => "policy.operatorFeeBps",
+        CoreError::OperatorFeeWithoutCollector => "policy.operatorCollector",
+        _ => "policy",
+    };
+    api_field_err(field, err.to_string())
 }
 
 #[cfg(test)]
@@ -50,8 +122,8 @@ pub(crate) fn check_api_auth(headers: &HeaderMap, state: &AppState) -> Result<()
 
 pub(crate) fn resolve_factory(state: &AppState, chain_id: u64) -> Result<[u8; 20], ApiError> {
     if find_chain(chain_id).is_none() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(api_field_err(
+            "chainId",
             format!("unsupported chainId: {chain_id}"),
         ));
     }
@@ -94,8 +166,14 @@ pub(crate) async fn build_from_caller(
 ) -> Result<([u8; 20], BuiltTerms), ApiError> {
     let factory = resolve_factory(state, chain_id)?;
     let (token, decimals) = resolve_pinned_token(state, chain_id)?;
-    let (recipient, operator_collector) =
-        parse_caller_addresses(caller).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let (recipient, operator_collector) = parse_caller_addresses(caller).map_err(|e| {
+        let field = if e.contains("operator") {
+            "terms.operatorCollector"
+        } else {
+            "terms.recipient"
+        };
+        api_field_err(field, e)
+    })?;
     let stored = state
         .db
         .get_policy(
@@ -114,6 +192,15 @@ pub(crate) async fn build_from_caller(
         caller,
         stored,
     )
-    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    .map_err(|e| {
+        let field = if e.contains("minGrossAmount") {
+            "terms.minGrossAmount"
+        } else if e.contains("orderId") {
+            "terms.orderId"
+        } else {
+            "terms"
+        };
+        api_field_err(field, e)
+    })?;
     Ok((factory, built))
 }

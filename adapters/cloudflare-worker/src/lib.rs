@@ -87,8 +87,10 @@ fn idempotency_response(
 }
 
 mod auth;
+mod validation;
 
 use auth::{check_auth, resolve_factory, resolve_token};
+use validation::{err_field_json, read_json_body};
 
 mod d1_store;
 
@@ -269,30 +271,35 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         (Method::Get, "/chains") => ok_json(&env, &SUPPORTED_CHAINS),
 
         (Method::Post, "/predict") => {
-            let body: PredictReq = match req.json().await {
+            let body: PredictReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
-                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+                Err(resp) => return Ok(resp),
             };
             match build_from_caller(&env, body.chain_id, &body.terms).await {
                 Ok((factory, built)) => {
                     ok_json(&env, &predict_response(body.chain_id, &factory, &built))
                 }
+                Err((400, msg)) => err_field_json(&env, "terms", msg),
                 Err((code, msg)) => err_json(&env, code, msg),
             }
         }
 
         (Method::Post, "/fee-preview") => {
-            let body: FeePreviewReq = match req.json().await {
+            let body: FeePreviewReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
-                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+                Err(resp) => return Ok(resp),
             };
             if find_chain(body.chain_id).is_none() {
-                return err_json(&env, 400, format!("unsupported chainId: {}", body.chain_id));
+                return err_field_json(
+                    &env,
+                    "chainId",
+                    format!("unsupported chainId: {}", body.chain_id),
+                );
             }
             let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
                 Some(s) => match parse_address(s) {
                     Ok(a) => a,
-                    Err(e) => return err_json(&env, 400, e.to_string()),
+                    Err(e) => return err_field_json(&env, "recipient", e.to_string()),
                 },
                 None => ZERO_ADDRESS,
             };
@@ -303,7 +310,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             {
                 Some(s) => match parse_address(s) {
                     Ok(a) => a,
-                    Err(e) => return err_json(&env, 400, e.to_string()),
+                    Err(e) => return err_field_json(&env, "operatorCollector", e.to_string()),
                 },
                 None => ZERO_ADDRESS,
             };
@@ -326,43 +333,45 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 stored,
             ) {
                 Ok(v) => ok_json(&env, &v),
-                Err(e) => err_json(&env, 400, e),
+                Err(e) => err_field_json(&env, "amount", e),
             }
         }
 
         (Method::Post, "/calldata/sweep") => {
-            let body: SweepReq = match req.json().await {
+            let body: SweepReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
-                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+                Err(resp) => return Ok(resp),
             };
             match build_sweep_item(&env, body.chain_id, &body.item).await {
                 Ok((factory, built, min_net_amount)) => {
                     match calldata_sweep_response(body.chain_id, &factory, &built, min_net_amount) {
                         Ok(v) => ok_json(&env, &v),
-                        Err(e) => err_json(&env, 400, e),
+                        Err(e) => err_field_json(&env, "item", e),
                     }
                 }
+                Err((400, msg)) => err_field_json(&env, "item", msg),
                 Err((code, msg)) => err_json(&env, code, msg),
             }
         }
 
         (Method::Post, "/calldata/sweep-many") => {
-            let body: SweepManyReq = match req.json().await {
+            let body: SweepManyReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
-                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+                Err(resp) => return Ok(resp),
             };
             if body.items.is_empty() {
-                return err_json(&env, 400, "items cannot be empty");
+                return err_field_json(&env, "items", "items cannot be empty");
             }
             if body.items.len() > MAX_BATCH_SIZE {
-                return err_json(
+                return err_field_json(
                     &env,
-                    400,
+                    "items",
                     format!("batch size exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}"),
                 );
             }
             let factory = match resolve_factory(&env, body.chain_id) {
                 Ok(f) => f,
+                Err((400, msg)) => return err_field_json(&env, "chainId", msg),
                 Err((code, msg)) => return err_json(&env, code, msg),
             };
             let mut parsed = Vec::with_capacity(body.items.len());
@@ -371,12 +380,13 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     Ok((_item_factory, built, min_net_amount)) => {
                         parsed.push((built, min_net_amount))
                     }
+                    Err((400, msg)) => return err_field_json(&env, "items", msg),
                     Err((code, msg)) => return err_json(&env, code, msg),
                 }
             }
             match calldata_sweep_many_response(body.chain_id, &factory, &parsed) {
                 Ok(v) => ok_json(&env, &v),
-                Err(e) => err_json(&env, 400, e),
+                Err(e) => err_field_json(&env, "items", e),
             }
         }
 
@@ -400,9 +410,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         }
 
         (Method::Post, "/v1/invoices") => {
-            let body: PredictReq = match req.json().await {
+            let body: PredictReq = match read_json_body(&mut req, &env).await? {
                 Ok(b) => b,
-                Err(e) => return err_json(&env, 400, format!("invalid JSON: {e}")),
+                Err(resp) => return Ok(resp),
             };
             // Merchant-key idempotency (C10): invalid key rejected 400
             // before any invoice row is written.
@@ -412,15 +422,16 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     raw_key.as_deref(),
                 ) {
                     Ok(k) => k,
-                    Err(e) => return err_json(&env, 400, e.to_string()),
+                    Err(e) => return err_field_json(&env, "idempotencyKey", e.to_string()),
                 };
             let (_factory, built) = match build_from_caller(&env, body.chain_id, &body.terms).await
             {
                 Ok(v) => v,
+                Err((400, msg)) => return err_field_json(&env, "terms", msg),
                 Err((code, msg)) => return err_json(&env, code, msg),
             };
             if let Err(e) = ensure_invoice_sweepable(body.chain_id, &built) {
-                return err_json(&env, 400, e);
+                return err_field_json(&env, "terms.minGrossAmount", e);
             }
             let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
             if let Some(key) = idempotency_key.as_deref() {
