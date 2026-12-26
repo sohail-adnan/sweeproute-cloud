@@ -79,15 +79,21 @@ fn test_watcher_lookback_from_invoice_creation_block() {
     // No cursor, invoice created at 10_000, latest 10_100: look back
     // 5_000 blocks before creation so a pre-creation payment is found.
     assert_eq!(scan_start_with_creation(None, 10_100, &[10_000]), 5_000);
-    // Cursor already past creation: normal overlap only, no rescan trap.
+    // Cursor past creation but creation recent: lookback still applies.
     assert_eq!(
         scan_start_with_creation(Some(10_050), 10_100, &[10_000]),
-        9_900
+        5_000
     );
-    // Cursor inside the lookback window: normal cursor overlap.
+    // Cursor past creation and creation old: normal overlap only.
+    assert_eq!(
+        scan_start_with_creation(Some(20_050), 20_100, &[10_000]),
+        19_900
+    );
+    // Cursor inside the lookback window: scan from lookback start
+    // (bounded, events deduped) so pre-creation payments are found.
     assert_eq!(
         scan_start_with_creation(Some(9_000), 10_100, &[10_000]),
-        8_800
+        5_000
     );
     // Stale cursor far behind earliest pending creation: jump to the
     // lookback start, never rescan the whole stale gap.
@@ -105,6 +111,13 @@ fn test_watcher_lookback_from_invoice_creation_block() {
     // Cursor landed at created + 1 before the row was inserted.
     assert_eq!(
         scan_start_with_creation(Some(10_001), 10_100, &[10_000]),
+        5_000
+    );
+    // Cursor already passed creation, but creation is within the last
+    // lookback window: still scan from created - lookback (live proof
+    // invoice sat pending exactly this way).
+    assert_eq!(
+        scan_start_with_creation(Some(14_000), 14_500, &[10_000]),
         5_000
     );
     // No creation block recorded: previous behaviour unchanged.
