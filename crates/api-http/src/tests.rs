@@ -407,7 +407,7 @@ async fn test_shared_builder_and_axum_responses_byte_for_byte() {
     let predict = predict(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller.clone(),
         }),
@@ -423,7 +423,7 @@ async fn test_shared_builder_and_axum_responses_byte_for_byte() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller.clone(),
         }),
@@ -477,7 +477,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-1"),
         }),
@@ -545,7 +545,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let recreated = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-1"),
         }),
@@ -570,7 +570,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: conflicting,
         }),
@@ -583,7 +583,7 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     let fresh = predict(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-iso-2"),
         }),
@@ -631,7 +631,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-def-operator"),
         }),
@@ -645,7 +645,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let predict = predict(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: default_terms.clone(),
         }),
@@ -662,7 +662,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: default_terms,
         }),
@@ -717,7 +717,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let predict = predict(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-tier-axum-1"),
         }),
@@ -732,7 +732,7 @@ async fn test_axum_volume_policy_upsert_then_predict_invoice_calldata() {
     let invoice = create_invoice(
         State(state.clone()),
         api_auth(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-tier-axum-1"),
         }),
@@ -781,7 +781,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let first = create_invoice(
         State(state.clone()),
         headers.clone(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-1"),
         }),
@@ -802,7 +802,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let replay = create_invoice(
         State(state.clone()),
         headers.clone(),
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-1"),
         }),
@@ -820,7 +820,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let conflict = create_invoice(
         State(state.clone()),
         headers,
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-2"),
         }),
@@ -835,7 +835,7 @@ async fn test_axum_invoice_idempotent_by_merchant_key() {
     let rejected = create_invoice(
         State(state.clone()),
         bad,
-        ValidatedValidatedJson(PredictReq {
+        ValidatedJson(PredictReq {
             chain_id: CHAIN,
             terms: caller_terms("ord-idem-3"),
         }),
