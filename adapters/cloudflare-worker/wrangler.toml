@@ -1,12 +1,15 @@
 name = "sweeproute-cloud-worker"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-01-01"
+workers_dev = true
 
 [build]
-command = "cargo install -q worker-build && worker-build --release"
+command = "cargo install -q --locked --version 0.10.0 worker-build && worker-build --release"
 
 # Zero private keys stored here. Configure API_AUTH_TOKEN via `wrangler secret put API_AUTH_TOKEN`.
 [vars]
+# Reviewed public origin; pipeline health smoke target (C19.E3), never a typed input.
+PUBLIC_WORKER_URL = "https://sweeproute-cloud-worker.sohail-adnan-c17.workers.dev"
 # Exact CORS allowlist, comma-separated origins only (no wildcard). Empty = no cross-origin access.
 ALLOWED_ORIGIN = "https://sweeproute-cloud-preview.sohail-adnan-c17.workers.dev"
 BASE_FACTORY = "0x0000000000000000000000000000000000000000"
@@ -19,7 +22,7 @@ BSC_TESTNET_USDT = ""
 # Set RELAYER_URL to the relayer HTTPS endpoint and the bearer token via
 # `wrangler secret put RELAYER_AUTH_TOKEN`. Empty = sweep phase skipped,
 # confirmed invoices stay visible unswept (never falsely swept).
-RELAYER_URL = ""
+RELAYER_URL = "https://relayer-testnet.blackbyte.net/submit"
 
 # RPC endpoints (leave blank here if URL contains API key; set via `wrangler secret put <VAR>`).
 # Testnet values below are public, keyless endpoints; mainnet stays blank in the testnet phase.

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Static gate for the Cloudflare deploy workflow (CONTRACTS.md C16).
+"""Static gate for the Cloudflare deploy workflow (CONTRACTS.md C16+C19).
 
 Proves the deploy-lane invariants that a YAML edit could silently break:
-every action SHA-pinned (deploy + CI workflows), dispatch-only from main
-with typed confirmations, a separate confirmation for applying D1
-migrations, a dry-run that stops before deploy, environment-protection
+every action SHA-pinned (deploy + CI workflows), PR preview secret-free,
+push-to-main deploy behind environment approval, dispatch dry-run/deploy
+from main only, migrations always list/apply/verify with no skip mode,
+environment-protection
 verification before secret release with no fallback, exactly the two
 vault secret names, no duplicate pull-request secret scan, and a
 /health smoke check that logs pass/fail only, never the body.
@@ -64,7 +65,7 @@ def wrapper_fixtures():
             "printf '%s\\n' \"$*\" >> \"$WRANGLER_CALLS\"\n"
             "if [ \"$1\" = secret ] && [ \"$2\" = list ]; then\n"
             "  printf '%s\\n' "
-            "'[{\"name\":\"API_AUTH_TOKEN\"},{\"name\":\"RELAYER_AUTH_TOKEN\"}]'\n"
+            "'[{\"name\":\"API_AUTH_TOKEN\"}]'\n"
             "fi\n",
             encoding="utf-8",
         )
@@ -151,37 +152,55 @@ def main():
         "rust-toolchain pinned by the 1.95.0 branch commit SHA",
     )
 
-    check("workflow_dispatch:" in deploy, "deploy is dispatch-only")
+    pipeline = (ROOT / "scripts/deploy_pipeline.sh").read_text(encoding="utf-8")
+    check("workflow_dispatch:" in deploy, "manual dispatch retained (dry-run/deploy)")
     check(
-        "pull_request" not in deploy,
-        "no pull_request trigger duplicating the CI secret scan",
+        "pull_request:" in deploy and "preview" in deploy,
+        "PR preview job exists (C19)",
+    )
+    preview_job = deploy.split("  environment-gate:")[0]
+    check(
+        "secrets." not in preview_job and "environment:" not in preview_job,
+        "PR preview is secret-free (no credentials to PR code)",
     )
     check(
-        deploy.count("inputs.confirm == 'deploy-testnet'") >= 3,
-        "every job requires the deploy-testnet confirmation",
+        "push:" in deploy and "branches: [main]" in deploy,
+        "push to main triggers gated deploy (merge = release)",
     )
     check(
         deploy.count("github.ref == 'refs/heads/main'") >= 3,
-        "every job requires main",
+        "deploy jobs require main",
     )
     check(
-        "inputs.migrations_confirm == 'apply-migrations'" in deploy
-        and "apply-migrations" in deploy,
-        "applying D1 migrations needs its separate confirmation",
+        "migrations_mode" not in deploy and "apply-migrations" not in deploy,
+        "no migrations skip mode: deploy always migrates (empty-DB gap closed)",
     )
     check(
-        "migrations_mode == 'dry-run'" in deploy
-        and deploy.count("inputs.migrations_mode != 'dry-run'") >= 2,
-        "dry-run lists migrations and skips deploy + smoke check",
+        "scripts/deploy_pipeline.sh" in deploy
+        and deploy.count("scripts/deploy_pipeline.sh") >= 2,
+        "workflow runs the one shared pipeline script (preview + deploy)",
     )
+    for needle, label in [
+        ("wrangler d1 list --json", "pipeline verifies D1 by name/UUID"),
+        ("wrangler d1 create", "pipeline creates D1 when missing"),
+        ("wrangler d1 migrations list", "pipeline lists pending migrations"),
+        ("wrangler d1 migrations apply", "pipeline applies migrations"),
+        ("still pending after apply", "pipeline verifies none pending after apply"),
+        ("wrangler rollback", "pipeline rolls back Worker on smoke failure"),
+        ("deployments status --json", "pipeline records live version before deploy"),
+        ("missing secret NAME", "pipeline checks secret names first"),
+        ("RELAYER_URL is empty", "pipeline fails early on empty relayer config"),
+        ("PUBLIC_WORKER_URL", "health smoke target from reviewed config, not typed input"),
+        ("wrangler deploy --dry-run", "preview is a dry-run bundle, no traffic"),
+    ]:
+        check(needle in pipeline, label)
     check(
-        "wrangler d1 migrations list sweeproute-testnet --remote" in deploy
-        and "wrangler d1 migrations apply sweeproute-testnet --remote" in deploy,
-        "D1 list (dry-run) precedes apply",
-    )
-    check(
-        deploy.index("migrations list") < deploy.index("migrations apply"),
+        pipeline.index("migrations list") < pipeline.index("migrations apply"),
         "migration list runs before migration apply",
+    )
+    check(
+        "worker_url" not in deploy,
+        "no hand-typed worker_url input (config is single source)",
     )
 
     gate_job = deploy.split("  secret-scan:")[0]
@@ -207,15 +226,11 @@ def main():
         "deploy bound to cloudflare-testnet environment",
     )
     check(
-        "none|dry-run|apply" in deploy,
-        "migrations_mode whitelisted in preflight (API dispatch cannot invent a mode)",
+        "dry-run|deploy" in deploy,
+        "dispatch mode whitelisted in preflight (API dispatch cannot invent a mode)",
     )
     check(
-        "url: ${{ inputs.worker_url }}" not in deploy,
-        "worker_url not exposed as environment/deployment URL metadata",
-    )
-    check(
-        "concurrency:" in deploy and "group: cloudflare-deploy" in deploy,
+        "concurrency:" in deploy and "group:" in deploy and "'cloudflare-deploy'" in deploy,
         "single serialised deploy lane (no duplicate deploy)",
     )
 
@@ -227,8 +242,25 @@ def main():
         "no step receives a secret before the in-job protection recheck",
     )
     check(
-        "\n    env:\n      # Names only" not in deploy
-        and deploy.count("CLOUDFLARE_API_TOKEN: ${{ secrets.") >= 5,
+        deploy_job.index("required secret names")
+        < deploy_job.index("Install Rust toolchain"),
+        "secret names checked early, before toolchain install/build",
+    )
+    check(
+        "'cloudflare-deploy'" in deploy
+        and "cloudflare-deploy-${{ github.event_name }}" not in deploy,
+        "push and dispatch deploys share one serialised concurrency group",
+    )
+    check(
+        "wrangler rollback \"$PREVIOUS_VERSION_ID\" --yes" in pipeline,
+        "automatic rollback is non-interactive (--yes)",
+    )
+    check(
+        "created D1" in pipeline and "reviewed PR" in pipeline,
+        "D1 create stops for reviewed database_id PR, never deploys stale binding",
+    )
+    check(
+        deploy.count("CLOUDFLARE_API_TOKEN: ${{ secrets.") >= 2,
         "vault secrets are step-level env only, never job-level",
     )
     secret_refs = sorted(set(re.findall(r"secrets\.([A-Z_]+)", deploy)))
@@ -241,12 +273,11 @@ def main():
         "no continue-on-error masking a gate failure",
     )
     check(
-        "[ -z \"${SWEEPROUTE_ATTESTED_SECRETS:-}\" ]" not in deploy
-        and "wrangler secret list" in deploy,
-        "workflow always attests Worker secret names from Cloudflare",
+        "wrangler secret list" in pipeline,
+        "pipeline always attests Worker secret names from Cloudflare",
     )
 
-    smoke = deploy.split("Smoke check - GET /health", 1)[1]
+    smoke = pipeline.split("health_ok()", 1)[1]
     check(
         'printf \'%s\\n\' "$body"' not in smoke
         and 'echo "$body"' not in smoke
@@ -259,9 +290,8 @@ def main():
         "health smoke check logs pass/fail only",
     )
     check(
-        'echo "$WORKER_URL"' not in smoke
-        and 'printf "$WORKER_URL"' not in smoke
-        and 'curl --proto \'=https\'' in smoke
+        'echo "$PUBLIC_WORKER_URL"' not in smoke
+        and "curl --proto '=https'" in smoke
         and "2>/dev/null" in smoke,
         "health smoke fixture never logs the URL or curl error details",
     )

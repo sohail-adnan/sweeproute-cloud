@@ -326,6 +326,33 @@ def main() -> int:
         print("FAIL: 0005_d1_sweep_exactly_once.sql missing (confirmed payments never swept)", file=sys.stderr)
         return 1
     conn.executescript(mig_0003.read_text(encoding="utf-8"))
+    mig_0007 = mig_dir / "0007_d1_watcher_cursors.sql"
+    if not mig_0007.exists():
+        print("FAIL: 0007_d1_watcher_cursors.sql missing (watcher catch-up is not persistent)", file=sys.stderr)
+        return 1
+    conn.executescript(mig_0007.read_text(encoding="utf-8"))
+
+    cursor_upsert = (
+        "INSERT INTO watcher_cursors (chain_id, next_block, updated_at) "
+        "VALUES (?, ?, datetime('now')) "
+        "ON CONFLICT (chain_id) DO UPDATE SET "
+        "next_block = MAX(watcher_cursors.next_block, excluded.next_block), "
+        "updated_at = datetime('now')"
+    )
+    conn.execute(cursor_upsert, (84532, 500))
+    conn.execute(cursor_upsert, (84532, 250))
+    conn.execute(cursor_upsert, (97, 1000))
+    cursors = conn.execute(
+        "SELECT chain_id, next_block FROM watcher_cursors ORDER BY chain_id"
+    ).fetchall()
+    assert cursors == [(97, 1000), (84532, 500)], f"chain cursor isolation/monotonicity failed: {cursors}"
+    for bad_cursor in ((1, 10), (56, -1)):
+        try:
+            conn.execute(cursor_upsert, bad_cursor)
+            print(f"FAIL: watcher cursor accepted invalid value {bad_cursor}", file=sys.stderr)
+            return 1
+        except sqlite3.IntegrityError:
+            pass
 
     sweep_rs = (root / "crates" / "sweep" / "src" / "lib.rs").read_text(encoding="utf-8")
 
@@ -409,7 +436,43 @@ def main() -> int:
     swept = conn.execute("SELECT COUNT(*) FROM invoices WHERE status = 'swept'").fetchone()[0]
     assert swept == 2, f"expected 2 swept, got {swept}"
 
-    print("OK: D1 migrations verified against real SQLite (UNIQUE, CHECK, append-only audit, monotonic epoch, exactly-once sweep claim)")
+    # Keyset pages include every active invoice beyond the previous
+    # one-page limit without skipping rows at page boundaries.
+    conn.executemany(
+        """INSERT INTO invoices
+           (id, chain_id, order_id, deposit_address, recipient, operator_collector,
+            token_address, token_decimals, expected_amount)
+           VALUES (?, 84532, ?, '0x1111111111111111111111111111111111111111',
+                   '0x2222222222222222222222222222222222222222',
+                   '0x3333333333333333333333333333333333333333',
+                   '0x4444444444444444444444444444444444444444', 6, '1')""",
+        [(f"page-{i:03}", f"page-order-{i:03}") for i in range(205)],
+    )
+    paged_ids = []
+    last_id = None
+    while True:
+        if last_id is None:
+            page = conn.execute(
+                "SELECT id FROM invoices WHERE status IN ('pending', 'confirming') "
+                "ORDER BY id LIMIT 100"
+            ).fetchall()
+        else:
+            page = conn.execute(
+                "SELECT id FROM invoices WHERE status IN ('pending', 'confirming') AND id > ? "
+                "ORDER BY id LIMIT 100",
+                (last_id,),
+            ).fetchall()
+        if not page:
+            break
+        paged_ids.extend(row[0] for row in page)
+        last_id = page[-1][0]
+        if len(page) < 100:
+            break
+    assert [item for item in paged_ids if item.startswith("page-")] == [
+        f"page-{i:03}" for i in range(205)
+    ], "keyset pagination skipped or duplicated invoices past the first 100"
+
+    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination)")
     return 0
 
 
