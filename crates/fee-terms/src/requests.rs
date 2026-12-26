@@ -3,7 +3,9 @@
 //! are accepted for wire compatibility and never used: fee terms come
 //! from the stored policy or the launch default only.
 
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::CallerTerms;
 
@@ -15,7 +17,7 @@ pub struct PredictReq {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeePreviewReq {
     pub chain_id: u64,
     pub amount: String,
@@ -36,7 +38,7 @@ pub struct FeePreviewReq {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SweepItemInput {
     /// Caller identity terms; fee fields inside are ignored. Exactly one of
     /// `terms` / `invoiceId` must be present.
@@ -51,15 +53,171 @@ pub struct SweepItemInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SweepReq {
     pub chain_id: u64,
     pub item: SweepItemInput,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SweepManyReq {
     pub chain_id: u64,
     pub items: Vec<SweepItemInput>,
+}
+
+/// Sanitized JSON parsing and schema validation error shared by adapters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonBodyError {
+    pub message: String,
+    pub field_errors: BTreeMap<String, String>,
+}
+
+impl JsonBodyError {
+    fn single(
+        message: impl Into<String>,
+        field: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        let mut field_errors = BTreeMap::new();
+        field_errors.insert(field.into(), reason.into());
+        Self {
+            message: message.into(),
+            field_errors,
+        }
+    }
+}
+
+fn extract_backticked(s: &str) -> Option<&str> {
+    let start = s.find('`')? + 1;
+    let rest = s.get(start..)?;
+    let end = rest.find('`')?;
+    rest.get(..end)
+}
+
+fn sanitize_serde_data_error(raw: &str) -> (String, String) {
+    if let Some(rest) = raw.strip_prefix("missing field `") {
+        if let Some(field) = rest.split('`').next() {
+            return (field.to_string(), "missing required field".to_string());
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("unknown field `") {
+        if let Some(field) = rest.split('`').next() {
+            return (field.to_string(), "unknown field".to_string());
+        }
+    }
+    // `serde_json::from_value` prefixes nested field errors or type errors;
+    // avoid leaking Rust type names or line/column info.
+    if raw.contains("missing field `") {
+        if let Some(idx) = raw.find("missing field `") {
+            if let Some(field) = extract_backticked(&raw[idx..]) {
+                return (field.to_string(), "missing required field".to_string());
+            }
+        }
+    }
+    if raw.contains("unknown field `") {
+        if let Some(idx) = raw.find("unknown field `") {
+            if let Some(field) = extract_backticked(&raw[idx..]) {
+                return (field.to_string(), "unknown field".to_string());
+            }
+        }
+    }
+    let reason = if raw.contains("invalid type") {
+        "invalid field type"
+    } else if raw.contains("invalid value") {
+        "invalid field value"
+    } else if raw.contains("invalid length") {
+        "invalid length"
+    } else {
+        "invalid request payload"
+    };
+    ("body".to_string(), reason.to_string())
+}
+
+/// Infer the offending top-level field for type/range mismatches using the
+/// raw JSON object when `serde_json::from_value` fails without a field path.
+fn refine_field_from_value(err: &serde_json::Error, value: &serde_json::Value) -> (String, String) {
+    let raw = err.to_string();
+    let (field, reason) = sanitize_serde_data_error(&raw);
+    if field != "body" {
+        return (field, reason);
+    }
+    if let Some(obj) = value.as_object() {
+        // Common numeric/string type mismatches on top-level keys.
+        if let Some(v) = obj.get("chainId") {
+            if !v.is_u64() {
+                return (
+                    "chainId".to_string(),
+                    "expected unsigned integer".to_string(),
+                );
+            }
+        }
+    }
+    (field, reason)
+}
+
+/// Parse and validate a JSON request body into `T`, returning sanitized
+/// field-level errors without internal parser or Rust type details.
+pub fn parse_json_body<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, JsonBodyError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
+        JsonBodyError::single("malformed JSON request body", "body", "invalid JSON syntax")
+    })?;
+    if !value.is_object() {
+        return Err(JsonBodyError::single(
+            "validation failed",
+            "body",
+            "expected JSON object",
+        ));
+    }
+    serde_json::from_value::<T>(value.clone()).map_err(|err| {
+        let (field, reason) = refine_field_from_value(&err, &value);
+        JsonBodyError::single("validation failed", field, reason)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_c21_shared_json_validation_and_field_errors() {
+        let err = parse_json_body::<PredictReq>(b"{bad").unwrap_err();
+        assert_eq!(err.message, "malformed JSON request body");
+        assert_eq!(
+            err.field_errors.get("body").map(String::as_str),
+            Some("invalid JSON syntax")
+        );
+
+        let err = parse_json_body::<PredictReq>(b"null").unwrap_err();
+        assert_eq!(
+            err.field_errors.get("body").map(String::as_str),
+            Some("expected JSON object")
+        );
+
+        let err = parse_json_body::<PredictReq>(br#"{"chainId":"84532"}"#).unwrap_err();
+        assert_eq!(
+            err.field_errors.get("chainId").map(String::as_str),
+            Some("expected unsigned integer")
+        );
+
+        let err = parse_json_body::<PredictReq>(br#"{"chainId":84532}"#).unwrap_err();
+        assert_eq!(
+            err.field_errors.get("terms").map(String::as_str),
+            Some("missing required field")
+        );
+
+        let err =
+            parse_json_body::<FeePreviewReq>(br#"{"chainId":84532,"amount":"100","extraField":1}"#)
+                .unwrap_err();
+        assert_eq!(
+            err.field_errors.get("extraField").map(String::as_str),
+            Some("unknown field")
+        );
+
+        // Ensure no Rust type names or line/column internals leak.
+        for msg in err.field_errors.values() {
+            assert!(!msg.contains("at line"));
+            assert!(!msg.contains("FeePreviewReq"));
+        }
+    }
 }

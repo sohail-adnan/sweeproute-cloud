@@ -9,12 +9,15 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
-use sweeproute_core::FeePolicyConfig;
+use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_core::{find_chain, FeePolicyConfig};
 use sweeproute_db_postgres::FactoryDeploymentRecord;
 use sweeproute_fee_terms::volume_tier_policy;
 
-use crate::{api_err, check_bearer, ApiError, AppState};
+use crate::{
+    api_err, api_field_err, check_bearer, policy_core_error_to_api, ApiError, AppState,
+    ValidatedJson,
+};
 
 pub(crate) const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 pub(crate) const ADMIN_CSS: &str = include_str!("../assets/admin.css");
@@ -53,7 +56,7 @@ pub(crate) async fn admin_js() -> impl axum::response::IntoResponse {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CreateOperatorReq {
     name: String,
     operator_collector: String,
@@ -62,20 +65,24 @@ pub(crate) struct CreateOperatorReq {
 pub(crate) async fn create_operator(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<CreateOperatorReq>,
+    ValidatedJson(body): ValidatedJson<CreateOperatorReq>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     check_bearer(&headers, &state.admin_token)?;
+    let trimmed_name = body.name.trim();
+    if trimmed_name.is_empty() {
+        return Err(api_field_err("name", "name cannot be empty"));
+    }
     let addr = parse_address(&body.operator_collector)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+        .map_err(|e| api_field_err("operatorCollector", e.to_string()))?;
     if addr == ZERO_ADDRESS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(api_field_err(
+            "operatorCollector",
             "operatorCollector cannot be zero",
         ));
     }
     let rec = state
         .db
-        .create_operator(body.name.trim(), &format_eip55(&addr))
+        .create_operator(trimmed_name, &format_eip55(&addr))
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok((StatusCode::CREATED, Json(json!(rec))))
@@ -130,7 +137,7 @@ pub(crate) async fn get_policy(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UpsertPolicyReq {
     pub(crate) policy: FeePolicyConfig,
     #[serde(default)]
@@ -146,7 +153,7 @@ pub(crate) struct UpsertPolicyReq {
 pub(crate) async fn upsert_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<UpsertPolicyReq>,
+    ValidatedJson(body): ValidatedJson<UpsertPolicyReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
     let mut normalized = match body.previous_day_settled_volume_usd_micros {
@@ -155,12 +162,15 @@ pub(crate) async fn upsert_policy(
     };
     normalized.operator_collector = format_eip55(
         &parse_address(&normalized.operator_collector)
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+            .map_err(|e| api_field_err("policy.operatorCollector", e.to_string()))?,
     );
     normalized.recipient = format_eip55(
         &parse_address(&normalized.recipient)
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+            .map_err(|e| api_field_err("policy.recipient", e.to_string()))?,
     );
+    normalized
+        .validate()
+        .map_err(|e| policy_core_error_to_api(&e))?;
 
     // Server-assigned actor (never trust self-claimed actor from request body).
     match state
@@ -170,7 +180,7 @@ pub(crate) async fn upsert_policy(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
     {
         Ok(()) => Ok(Json(json!({ "status": "updated", "policy": normalized }))),
-        Err(e) => Err(api_err(StatusCode::BAD_REQUEST, e.to_string())),
+        Err(e) => Err(policy_core_error_to_api(&e)),
     }
 }
 
@@ -213,9 +223,32 @@ pub(crate) async fn list_deployments(
 pub(crate) async fn upsert_deployment(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(rec): Json<FactoryDeploymentRecord>,
+    ValidatedJson(mut rec): ValidatedJson<FactoryDeploymentRecord>,
 ) -> Result<Json<Value>, ApiError> {
     check_bearer(&headers, &state.admin_token)?;
+    let chain_u64 = u64::try_from(rec.chain_id)
+        .ok()
+        .filter(|c| find_chain(*c).is_some())
+        .ok_or_else(|| {
+            api_field_err("chainId", format!("unsupported chainId: {}", rec.chain_id))
+        })?;
+    let _ = chain_u64;
+    let factory = parse_address(&rec.factory_address)
+        .map_err(|e| api_field_err("factoryAddress", e.to_string()))?;
+    if factory == ZERO_ADDRESS {
+        return Err(api_field_err(
+            "factoryAddress",
+            "factoryAddress cannot be zero",
+        ));
+    }
+    rec.factory_address = format_eip55(&factory);
+    parse_bytes32(&rec.init_code_hash).map_err(|e| api_field_err("initCodeHash", e.to_string()))?;
+    let signer = parse_address(&rec.fee_policy_signer)
+        .map_err(|e| api_field_err("feePolicySigner", e.to_string()))?;
+    rec.fee_policy_signer = format_eip55(&signer);
+    let collector = parse_address(&rec.platform_collector)
+        .map_err(|e| api_field_err("platformCollector", e.to_string()))?;
+    rec.platform_collector = format_eip55(&collector);
     state
         .db
         .upsert_deployment(&rec)

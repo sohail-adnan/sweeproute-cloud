@@ -30,7 +30,10 @@ mod requests;
 mod responses;
 mod volume;
 
-pub use requests::{FeePreviewReq, PredictReq, SweepItemInput, SweepManyReq, SweepReq};
+pub use requests::{
+    parse_json_body, FeePreviewReq, JsonBodyError, PredictReq, SweepItemInput, SweepManyReq,
+    SweepReq,
+};
 pub use responses::{
     calldata_sweep_many_response, calldata_sweep_response, ensure_invoice_sweepable,
     fee_preview_response, invoice_response, predict_response,

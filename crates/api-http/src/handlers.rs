@@ -19,7 +19,10 @@ use sweeproute_fee_terms::{
 };
 
 use crate::helpers::init_hash;
-use crate::{api_err, build_from_caller, check_api_auth, resolve_factory, ApiError, AppState};
+use crate::{
+    api_err, api_field_err, build_from_caller, check_api_auth, resolve_factory, ApiError, AppState,
+    ValidatedJson,
+};
 
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     state
@@ -41,7 +44,7 @@ pub(crate) async fn list_chains(
 pub(crate) async fn predict(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<PredictReq>,
+    ValidatedJson(body): ValidatedJson<PredictReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     let (factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
@@ -51,17 +54,17 @@ pub(crate) async fn predict(
 pub(crate) async fn fee_preview(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<FeePreviewReq>,
+    ValidatedJson(body): ValidatedJson<FeePreviewReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     if find_chain(body.chain_id).is_none() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(api_field_err(
+            "chainId",
             format!("unsupported chainId: {}", body.chain_id),
         ));
     }
     let recipient = match body.recipient.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+        Some(s) => parse_address(s).map_err(|e| api_field_err("recipient", e.to_string()))?,
         None => ZERO_ADDRESS,
     };
     let operator_collector = match body
@@ -69,7 +72,9 @@ pub(crate) async fn fee_preview(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(s) => parse_address(s).map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?,
+        Some(s) => {
+            parse_address(s).map_err(|e| api_field_err("operatorCollector", e.to_string()))?
+        }
         None => ZERO_ADDRESS,
     };
     let stored = state
@@ -89,22 +94,22 @@ pub(crate) async fn fee_preview(
         stored,
     )
     .map(Json)
-    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+    .map_err(|e| api_field_err("amount", e))
 }
 
 pub(crate) async fn create_invoice(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<PredictReq>,
+    ValidatedJson(body): ValidatedJson<PredictReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     // Merchant-key idempotency (C10): invalid key rejected before any row.
     let raw_key = headers.get("idempotency-key").and_then(|v| v.to_str().ok());
     let idempotency_key =
-        validate_idempotency_key(raw_key).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        validate_idempotency_key(raw_key).map_err(|e| api_field_err("idempotencyKey", e))?;
     let (_factory, built) = build_from_caller(&state, body.chain_id, &body.terms).await?;
     ensure_invoice_sweepable(body.chain_id, &built)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        .map_err(|e| api_field_err("terms.minGrossAmount", e))?;
     let fingerprint = invoice_idempotency_fingerprint(&built.snapshot);
     match state
         .db
@@ -150,7 +155,7 @@ pub(crate) fn parse_min_net(raw: Option<&str>) -> Result<u128, ApiError> {
         Some(s) => s
             .trim()
             .parse()
-            .map_err(|_| api_err(StatusCode::BAD_REQUEST, "invalid minNetAmount")),
+            .map_err(|_| api_field_err("item.minNetAmount", "invalid minNetAmount")),
         None => Ok(0),
     }
 }
@@ -180,8 +185,8 @@ pub(crate) async fn build_sweep_item(
                     )
                 })?;
             if snapshot.chain_id != chain_id {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(api_field_err(
+                    "chainId",
                     format!(
                         "invoice chainId {} does not match requested chainId {chain_id}",
                         snapshot.chain_id
@@ -189,11 +194,11 @@ pub(crate) async fn build_sweep_item(
                 ));
             }
             let built = terms_from_snapshot(&factory, &init_hash(state)?, &snapshot)
-                .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+                .map_err(|e| api_field_err("item.invoiceId", e))?;
             Ok((factory, built, min_net_amount))
         }
-        _ => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        _ => Err(api_field_err(
+            "item",
             "exactly one of terms / invoiceId is required per sweep item",
         )),
     }
@@ -202,28 +207,28 @@ pub(crate) async fn build_sweep_item(
 pub(crate) async fn calldata_sweep(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<SweepReq>,
+    ValidatedJson(body): ValidatedJson<SweepReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     let (factory, built, min_net_amount) =
         build_sweep_item(&state, body.chain_id, &body.item).await?;
     calldata_sweep_response(body.chain_id, &factory, &built, min_net_amount)
         .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_field_err("item", e))
 }
 
 pub(crate) async fn calldata_sweep_many(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<SweepManyReq>,
+    ValidatedJson(body): ValidatedJson<SweepManyReq>,
 ) -> Result<Json<Value>, ApiError> {
     check_api_auth(&headers, &state)?;
     if body.items.is_empty() {
-        return Err(api_err(StatusCode::BAD_REQUEST, "items cannot be empty"));
+        return Err(api_field_err("items", "items cannot be empty"));
     }
     if body.items.len() > MAX_BATCH_SIZE {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(api_field_err(
+            "items",
             format!("batch size exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}"),
         ));
     }
@@ -236,5 +241,5 @@ pub(crate) async fn calldata_sweep_many(
     }
     calldata_sweep_many_response(body.chain_id, &factory, &parsed)
         .map(Json)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| api_field_err("items", e))
 }
