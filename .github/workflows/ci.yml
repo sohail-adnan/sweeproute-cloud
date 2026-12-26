@@ -37,6 +37,9 @@ jobs:
           python3 scripts/verify_environment_protection.py --self-test
           python3 scripts/test_cloudflare_deploy_workflow.py
           python3 scripts/test_relayer_user_agent.py
+          python3 scripts/test_relayer_multichain.py
+          python3 scripts/d1_restore_drill.py --self-test
+          HEALTH_ALERT_SIMULATE_FAIL=1 python3 scripts/health_alert.py && exit 1 || true
 
       - name: ci_cargo_deny_licenses
         run: |

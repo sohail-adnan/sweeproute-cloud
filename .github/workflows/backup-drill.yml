@@ -1,0 +1,56 @@
+# Live D1 backup/restore drill (C18). Manual dispatch ONLY: the
+# cloudflare-testnet environment approval (Sohail) gates secret release,
+# so this can never run unattended or self-approve. To schedule it,
+# Sohail must first approve a separate no-reviewer environment holding a
+# least-privilege D1-export-only token (docs/OBSERVABILITY.md).
+# The export contains webhook secrets: it is created 0600 in the runner,
+# restored into a scratch SQLite DB for proof, then shredded. Only the
+# summary (sha256 + table row counts) is printed/kept. No artifact of
+# the export is ever uploaded.
+name: Backup restore drill (testnet D1)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type drill-testnet to confirm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    if: inputs.confirm == 'drill-testnet' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: cloudflare-testnet
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Install wrangler (pinned)
+        run: npm install --global wrangler@4.136.3
+      - name: Export, restore-drill, shred (summary only survives)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          EXPORT="$(mktemp -u)/d1-export.sql"
+          mkdir -p "$(dirname "$EXPORT")"
+          trap 'shred -u "$EXPORT" "$EXPORT.sha256" 2>/dev/null || rm -f "$EXPORT" "$EXPORT.sha256"' EXIT
+          scripts/d1_export.sh sweeproute-testnet "$EXPORT"
+          python3 scripts/d1_restore_drill.py "$EXPORT" | tee drill-summary.json
+          echo "Drill summary kept in job log only; export shredded on exit."

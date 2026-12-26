@@ -24,7 +24,11 @@ BASE_FACTORY = "0x0000000000000000000000000000000000000000"
 BASE_SEPOLIA_FACTORY = "0x1b09B1021B09C129F07267a1B3dc30c00702d7C0"
 BSC_FACTORY = "0x0000000000000000000000000000000000000000"
 BSC_TESTNET_FACTORY = "0x0000000000000000000000000000000000000000"
-BSC_TESTNET_USDT = ""
+# Candidate pin only, chain stays DISABLED while factory is zero: BNB Chain
+# official blog lists this as BSC testnet (97) USDT, 18 decimals; verified
+# on-chain 2026-12-26 (symbol USDT, name "USDT Token", decimals 18, code
+# present). Factory must be deployed pinned to this token before enabling.
+BSC_TESTNET_USDT = "0x337610d27c682E347C9cD60BD4b3b107C9d34dDd"
 # Exactly-once sweep relayer (external gas-only submitter, testnet).
 # Set RELAYER_URL to the relayer HTTPS endpoint and the bearer token via
 # `wrangler secret put RELAYER_AUTH_TOKEN`. Empty = sweep phase skipped,
