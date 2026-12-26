@@ -161,6 +161,10 @@ pub fn compute_confirmations(latest_block: u64, log_block: u64) -> u64 {
     }
 }
 
+pub fn sum_transfer_amounts(amounts: impl IntoIterator<Item = u128>) -> Option<u128> {
+    amounts.into_iter().try_fold(0_u128, u128::checked_add)
+}
+
 pub fn next_invoice_status(
     received: u128,
     expected: u128,
@@ -726,6 +730,8 @@ mod tests {
         .is_none());
 
         assert_eq!(compute_confirmations(101, 100), 2);
+        assert_eq!(sum_transfer_amounts([5, 7, 11]), Some(23));
+        assert_eq!(sum_transfer_amounts([u128::MAX, 1]), None);
         assert_eq!(
             next_invoice_status(0, 50_000_000, 10, 2),
             InvoiceStatus::Pending

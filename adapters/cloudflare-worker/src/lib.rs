@@ -51,6 +51,10 @@ fn apply_cors_headers(resp: &mut Response, decision: &CorsDecision) -> Result<()
     Ok(())
 }
 
+fn worker_cache_control_header(method: &str, path: &str) -> Option<&'static str> {
+    sweeproute_core::cache_control::no_store_header_for(method, path)
+}
+
 fn ok_json<T: serde::Serialize>(_env: &Env, v: &T) -> Result<Response> {
     Response::from_json(v)
 }
@@ -234,7 +238,16 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
             Ok(resp)
         }
         CorsDecision::Actual { .. } | CorsDecision::NotCors => {
+            let method_str = if req.method() == Method::Get {
+                "GET"
+            } else {
+                ""
+            };
+            let path = req.path();
             let mut resp = handle_request(req, env, ctx).await?;
+            if let Some(value) = worker_cache_control_header(method_str, &path) {
+                resp.headers_mut().set("Cache-Control", value)?;
+            }
             apply_cors_headers(&mut resp, &decision)?;
             Ok(resp)
         }
@@ -562,10 +575,6 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
 mod sweep_phase;
 mod watcher;
 
-use watcher::{
-    post_hmac_webhook, rpc_url_for_chain, worker_rpc_call, ActiveEventRow, ScheduledInvoiceRow,
-};
-
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
@@ -576,293 +585,8 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     // confirmed invoices must sweep without waiting for new deposits.
     let sweep_now_ts = (event.schedule() / 1000.0) as u64;
     sweep_phase::run_sweep_phase(&env, &db, sweep_now_ts).await;
-    let Ok(res) = db
-        .prepare(
-            "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
-                    confirmations_required, status, webhook_url, webhook_secret \
-             FROM invoices WHERE status IN ('pending', 'confirming') \
-             ORDER BY created_at, id LIMIT 100",
-        )
-        .all()
-        .await
-    else {
-        console_log!("scheduled watcher skipped: invoice query failed");
-        return;
-    };
-    let Ok(rows) = res.results::<ScheduledInvoiceRow>() else {
-        console_log!("scheduled watcher skipped: invoice rows were invalid");
-        return;
-    };
-
-    let mut by_chain: std::collections::BTreeMap<u64, Vec<ScheduledInvoiceRow>> =
-        std::collections::BTreeMap::new();
-    for r in rows {
-        by_chain.entry(r.chain_id as u64).or_default().push(r);
-    }
-    let now_ts = (event.schedule() / 1000.0) as u64;
-
-    for (chain_id, invoices) in by_chain {
-        let Some(rpc_url) = rpc_url_for_chain(&env, chain_id) else {
-            console_log!(
-                "scheduled watcher skipped: RPC endpoint unavailable for chain {chain_id}"
-            );
-            continue;
-        };
-        let Ok(cid_val) = worker_rpc_call(&rpc_url, "eth_chainId", serde_json::json!([])).await
-        else {
-            console_log!("scheduled watcher RPC chain-id check failed for chain {chain_id}");
-            continue;
-        };
-        let Ok(got_chain) =
-            sweeproute_core::payment_plane::parse_hex_u64(cid_val.as_str().unwrap_or("0x0"))
-        else {
-            console_log!("scheduled watcher returned invalid RPC chain id for chain {chain_id}");
-            continue;
-        };
-        if got_chain != chain_id {
-            console_log!("scheduled watcher RPC chain mismatch for chain {chain_id}");
-            continue;
-        }
-        let Ok(blk_val) = worker_rpc_call(&rpc_url, "eth_blockNumber", serde_json::json!([])).await
-        else {
-            console_log!("scheduled watcher block-height query failed for chain {chain_id}");
-            continue;
-        };
-        let Ok(latest_block) =
-            sweeproute_core::payment_plane::parse_hex_u64(blk_val.as_str().unwrap_or("0x0"))
-        else {
-            console_log!("scheduled watcher returned invalid block height for chain {chain_id}");
-            continue;
-        };
-        let from_block = latest_block.saturating_sub(200);
-        let addr_topics: Vec<String> = invoices
-            .iter()
-            .map(|i| sweeproute_core::payment_plane::address_to_topic(&i.deposit_address))
-            .collect();
-        let filter = serde_json::json!([{
-            "fromBlock": format!("0x{from_block:x}"),
-            "toBlock": format!("0x{latest_block:x}"),
-            "topics": [sweeproute_core::payment_plane::ERC20_TRANSFER_TOPIC, serde_json::Value::Null, addr_topics]
-        }]);
-        let Ok(logs_val) = worker_rpc_call(&rpc_url, "eth_getLogs", filter).await else {
-            console_log!("scheduled watcher log query failed for chain {chain_id}");
-            continue;
-        };
-        let Some(logs) = logs_val.as_array() else {
-            console_log!("scheduled watcher received invalid logs for chain {chain_id}");
-            continue;
-        };
-        let mut event_write_failed = false;
-        for raw in logs {
-            let Some(topics) = raw.get("topics").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            if topics.len() < 3 {
-                continue;
-            }
-            let (
-                Some(t0),
-                Some(t2),
-                Some(data),
-                Some(tx_hash),
-                Some(log_idx),
-                Some(blk_hex),
-                Some(tok_addr),
-            ) = (
-                topics[0].as_str(),
-                topics[2].as_str(),
-                raw.get("data").and_then(|v| v.as_str()),
-                raw.get("transactionHash").and_then(|v| v.as_str()),
-                raw.get("logIndex").and_then(|v| v.as_str()),
-                raw.get("blockNumber").and_then(|v| v.as_str()),
-                raw.get("address").and_then(|v| v.as_str()),
-            )
-            else {
-                continue;
-            };
-            let removed = raw
-                .get("removed")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let Some(parsed) = sweeproute_core::payment_plane::parse_erc20_transfer_fields(
-                chain_id, t0, t2, data, tx_hash, log_idx, blk_hex, removed,
-            ) else {
-                continue;
-            };
-            let Some(inv) = invoices.iter().find(|i| {
-                i.deposit_address.eq_ignore_ascii_case(&parsed.to_address)
-                    && i.token_address.eq_ignore_ascii_case(tok_addr)
-            }) else {
-                continue;
-            };
-            let ev_id = format!(
-                "{}-{}-{}",
-                parsed.chain_id, parsed.tx_hash, parsed.log_index
-            );
-            let stmt = db
-                    .prepare(
-                        "INSERT INTO deposit_events (id, invoice_id, chain_id, tx_hash, log_index, block_number, amount, removed) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                         ON CONFLICT (chain_id, tx_hash, log_index) DO UPDATE SET \
-                           block_number = excluded.block_number, removed = excluded.removed",
-                    )
-                    .bind(&[
-                        ev_id.into(),
-                        inv.id.clone().into(),
-                        (parsed.chain_id as f64).into(),
-                        parsed.tx_hash.into(),
-                        (parsed.log_index as f64).into(),
-                        (parsed.block_number as f64).into(),
-                        parsed.amount.to_string().into(),
-                        (if parsed.removed { 1 } else { 0 }).into(),
-                    ]);
-            match stmt {
-                Ok(stmt) => {
-                    if stmt.run().await.is_err() {
-                        event_write_failed = true;
-                        break;
-                    }
-                }
-                Err(_) => {
-                    event_write_failed = true;
-                    break;
-                }
-            }
-        }
-        if event_write_failed {
-            console_log!("scheduled watcher D1 event write failed for chain {chain_id}");
-            continue;
-        }
-
-        // Reconcile totals & block-height confirmations from active D1 events and dispatch HMAC webhook.
-        for inv in &invoices {
-            let ev_stmt = db
-                .prepare("SELECT amount, block_number FROM deposit_events WHERE invoice_id = ?1 AND removed = 0")
-                .bind(&[inv.id.clone().into()]);
-            let Ok(ev_stmt) = ev_stmt else {
-                console_log!(
-                    "scheduled watcher event query setup failed for invoice {}",
-                    inv.id
-                );
-                continue;
-            };
-            let Ok(ev_res) = ev_stmt.all().await else {
-                console_log!("scheduled watcher event read failed for invoice {}", inv.id);
-                continue;
-            };
-            let Ok(evs) = ev_res.results::<ActiveEventRow>() else {
-                console_log!(
-                    "scheduled watcher event rows invalid for invoice {}",
-                    inv.id
-                );
-                continue;
-            };
-            let mut total: u128 = 0;
-            let mut max_blk: u64 = 0;
-            let mut invalid_event = false;
-            for ev in &evs {
-                let Ok(amount) = ev.amount.parse::<u128>() else {
-                    console_log!(
-                        "scheduled watcher found invalid event amount for invoice {}",
-                        inv.id
-                    );
-                    invalid_event = true;
-                    break;
-                };
-                let Some(updated_total) = total.checked_add(amount) else {
-                    console_log!(
-                        "scheduled watcher event total overflow for invoice {}",
-                        inv.id
-                    );
-                    invalid_event = true;
-                    break;
-                };
-                total = updated_total;
-                let b = ev.block_number.max(0) as u64;
-                if b > max_blk {
-                    max_blk = b;
-                }
-            }
-            if invalid_event {
-                continue;
-            }
-            let confs =
-                sweeproute_core::payment_plane::compute_confirmations(latest_block, max_blk);
-            let Ok(expected) = inv.expected_amount.parse::<u128>() else {
-                console_log!(
-                    "scheduled watcher found invalid expected amount for invoice {}",
-                    inv.id
-                );
-                continue;
-            };
-            if expected == 0 {
-                console_log!(
-                    "scheduled watcher found zero expected amount for invoice {}",
-                    inv.id
-                );
-                continue;
-            }
-            if inv.confirmations_required <= 0 {
-                console_log!(
-                    "scheduled watcher found invalid confirmation requirement for invoice {}",
-                    inv.id
-                );
-                continue;
-            }
-            let next = sweeproute_core::payment_plane::next_invoice_status(
-                total,
-                expected,
-                confs,
-                inv.confirmations_required as u64,
-            );
-            let next_str = match next {
-                sweeproute_core::payment_plane::InvoiceStatus::Pending => "pending",
-                sweeproute_core::payment_plane::InvoiceStatus::Confirming => "confirming",
-                sweeproute_core::payment_plane::InvoiceStatus::Confirmed => "confirmed",
-                sweeproute_core::payment_plane::InvoiceStatus::Swept => "swept",
-            };
-            let update = db
-                .prepare("UPDATE invoices SET received_amount = ?1, confirmations = ?2, status = ?3 WHERE id = ?4")
-                .bind(&[
-                    total.to_string().into(),
-                    (confs as f64).into(),
-                    next_str.into(),
-                    inv.id.clone().into(),
-                ]);
-            let update_succeeded = match update {
-                Ok(up) => up.run().await.is_ok(),
-                Err(_) => false,
-            };
-            if !update_succeeded {
-                console_log!(
-                    "scheduled watcher invoice update failed for invoice {}",
-                    inv.id
-                );
-                continue;
-            }
-            if next_str == "confirmed" && inv.status != "confirmed" {
-                if let (Some(wurl), Some(wsec)) =
-                    (inv.webhook_url.as_deref(), inv.webhook_secret.as_deref())
-                {
-                    if !wurl.trim().is_empty() && !wsec.trim().is_empty() {
-                        let delivery = sweeproute_core::payment_plane::build_webhook_delivery(
-                            "payment.confirmed",
-                            &inv.id,
-                            chain_id,
-                            total,
-                            confs,
-                            wsec,
-                            now_ts,
-                        );
-                        if post_hmac_webhook(wurl, &delivery).await.is_err() {
-                            console_log!(
-                                "scheduled watcher webhook delivery failed for invoice {}",
-                                inv.id
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
+    watcher::run_payment_watcher(&env, &db, sweep_now_ts).await;
 }
+
+#[cfg(test)]
+mod tests;

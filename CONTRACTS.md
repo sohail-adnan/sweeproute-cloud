@@ -55,6 +55,7 @@
 - **Ensures:**
   - `C4.E1`: No wildcard CORS (`allow_origin(Any)` / `"*"`) exists in `api-http` or `cloudflare-worker` → `ci_static_no_wildcard_cors`
   - `C4.E3`: A CORS preflight from an unlisted origin (or for an unlisted method/header) is refused with `403` and no `Access-Control-Allow-Origin`; a preflight from a listed origin returns that exact origin with only `GET, POST, PUT, OPTIONS` methods and `Authorization, Content-Type, Idempotency-Key` headers; actual responses carry the exact listed origin or none; every CORS response carries `Vary: Origin`, and `Access-Control-Allow-Credentials` and a wildcard origin are never emitted → `test_cors_preflight_unlisted_refused_listed_exact_with_vary`
+  - `C4.E4`: Authenticated API responses (both success and error, including `401` auth failures) in both `api-http` and `cloudflare-worker` carry `Cache-Control: no-store`; public `/health` (and Worker `/`) and embedded static UI assets (`/admin`, `/admin.css`, `/admin.js`) are not forced `no-store` → `test_authenticated_responses_send_cache_control_no_store`, `test_worker_cache_control_policy_for_auth_and_public_routes`
   - `C4.E2`: Worker target compiles cleanly to `wasm32-unknown-unknown` and all Rust crates pass permissive license gate → `ci_wasm_and_server_build`, `ci_cargo_deny_licenses`
 
 ---
@@ -308,8 +309,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `sweeproute-core` → `sweeproute-cloud-core` (an alias alone leaves
   `cargo -p sweeproute-core` ambiguous between the two packages), while
   its library name stays `sweeproute_core` and downstream crates alias
-  the renamed package back to `sweeproute-core`, so no downstream import
-  churns against the open #59/#62/#63 train; the shared crate is
+  the renamed package back to `sweeproute-core` to preserve downstream
+  imports; the shared crate is
   depended on only through the alias `sweeproute-shared-core`
   (`package = "sweeproute-core"`, git, exact `rev` pin, never a floating
   branch) because the facade's own library name would otherwise shadow
@@ -365,11 +366,12 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   only that the tier table and resolution behaviour are unchanged
   → `test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata`
 - **Forbidden:** `C12.E5`: webhook HMAC signing and `ct_eq` are consumed
-  from shared core through `secret_util` (C14, #62 lane: strict header
-  parsing and `SecretString`/`Zeroizing` wrapping stay cloud-side, the
-  HMAC/constant-time primitives do not); the rate limiter migrates in
-  the #63 governor lane; no second copy of any of them is introduced
-  here → `ci_shared_core_consumption_probe`
+  from shared core through `secret_util` (C14: strict header parsing and
+  `SecretString`/`Zeroizing` wrapping stay cloud-side, the
+  HMAC/constant-time primitives do not); the Worker consumes shared
+  core's rate limiter, while Axum uses its `tower-governor` middleware
+  adapter. No local copy of a shared-core primitive is introduced here
+  → `ci_shared_core_consumption_probe`
 
 ### C13. SweepRoute standardization: one core, one vocabulary, zero duplication (core CORE-10)
 - **Path:** `docs/STANDARDIZATION.md`, `scripts/check_core_duplication.py`,
@@ -391,7 +393,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Ensures:** `C13.E2`: the native-library matrix is recorded in
   `docs/STANDARDIZATION.md` and matches node or carries an explicit
   WASM/platform waiver per divergence (alloy, tokio, sqlx-PostgreSQL,
-  tower-governor on Worker); an undocumented divergence is a defect
+  tower-governor on Axum); an undocumented divergence is a defect
   → `ci_shared_core_consumption_probe`
 - **Ensures:** `C13.E3`: one vocabulary everywhere — merchant (receives
   net; cloud wire name `recipient`), invoice (one payment obligation;
@@ -441,3 +443,17 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_verify_contract_clauses`
 - **Failure/Rollback:** `C17.F1`: weakening either gate, deleting the Done-gate workflow, or removing an OPEN marker without proof at the exact head to make a check pass is a contract failure; restore the gate and the marker, and only an explicit owner-approved removal or weakening marker naming the clause exempts it
   → `ci_verify_contract_clauses`
+
+### C18. D1 backup/export drill and observability (lane D, owner-approved 2026-12-26)
+- **Ensures:** `C18.E1`: `scripts/d1_export.sh` exports D1 via wrangler (remote, testnet default) atomically (temp + rename), `0600`, with `.sha256` sidecar and one structured JSON log line; credentials come only from the vault/environment, never arguments or the repo (C15) → `ci_d1_backup_observability_probe`
+- **Ensures:** `C18.E2`: the export is treated as a secret (it contains table data incl. per-invoice webhook secrets): encrypt before off-host transfer, never commit/log/paste it; restore drill imports only into a scratch D1 database, live recovery prefers D1 Time Travel (C16.F1) → `ci_d1_backup_observability_probe`
+- **Ensures:** `C18.E3`: free-MVP health/alert/export-age rules and structured-log rules are documented in `docs/OBSERVABILITY.md`, no paid service required, health body/URL never logged (C16.E3) → `ci_d1_backup_observability_probe`
+- **Failure/Rollback:** `C18.F1`: a failed export leaves no partial final file and exits non-zero (alertable); live D1 is never a drill target → `ci_d1_backup_observability_probe`
+
+### C19. CI/CD is the only deployment path (Sohail, 2026-12-26; supersedes C16.E1/E3 manual-only parts)
+- **Path:** `.github/workflows/cloudflare-deploy.yml`, `scripts/deploy_pipeline.sh`, `scripts/deploy_worker.sh`, `scripts/test_cloudflare_deploy_workflow.py`
+- **Ensures:** `C19.E1`: GitHub Actions is the only Cloudflare deployment path and every route runs the one shared `scripts/deploy_pipeline.sh` (the same one command locally: `check|dry-run|preview|deploy`); pull requests get a secret-free preview build (`wrangler deploy --dry-run`, no Cloudflare credentials to PR code, no traffic), merging to `main` triggers deploy behind the `cloudflare-testnet` environment approval (C16.E2 unchanged), and manual dispatch from `main` offers only `dry-run|deploy` with the typed confirmation → `ci_cloudflare_deploy_gate_probe`
+- **Ensures:** `C19.E2`: deploy checks required secret NAMES first (values never printed), attests Worker secret names, fails early on empty `RELAYER_URL`, creates the D1 database when missing and then stops for a reviewed `wrangler.toml` `database_id` PR naming the created UUID (a new UUID can never equal the reviewed one, and the pipeline never edits `main` or deploys a stale binding); when the database exists it verifies its live UUID matches the reviewed `wrangler.toml` (mismatch fails closed for a reviewed config PR), then always lists pending migrations, applies them, and verifies none remain pending before deploying; no mode deploys against an empty or unmigrated database → `ci_cloudflare_deploy_gate_probe`
+- **Ensures:** `C19.E3`: the health smoke target is the reviewed `PUBLIC_WORKER_URL` config value, never a hand-typed dispatch input; the live Worker version at 100% traffic is recorded before deploy and a failed `/health` smoke (pass/fail only, C16.E3 logging rule unchanged) automatically rolls the Worker back to that version and fails the run → `ci_cloudflare_deploy_gate_probe`
+- **Forbidden:** `C19.E4`: manual dashboard/ad-hoc wrangler deploys, a migrations skip/`none` mode, hand-typed deploy URLs, giving Cloudflare credentials to pull-request code, or a second deploy script/workflow that can drift from `scripts/deploy_pipeline.sh` → `ci_cloudflare_deploy_gate_probe`
+- **Failure/Rollback:** `C19.F1`: any gate, D1, migration or smoke failure stops the run with the failing rule named and no partial deploy claim; Worker rollback is automatic on smoke failure, D1 recovery remains Time Travel (C16.F1/C18), and the fix lands by PR to `main`, never by manual Cloudflare tinkering → `ci_cloudflare_deploy_gate_probe`
