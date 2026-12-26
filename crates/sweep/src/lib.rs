@@ -41,14 +41,10 @@ pub const CLAIM_CONFIRMED_SQL: &str = "UPDATE invoices SET sweep_batch_id = ?1 \
 /// Params: ?1 chain_id, ?2 now_unix.
 pub const CREATE_BATCH_SQL: &str = "INSERT INTO sweep_batches \
      (id, chain_id, idempotency_key, invoice_ids, calldata, status, attempts, created_at_unix, updated_at_unix) \
-     VALUES ('sweep-' || lower(hex(randomblob(16))), ?1, '', '[]', NULL, 'claiming', 0, ?2, ?2) \
+     WITH new_batch(id) AS (SELECT 'sweep-' || lower(hex(randomblob(16)))) \
+     SELECT id, ?1, id, '[]', NULL, 'claiming', 0, ?2, ?2 FROM new_batch \
      RETURNING id, chain_id, idempotency_key, invoice_ids, calldata, tx_hash, status, \
                attempts, last_error, created_at_unix, updated_at_unix";
-
-/// After creation the idempotency key is pinned to the batch id forever.
-/// Param: ?1 batch_id.
-pub const PIN_IDEMPOTENCY_KEY_SQL: &str =
-    "UPDATE sweep_batches SET idempotency_key = id WHERE id = ?1 AND idempotency_key = ''";
 
 /// Params: ?1 batch_id, ?2 now_unix.
 pub const CONFIRM_BATCH_SQL: &str = "UPDATE sweep_batches SET status = 'confirmed', \

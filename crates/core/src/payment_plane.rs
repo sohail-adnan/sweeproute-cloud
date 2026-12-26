@@ -656,13 +656,17 @@ mod tests {
         .unwrap();
         assert!(validate_calldata_guard(&ok, 50_000_000, 0).is_err());
         assert!(validate_calldata_guard(&ok, 0, 1).is_err());
-        assert!(validate_calldata_guard(&ok, 50_000_000, 48_500_000).is_ok());
+        let exact_net: u128 = ok.net_amount.parse().unwrap();
+        assert_eq!(exact_net, 48_500_000);
+        assert!(validate_calldata_guard(&ok, 50_000_000, exact_net).is_ok());
+        assert!(validate_calldata_guard(&ok, 50_000_000, exact_net + 1).is_err());
     }
 
     #[test]
     fn test_epoch_monotonic_and_audit_append_only() {
         assert!(enforce_monotonic_epoch(1, 2).is_ok());
         assert!(enforce_monotonic_epoch(2, 2).is_err());
+        // A regression attempt is rejected just like a duplicate epoch.
         assert!(enforce_monotonic_epoch(3, 1).is_err());
         let mut audit = AuditTrail::default();
         audit.append(1, "admin-bearer");
