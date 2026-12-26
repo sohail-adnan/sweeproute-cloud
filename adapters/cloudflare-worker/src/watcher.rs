@@ -223,7 +223,7 @@ fn scan_start_with_creation(
         Some(candidate) => match next_block {
             None => base.min(candidate),
             Some(next) if next <= candidate => candidate,
-            Some(_) => base,
+            Some(_) => base.min(candidate),
         },
     }
 }
