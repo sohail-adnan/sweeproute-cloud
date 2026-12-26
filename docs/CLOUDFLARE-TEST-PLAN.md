@@ -116,7 +116,8 @@ local `wrangler versions upload` preview URL (section 3 step 4).
   dispatches and approves), and a custom deployment branch policy allows
   exactly the `main` branch. Only then can the deploy job start, wait for
   that approval, and receive the environment secrets; it re-runs the
-  same check after checkout, before using any secret, so protection
+  same check after checkout, before any step receives a secret (the
+  vault secrets are step-level env only, never job-level), so protection
   removed between the gate and approval still fails closed. This matters
   because naming an environment is not a gate: a nonexistent environment
   is auto-created without protection, and rules can be removed. **There

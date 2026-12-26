@@ -126,6 +126,18 @@ def main():
         "single serialised deploy lane (no duplicate deploy)",
     )
 
+    deploy_job = deploy.split("  deploy:", 1)[1]
+    check(
+        deploy_job.index("secrets.") > deploy_job.rindex(
+            "verify_environment_protection.py"
+        ),
+        "no step receives a secret before the in-job protection recheck",
+    )
+    check(
+        "\n    env:\n      # Names only" not in deploy
+        and deploy.count("CLOUDFLARE_API_TOKEN: ${{ secrets.") >= 5,
+        "vault secrets are step-level env only, never job-level",
+    )
     secret_refs = sorted(set(re.findall(r"secrets\.([A-Z_]+)", deploy)))
     check(
         secret_refs == ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],

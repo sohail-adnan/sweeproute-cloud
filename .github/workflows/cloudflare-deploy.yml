@@ -18,7 +18,9 @@
 #   environment really requires the repository owner's review and only
 #   allows the main branch, BEFORE the deploy job can start and any
 #   environment secret is released. The deploy job re-runs the same
-#   check after checkout, before using any secret, so protection removed
+#   check after checkout, before any step receives a secret (the
+#   vault secrets are step-level env only, never job-level), so
+#   protection removed
 #   between the gate and approval still fails closed. A named but
 #   unprotected environment is not an approval gate, and there is no
 #   fallback: typed confirmations never substitute for environment
@@ -152,10 +154,10 @@ jobs:
       actions: read
     environment:
       name: cloudflare-testnet
-    env:
-      # Names only in this file; values come from the environment vault.
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    # No job-level secret env: the two vault secrets are injected only
+    # into the steps below that need them, all of which run after the
+    # environment-protection re-verification. Checkout and the recheck
+    # itself run with no secret in their environment.
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -191,6 +193,10 @@ jobs:
           echo "OK: dispatch confirmations present"
 
       - name: Preflight - required secret names present (values never printed)
+        env:
+          # Names only in this file; values come from the environment vault.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           missing=0
           for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
@@ -227,6 +233,10 @@ jobs:
         run: npm install --global wrangler@4.136.3
 
       - name: Deploy-profile gate (#59) - placeholders and unattested secrets rejected
+        env:
+          # Names only in this file; values come from the environment vault.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           # Attests Worker secret NAMES via `wrangler secret list`
           # (API_AUTH_TOKEN, RELAYER_AUTH_TOKEN, key-bearing RPC URLs).
@@ -240,6 +250,10 @@ jobs:
           python3 scripts/verify_wrangler_config.py --deploy-profile
 
       - name: List D1 migrations (remote dry-run)
+        env:
+          # Names only in this file; values come from the environment vault.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         if: inputs.migrations_mode == 'dry-run' || inputs.migrations_mode == 'apply'
         working-directory: adapters/cloudflare-worker
         run: wrangler d1 migrations list sweeproute-cloud --remote
@@ -249,11 +263,19 @@ jobs:
         run: "echo 'OK: dry-run complete; stopping before deploy'"
 
       - name: Apply D1 migrations (remote, separate confirmation checked above)
+        env:
+          # Names only in this file; values come from the environment vault.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         if: inputs.migrations_mode == 'apply'
         working-directory: adapters/cloudflare-worker
         run: wrangler d1 migrations apply sweeproute-cloud --remote
 
       - name: Deploy Worker (via #59 wrapper; no --env/--var/--name overrides)
+        env:
+          # Names only in this file; values come from the environment vault.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         if: inputs.migrations_mode != 'dry-run'
         run: bash scripts/deploy_worker.sh
 
