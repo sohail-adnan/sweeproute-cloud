@@ -68,7 +68,7 @@ pub struct SweepManyReq {
 
 /// Invoice creation request: predict terms plus optional webhook delivery
 /// destination (C22.E1). Both webhook fields together or neither.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateInvoiceReq {
     pub chain_id: u64,
@@ -81,10 +81,33 @@ pub struct CreateInvoiceReq {
 
 /// Validated webhook destination persisted on the invoice row. The secret
 /// is never serialised into any response.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WebhookInput {
     pub url: String,
     pub secret: String,
+}
+
+impl std::fmt::Debug for CreateInvoiceReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateInvoiceReq")
+            .field("chain_id", &self.chain_id)
+            .field("terms", &self.terms)
+            .field("webhook_url", &self.webhook_url)
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WebhookInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookInput")
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Validate optional webhook input before any invoice row is written:

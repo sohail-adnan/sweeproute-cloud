@@ -78,24 +78,36 @@ fn invoice_address_batches_cover_more_than_one_hundred_addresses() {
 fn test_watcher_lookback_from_invoice_creation_block() {
     // No cursor, invoice created at 10_000, latest 10_100: look back
     // 5_000 blocks before creation so a pre-creation payment is found.
-    assert_eq!(scan_start_with_creation(None, 10_100, Some(10_000)), 5_000);
+    assert_eq!(scan_start_with_creation(None, 10_100, &[10_000]), 5_000);
     // Cursor already past creation: normal overlap only, no rescan trap.
     assert_eq!(
-        scan_start_with_creation(Some(10_050), 10_100, Some(10_000)),
+        scan_start_with_creation(Some(10_050), 10_100, &[10_000]),
         9_900
     );
     // Cursor inside the lookback window: normal cursor overlap.
     assert_eq!(
-        scan_start_with_creation(Some(9_000), 10_100, Some(10_000)),
+        scan_start_with_creation(Some(9_000), 10_100, &[10_000]),
         8_800
     );
     // Stale cursor far behind earliest pending creation: jump to the
     // lookback start, never rescan the whole stale gap.
     assert_eq!(
-        scan_start_with_creation(Some(1_000), 60_100, Some(60_000)),
+        scan_start_with_creation(Some(1_000), 60_100, &[60_000]),
         55_000
     );
+    // Old pending invoice never disables lookback for a new one:
+    // cursor 1_001 passed old creation 500, new invoice created 10_010
+    // with a pre-creation payment: scan from 5_010.
+    assert_eq!(
+        scan_start_with_creation(Some(1_001), 10_100, &[500, 10_010]),
+        5_010
+    );
+    // Cursor landed at created + 1 before the row was inserted.
+    assert_eq!(
+        scan_start_with_creation(Some(10_001), 10_100, &[10_000]),
+        5_000
+    );
     // No creation block recorded: previous behaviour unchanged.
-    assert_eq!(scan_start_with_creation(None, 1_000, None), 800);
-    assert_eq!(scan_start_with_creation(Some(900), 1_000, None), 700);
+    assert_eq!(scan_start_with_creation(None, 1_000, &[]), 800);
+    assert_eq!(scan_start_with_creation(Some(900), 1_000, &[]), 700);
 }

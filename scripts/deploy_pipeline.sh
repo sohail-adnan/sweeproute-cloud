@@ -115,21 +115,6 @@ sys.exit(0 if valid else 1)
   exit 1
 fi
 
-# --- 2b. Optional Worker secret sync from the vault (C22.E5). -----------
-# When the GitHub Environment vault holds API_AUTH_TOKEN / ADMIN_AUTH_TOKEN,
-# sync them into the Worker secret store so authenticated/admin proof never
-# depends on a token known to nobody. Names only in logs; values via stdin.
-if [ "$MODE" = "deploy" ]; then
-  for name in API_AUTH_TOKEN ADMIN_AUTH_TOKEN; do
-    if [ -n "${!name:-}" ]; then
-      printf '%s' "${!name}" | (cd "$WORKER_DIR" && wrangler secret put "$name" >/dev/null)
-      echo "OK: synced Worker secret NAME $name from vault (value not shown)"
-    else
-      echo "NOTE: $name not in vault; existing Worker secret left unchanged"
-    fi
-  done
-fi
-
 # --- 3. Deploy-profile gate incl. Worker secret-name attestation. --------
 # deploy_worker.sh re-runs this at deploy time; running it here fails a
 # dry-run/check dispatch early, before D1 is touched.
@@ -200,6 +185,23 @@ if printf '%s' "$pending_after" | grep -qE '[0-9]{4}_[A-Za-z0-9_]+\.sql'; then
   exit 1
 fi
 echo "OK: D1 migrations applied, none pending"
+
+# --- 5b. Optional Worker secret sync from the vault (C22.E5). ----------
+# After gates and migrations, immediately before deploy, so a failed
+# gate/migration never rotates secrets under the still-running Worker.
+# Equal API/admin values fail the pipeline (admin would fail closed).
+if [ -n "${API_AUTH_TOKEN:-}" ] && [ -n "${ADMIN_AUTH_TOKEN:-}" ] && [ "$API_AUTH_TOKEN" = "$ADMIN_AUTH_TOKEN" ]; then
+  echo "FAIL: vault API_AUTH_TOKEN and ADMIN_AUTH_TOKEN must be distinct" >&2
+  exit 1
+fi
+for name in API_AUTH_TOKEN ADMIN_AUTH_TOKEN; do
+  if [ -n "${!name:-}" ]; then
+    printf '%s' "${!name}" | (cd "$WORKER_DIR" && wrangler secret put "$name" >/dev/null)
+    echo "OK: synced Worker secret NAME $name from vault (value not shown)"
+  else
+    echo "NOTE: $name not in vault; existing Worker secret left unchanged"
+  fi
+done
 
 # --- 6. Record live version for automatic rollback, then deploy. ---------
 PREVIOUS_VERSION_ID="$(
