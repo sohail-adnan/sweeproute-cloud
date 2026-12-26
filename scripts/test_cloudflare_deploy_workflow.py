@@ -64,7 +64,7 @@ def wrapper_fixtures():
             "printf '%s\\n' \"$*\" >> \"$WRANGLER_CALLS\"\n"
             "if [ \"$1\" = secret ] && [ \"$2\" = list ]; then\n"
             "  printf '%s\\n' "
-            "'[{\"name\":\"API_AUTH_TOKEN\"},{\"name\":\"RELAYER_AUTH_TOKEN\"}]'\n"
+            "'[{\"name\":\"API_AUTH_TOKEN\"}]'\n"
             "fi\n",
             encoding="utf-8",
         )
