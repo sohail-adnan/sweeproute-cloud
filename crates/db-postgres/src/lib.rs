@@ -7,7 +7,9 @@ use sweeproute_core::{
     invoice_idempotency::{decide_idempotency, IdempotencyDecision},
     CoreError, FeePolicyConfig, MAX_BATCH_SIZE,
 };
-use sweeproute_fee_terms::{decide_invoice_creation, InvoiceCreateDecision, PersistedInvoiceTerms};
+use sweeproute_fee_terms::{
+    decide_invoice_creation, fee_policy_from_storage, InvoiceCreateDecision, PersistedInvoiceTerms,
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -152,15 +154,24 @@ impl PgStore {
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| FeePolicyConfig {
-            chain_id: r.get::<i64, _>("chain_id") as u64,
-            operator_collector: r.get("operator_collector"),
-            recipient: r.get("recipient"),
-            flat_fee_usd_micros: r.get::<i32, _>("flat_fee_usd_micros") as u32,
-            platform_fee_bps: r.get::<i16, _>("platform_fee_bps") as u16,
-            operator_fee_bps: r.get::<i16, _>("operator_fee_bps") as u16,
-            epoch: r.get::<i64, _>("epoch") as u64,
-        }))
+        row.map(|r| {
+            fee_policy_from_storage(
+                r.get("chain_id"),
+                r.get("operator_collector"),
+                r.get("recipient"),
+                i64::from(r.get::<i32, _>("flat_fee_usd_micros")),
+                i64::from(r.get::<i16, _>("platform_fee_bps")),
+                i64::from(r.get::<i16, _>("operator_fee_bps")),
+                r.get("epoch"),
+            )
+            .map_err(|e| {
+                sqlx::Error::Decode(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    e,
+                )))
+            })
+        })
+        .transpose()
     }
 
     /// Atomically upserts a fee policy (validated against immutable protocol caps)
