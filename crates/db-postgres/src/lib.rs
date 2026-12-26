@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use sweeproute_core::{
     invoice_idempotency::{decide_idempotency, IdempotencyDecision},
-    CoreError, FeePolicyConfig,
+    CoreError, FeePolicyConfig, MAX_BATCH_SIZE,
 };
 use sweeproute_fee_terms::{decide_invoice_creation, InvoiceCreateDecision, PersistedInvoiceTerms};
 use time::OffsetDateTime;
@@ -54,6 +54,13 @@ pub struct FactoryDeploymentRecord {
     pub fee_policy_signer: String,
     pub platform_collector: String,
     pub deployed_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaymentRecordOutcome {
+    Recorded,
+    Replay,
+    Conflict,
 }
 
 impl PgStore {
@@ -323,6 +330,101 @@ impl PgStore {
             })
             .collect())
     }
+
+    /// Record one chain log. Replays can update reorg metadata, but cannot
+    /// change the payment's invoice or amount.
+    pub async fn record_payment_event(
+        &self,
+        invoice_id: Uuid,
+        chain_id: u64,
+        tx_hash: &str,
+        log_index: i32,
+        block_number: i64,
+        amount: &str,
+        removed: bool,
+    ) -> Result<PaymentRecordOutcome, sqlx::Error> {
+        let tx_hash = tx_hash.to_ascii_lowercase();
+        let inserted = sqlx::query(
+            "INSERT INTO deposit_events (
+                id, invoice_id, chain_id, tx_hash, log_index, block_number, amount, removed
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT DO NOTHING
+             RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(invoice_id)
+        .bind(chain_id as i64)
+        .bind(&tx_hash)
+        .bind(log_index)
+        .bind(block_number)
+        .bind(amount)
+        .bind(removed)
+        .fetch_optional(&self.pool)
+        .await?;
+        if inserted.is_some() {
+            return Ok(PaymentRecordOutcome::Recorded);
+        }
+
+        let replay = sqlx::query(
+            "UPDATE deposit_events
+             SET block_number = $5, removed = $6
+             WHERE chain_id = $1 AND lower(tx_hash) = $2 AND log_index = $3
+               AND invoice_id = $4 AND amount = $7
+             RETURNING id",
+        )
+        .bind(chain_id as i64)
+        .bind(&tx_hash)
+        .bind(log_index)
+        .bind(invoice_id)
+        .bind(block_number)
+        .bind(removed)
+        .bind(amount)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(if replay.is_some() {
+            PaymentRecordOutcome::Replay
+        } else {
+            PaymentRecordOutcome::Conflict
+        })
+    }
+
+    /// Atomically claim confirmed invoices for an existing claiming batch.
+    /// Row locks plus the guarded UPDATE ensure concurrent batches cannot
+    /// claim the same invoice; the shared core batch cap is never exceeded.
+    pub async fn claim_confirmed_invoice_ids(
+        &self,
+        chain_id: u64,
+        batch_id: Uuid,
+        limit: usize,
+    ) -> Result<Vec<Uuid>, sqlx::Error> {
+        let rows = sqlx::query(
+            "WITH candidates AS (
+                SELECT i.id
+                FROM invoices AS i
+                JOIN sweep_batches AS b
+                  ON b.id = $2 AND b.chain_id = i.chain_id AND b.status = 'claiming'
+                WHERE i.chain_id = $1 AND i.status = 'confirmed'
+                  AND i.sweep_batch_id IS NULL
+                ORDER BY i.created_at, i.id
+                LIMIT $3
+                FOR UPDATE OF i SKIP LOCKED
+             )
+             UPDATE invoices AS i
+             SET sweep_batch_id = $2
+             FROM candidates AS c
+             WHERE i.id = c.id AND i.status = 'confirmed' AND i.sweep_batch_id IS NULL
+             RETURNING i.id",
+        )
+        .bind(chain_id as i64)
+        .bind(batch_id)
+        .bind(limit.min(MAX_BATCH_SIZE) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows.into_iter().map(|row| row.get("id")).collect())
+    }
+
     /// Persist an invoice with its resolved fee-terms snapshot. Idempotent
     /// per `(chain_id, order_id)` and, when a merchant key is supplied, per
     /// idempotency key (C10, global unique index under the single-token
@@ -431,26 +533,26 @@ impl PgStore {
                     .bind(&snapshot.order_id)
                     .execute(&self.pool)
                     .await;
-                    if attached.is_err() {
-                        if let Some((key_existing, stored_fingerprint)) =
-                            self.get_invoice_by_idempotency_key(key).await?
-                        {
-                            if key_existing.salt != existing.salt {
-                                return Ok(
-                                    match decide_idempotency(
-                                        stored_fingerprint.as_deref(),
-                                        fingerprint,
-                                    ) {
-                                        IdempotencyDecision::Replay => Ok((key_existing, true)),
-                                        _ => Err(
-                                            "Idempotency-Key already used with a different payload"
-                                                .to_string(),
-                                        ),
-                                    },
-                                );
-                            }
-                        }
+                    if matches!(&attached, Ok(result) if result.rows_affected() == 1) {
+                        return Ok(Ok((existing, true)));
                     }
+
+                    if let Some((key_existing, stored_fingerprint)) =
+                        self.get_invoice_by_idempotency_key(key).await?
+                    {
+                        return Ok(
+                            match decide_idempotency(stored_fingerprint.as_deref(), fingerprint) {
+                                IdempotencyDecision::Replay => Ok((key_existing, true)),
+                                _ => Err("Idempotency-Key already used with a different payload"
+                                    .to_string()),
+                            },
+                        );
+                    }
+                    attached?;
+                    return Ok(Err(
+                        "Idempotency-Key could not be associated with the existing invoice"
+                            .to_string(),
+                    ));
                 }
                 Ok(Ok((existing, idempotency.is_some())))
             }
