@@ -165,7 +165,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `--env`/`--var`/`--config` overrides that would bypass it, and the gate
   rejects placeholder D1 ids and all-zero factories. Live deploy proof
   still needs Sohail's Cloudflare credentials, real D1 id and deployed
-  testnet factories, so C7 stays `[OPEN]` → `ci_wrangler_binding_probe`
+  testnet factories, so C7 stays open → `ci_wrangler_binding_probe`
 
 ### C8. Auth separation and rate limiting `[OPEN]`
 - **Requires:** `C8.R1`: `API_AUTH_TOKEN` never defaults to the admin token;

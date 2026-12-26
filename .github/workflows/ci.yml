@@ -69,6 +69,8 @@ jobs:
           grep -q 'flat_fee_usd_micros' migrations/0003_invoice_fee_terms.sql
           python3 scripts/verify_wrangler_config.py --self-test
           python3 scripts/verify_wrangler_config.py
+          grep -q 'verify_wrangler_config.py" --deploy-profile' scripts/deploy_worker.sh
+          grep -q -- '--env' scripts/deploy_worker.sh
 
       - name: ci_d1_migration_integrity_probe
         run: |
