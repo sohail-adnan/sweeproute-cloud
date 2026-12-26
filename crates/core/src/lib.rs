@@ -274,6 +274,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verified_init_code_hash_matches_contracts_25_combined_pin() {
+        // DO NOT MERGE until sweeproute-contracts#25 lands: this is the
+        // combined #20+#25 hash from contracts PR #25 head 1da9496. If
+        // contracts #27 also lands, re-derive once before merging.
+        assert_eq!(
+            VERIFIED_INIT_CODE_HASH,
+            "0x767bdd18ac3ec41d8e9b6ad29594333b1b5079f4241c1b74bc7084e6bd5d36e8"
+        );
+    }
+
+    #[test]
     fn small_deposit_is_marked_unsweepable_never_seized() {
         let q = quote_split(&SplitRequest {
             chain_id: 8453,
