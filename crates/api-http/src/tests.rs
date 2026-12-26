@@ -1088,10 +1088,18 @@ async fn router_times_out_slow_store_requests() {
                 .header("authorization", "Bearer api-secret")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    serde_json::to_vec(&PredictReq {
-                        chain_id: CHAIN,
-                        terms: caller_terms("timeout-order"),
-                    })
+                    serde_json::to_vec(&json!({
+                        "chainId": CHAIN,
+                        "terms": {
+                            "recipient": RECIPIENT,
+                            "operatorCollector": OPERATOR,
+                            "orderId": "timeout-order",
+                            "flatFeeUsdMicros": 1_000_000,
+                            "platformFeeBps": 100,
+                            "operatorFeeBps": 0,
+                            "minGrossAmount": "50000000"
+                        }
+                    }))
                     .unwrap(),
                 ))
                 .unwrap(),
