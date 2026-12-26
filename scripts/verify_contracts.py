@@ -5,9 +5,9 @@ What this checker does (and does not) prove
 -------------------------------------------
 It checks, clause by clause, that every clause in CONTRACTS.md is mapped to a
 real, asserting Rust test (``#[test]`` / ``#[tokio::test]``) or a real named
-CI probe step, that no ``[OPEN]`` clause/section remains, and that no clause
-ID present in a base revision has been deleted or renamed without an
-owner-approved removal marker.  It does NOT prove that a named test actually
+CI probe step, that the Done gate has no ``[OPEN]`` clause/section remaining,
+and that no clause ID present in a base revision has been deleted or renamed
+without an owner-approved removal marker.  It does NOT prove that a named test actually
 asserts the semantics of its clause, and it never claims a "1:1 verified"
 mapping: name + real assertion is necessary, not sufficient.  Human/CI review
 of test bodies remains required.
@@ -19,9 +19,10 @@ Rules enforced
   ``-> `test_or_probe``` mapping FAILS.  Plain content bullets inside a
   numbered section that are neither metadata labels nor mapped also FAIL,
   so a clause cannot hide by dropping its arrow.
-* Any ``[OPEN]`` marker in a heading or clause bullet FAILS (exit 1) and is
-  listed.  ``--allow-open`` exists for local inspection only; if the CI
-  workflow invokes this checker with ``--allow-open`` that itself FAILS.
+* Any ``[OPEN]`` marker in a heading or clause bullet is listed; it fails
+  ``--gate done`` (exit 1), while ``--gate pr`` reports it without failing.
+  ``--allow-open`` exists for local inspection only; if the CI workflow
+  invokes this checker with ``--allow-open`` that itself FAILS.
 * Rust sources are scanned only under ``crates/``, ``src/``, ``tests/`` and
   ``adapters/`` (never ``target/`` or vendored trees), after stripping Rust
   comments and string/char literals.  Only ``#[test]`` / ``#[tokio::test]``
@@ -38,7 +39,8 @@ Rules enforced
   comment or echo substring does not count.
 * Clause deletion: clause IDs are compared with a base revision
   (``--base-ref <git-ref>``, ``--base-contracts <path>``, or ``HEAD~1`` when
-  available).  Removed/renamed IDs FAIL unless CONTRACTS.md carries an
+  available).  An explicitly empty, all-zero, invalid, or unreadable base ref
+  fails closed.  Removed/renamed IDs FAIL unless CONTRACTS.md carries an
   owner-approved marker, e.g. ``<!-- owner-approved-removal: C1.R1 -->``.
   When no base is available the report states that limit honestly instead
   of pretending deletion was checked.  An explicitly supplied base that
@@ -55,8 +57,10 @@ import argparse
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
+import tempfile
 
 SCAN_DIRS = ("crates", "src", "tests", "adapters")
 SKIP_PARTS = {"target", "vendor", "vendored", "node_modules", ".git"}
@@ -547,11 +551,16 @@ REF_RE_VALID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 
 def base_contracts_text(root, base_ref, base_contracts):
     """Return (text_or_None, description, explicit_bool)."""
-    if base_contracts:
+    if base_contracts is not None:
+        if not base_contracts:
+            raise InputError("--base-contracts must not be empty (failing closed)")
         return read_utf8(base_contracts), f"--base-contracts {base_contracts}", True
-    if base_ref:
+    if base_ref is not None:
+        if not base_ref:
+            raise InputError("--base-ref must not be empty (failing closed)")
         if re.fullmatch(r"0+", base_ref):
-            return None, "base ref is the all-zero SHA (no base revision)", True
+            raise InputError(
+                "--base-ref is the all-zero SHA; a comparable base is required")
         if not REF_RE_VALID.match(base_ref) or ".." in base_ref:
             raise InputError(f"refusing unsafe --base-ref value: {base_ref!r}")
         text = git_show_contracts(root, base_ref)
@@ -594,6 +603,368 @@ def git_show_contracts(root, ref):
 GATE_ID_RE = re.compile(r"\b(?:C\d+\.[A-Z]\d+|STD-\d+|CORE-\d+(?:\.[A-Z]\d+)?)\b")
 GATE_REF_RE = re.compile(r"`([A-Za-z][A-Za-z0-9_]+)`")
 GATE_SECTION_RE = re.compile(r"^#{2,3}\s+(C\d+|STD|CORE-\d+)\b(.*)$")
+YAML_KEY_RE = re.compile(
+    r"""^\s*(?:"(?P<double>(?:\\.|[^"])*)"|'(?P<single>(?:[^']|'')*)'|"""
+    r"""(?P<bare>[A-Za-z0-9_-]+))\s*:\s*(?P<value>.*)$""")
+
+
+def yaml_uncomment(line):
+    """Strip a YAML comment without treating # inside quoted strings as one."""
+    quote = None
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote == "'":
+            if char == "'" and i + 1 < len(line) and line[i + 1] == "'":
+                i += 2
+                continue
+            if char == "'":
+                quote = None
+        elif quote == '"':
+            if char == "\\":
+                i += 2
+                continue
+            if char == '"':
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
+
+
+def yaml_key_value(line):
+    match = YAML_KEY_RE.match(line)
+    if not match:
+        return None
+    key = match.group("double") or match.group("single") or match.group("bare")
+    if match.group("single") is not None:
+        key = key.replace("''", "'")
+    return len(line) - len(line.lstrip()), key, match.group("value").strip()
+
+
+def split_yaml_inline(value):
+    """Split a simple inline YAML mapping/list at top-level commas."""
+    parts, start, depth, quote, i = [], 0, 0, None, 0
+    while i < len(value):
+        char = value[i]
+        if quote:
+            if quote == '"' and char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                if quote == "'" and i + 1 < len(value) and value[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char in "[{(":
+            depth += 1
+        elif char in "]})":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(value[start:i].strip())
+            start = i + 1
+        i += 1
+    if value[start:].strip():
+        parts.append(value[start:].strip())
+    return parts
+
+
+def unquote_yaml(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+        if value.startswith("'"):
+            value = value.replace("''", "'")
+    return value
+
+
+def workflow_events(text):
+    """Return (event -> (inline value, child lines), error) for workflow `on`."""
+    lines = [yaml_uncomment(line) for line in text.splitlines()]
+    roots = [(i, yaml_key_value(line)) for i, line in enumerate(lines)]
+    roots = [(i, item) for i, item in roots
+             if item and item[0] == 0 and item[1] == "on"]
+    if len(roots) != 1:
+        return {}, "workflow must contain exactly one top-level on mapping"
+    start, (_, _, value) = roots[0]
+    events = {}
+    if value.startswith("{") and value.endswith("}"):
+        for part in split_yaml_inline(value[1:-1]):
+            parsed = yaml_key_value(part)
+            if not parsed:
+                return {}, "cannot parse inline workflow trigger mapping"
+            _, name, event_value = parsed
+            events[name] = (event_value, [])
+        return events, None
+    if value.startswith("[") and value.endswith("]"):
+        for name in split_yaml_inline(value[1:-1]):
+            events[unquote_yaml(name)] = ("", [])
+        return events, None
+    if value:
+        events[unquote_yaml(value)] = ("", [])
+        return events, None
+
+    end = start + 1
+    while end < len(lines):
+        if lines[end].strip() and len(lines[end]) == len(lines[end].lstrip()):
+            break
+        end += 1
+    body = list(enumerate(lines[start + 1:end], start + 1))
+    indents = [len(line) - len(line.lstrip()) for _, line in body if line.strip()]
+    if not indents:
+        return {}, "workflow on mapping is empty"
+    child_indent = min(indents)
+    events = {}
+    current = None
+    for _, line in body:
+        if not line.strip():
+            if current is not None:
+                events[current][1].append(line)
+            continue
+        indent = len(line) - len(line.lstrip())
+        parsed = yaml_key_value(line)
+        if indent == child_indent and parsed:
+            _, name, event_value = parsed
+            name = unquote_yaml(name)
+            events[name] = (event_value, [])
+            current = name
+        elif current is not None:
+            events[current][1].append(line)
+    if not events:
+        return {}, "cannot parse workflow on mapping"
+    return events, None
+
+
+def workflow_event_fields(event):
+    """Return immediate fields of an event mapping as key -> (value, items)."""
+    value, lines = event
+    fields = {}
+    if value.startswith("{") and value.endswith("}"):
+        for part in split_yaml_inline(value[1:-1]):
+            parsed = yaml_key_value(part)
+            if parsed:
+                _, key, field_value = parsed
+                fields[key] = (field_value, [])
+        return fields
+    nonempty = [line for line in lines if line.strip()]
+    if not nonempty:
+        return fields
+    indent = min(len(line) - len(line.lstrip()) for line in nonempty)
+    current = None
+    for line in lines:
+        if not line.strip():
+            continue
+        level = len(line) - len(line.lstrip())
+        parsed = yaml_key_value(line)
+        if level == indent and parsed:
+            _, key, field_value = parsed
+            fields[key] = (field_value, [])
+            current = key
+        elif current is not None:
+            fields[current][1].append(line)
+    return fields
+
+
+def workflow_named_steps(text):
+    lines = [yaml_uncomment(line) for line in text.splitlines()]
+    steps = []
+    i = 0
+    while i < len(lines):
+        dash = re.match(r"^(\s*)-\s+(.*)$", lines[i])
+        parsed = yaml_key_value("  " + dash.group(2)) if dash else None
+        if not dash or not parsed or parsed[1] != "name":
+            i += 1
+            continue
+        indent = len(dash.group(1))
+        name = unquote_yaml(parsed[2])
+        start = i + 1
+        end = start
+        while end < len(lines):
+            if lines[end].strip() and len(lines[end]) - len(lines[end].lstrip()) <= indent:
+                break
+            end += 1
+        steps.append((name, lines[start:end], i))
+        i = end
+    return steps
+
+
+def workflow_run_commands(lines):
+    """Return tokenized, standalone commands from YAML run scalars."""
+    commands = []
+    i = 0
+    while i < len(lines):
+        parsed = yaml_key_value(lines[i])
+        if not parsed or parsed[1] != "run":
+            i += 1
+            continue
+        indent, _, value = parsed
+        i += 1
+        if value in ("|", "|-", "|+", ">", ">-", ">+"):
+            body = []
+            while i < len(lines):
+                line = lines[i]
+                if line.strip() and len(line) - len(line.lstrip()) <= indent:
+                    break
+                body.append(yaml_uncomment(line).strip())
+                i += 1
+        else:
+            body = [unquote_yaml(value)]
+        for line in body:
+            if not line or line.startswith("#"):
+                continue
+            try:
+                commands.append(shlex.split(line, comments=True))
+            except ValueError:
+                continue
+    return commands
+
+
+def has_gate_command(commands, gate):
+    for command in commands:
+        if len(command) < 5 or command[:2] != [
+                "python3", "scripts/verify_contracts.py"]:
+            continue
+        if any(token in (";", "&&", "||", "|", ">", "<", "`")
+               for token in command):
+            continue
+        if "--allow-open" in command:
+            continue
+        gates = [i for i, token in enumerate(command) if token == "--gate"]
+        bases = [i for i, token in enumerate(command) if token == "--base-ref"]
+        if len(gates) != 1 or gates[0] + 1 >= len(command):
+            continue
+        if command[gates[0] + 1] != gate or len(bases) != 1:
+            continue
+        if bases[0] + 1 >= len(command) or not command[bases[0] + 1]:
+            continue
+        if re.fullmatch(r"0+", command[bases[0] + 1]):
+            continue
+        return True
+    return False
+
+
+def has_self_test_command(commands):
+    return any(
+        len(command) == 3
+        and command[:2] == ["python3", "scripts/verify_contracts.py"]
+        and command[2] == "--self-test"
+        for command in commands)
+
+
+def workflow_gate_step_failure(text, step_name, gate, workflow_name):
+    steps = [step for step in workflow_named_steps(text) if step[0] == step_name]
+    if len(steps) != 1:
+        return f"{workflow_name} must contain exactly one {step_name} step"
+    _, block, step_index = steps[0]
+    for line in block:
+        parsed = yaml_key_value(line)
+        if parsed and parsed[1] == "if":
+            return f"{workflow_name} {step_name} step is conditional"
+        if parsed and parsed[1] == "continue-on-error":
+            return f"{workflow_name} {step_name} step masks failure"
+    commands = workflow_run_commands(block)
+    if not has_gate_command(commands, gate):
+        return (f"{workflow_name} {step_name} step does not execute an "
+                f"unmasked --gate {gate} verifier command")
+    if not has_self_test_command(commands):
+        return f"{workflow_name} {step_name} step does not execute --self-test"
+
+    lines = [yaml_uncomment(line) for line in text.splitlines()]
+    jobs_index = next((i for i, line in enumerate(lines)
+                       if (parsed := yaml_key_value(line))
+                       and parsed[0] == 0 and parsed[1] == "jobs"), None)
+    if jobs_index is not None:
+        jobs_end = next(
+            (i for i in range(jobs_index + 1, len(lines))
+             if (parsed := yaml_key_value(lines[i])) and parsed[0] == 0),
+            len(lines))
+        job_keys = [(i, yaml_key_value(lines[i])) for i in
+                    range(jobs_index + 1, min(step_index, jobs_end))]
+        job_indents = [parsed[0] for _, parsed in job_keys if parsed]
+        job_indent = min(job_indents) if job_indents else None
+        job_index = next((i for i, parsed in reversed(job_keys)
+                          if parsed and parsed[0] == job_indent), None)
+        if job_index is not None:
+            job_end = next(
+                (i for i in range(job_index + 1, jobs_end)
+                 if (parsed := yaml_key_value(lines[i]))
+                 and parsed[0] == job_indent),
+                jobs_end)
+            field_indents = [
+                parsed[0] for line in lines[job_index + 1:job_end]
+                if (parsed := yaml_key_value(line))
+                and parsed[0] > job_indent]
+            field_indent = min(field_indents) if field_indents else None
+            for line in lines[job_index + 1:job_end]:
+                parsed = yaml_key_value(line)
+                if parsed and parsed[0] == field_indent:
+                    if parsed[1] == "if":
+                        return f"{workflow_name} verifier job is conditional"
+                    if parsed[1] == "continue-on-error":
+                        return f"{workflow_name} verifier job masks failure"
+    return None
+
+
+def workflow_push_is_main_only(push_event):
+    fields = workflow_event_fields(push_event)
+    if "branches-ignore" in fields or "branches" not in fields:
+        return False
+    value, items = fields["branches"]
+    if value.startswith("[") and value.endswith("]"):
+        branches = [unquote_yaml(item) for item in split_yaml_inline(value[1:-1])]
+    elif not value:
+        branches = []
+        for line in items:
+            match = re.match(r"^\s*-\s*(.*?)\s*$", line)
+            if not match:
+                return False
+            branches.append(unquote_yaml(match.group(1)))
+    else:
+        return False
+    return branches == ["main"]
+
+
+def gate_workflow_failures_text(ci, done):
+    """Check effective workflow events and verifier commands, ignoring comments."""
+    failures = []
+    ci_events, ci_error = workflow_events(ci)
+    done_events, done_error = workflow_events(done)
+    if ci_error:
+        failures.append(f"ci.yml {ci_error}")
+    elif "pull_request" not in ci_events:
+        failures.append("ci.yml lacks a pull_request trigger for the required PR gate")
+    if not ci_error:
+        failure = workflow_gate_step_failure(
+            ci, "ci_verify_contract_clauses", "pr", "ci.yml")
+        if failure:
+            failures.append(failure)
+
+    if done_error:
+        failures.append(f"done-gate.yml {done_error}")
+        return failures
+    if "pull_request" in done_events or "pull_request_target" in done_events:
+        failures.append(
+            "done-gate.yml has a pull-request trigger (must not block PR merge)")
+    if "push" not in done_events or not workflow_push_is_main_only(done_events["push"]):
+        failures.append("done-gate.yml push trigger is not restricted to main")
+    if "schedule" not in done_events or "workflow_dispatch" not in done_events:
+        failures.append("done-gate.yml lacks schedule/workflow_dispatch triggers")
+    failure = workflow_gate_step_failure(
+        done, "done_gate_verify_contracts", "done", "done-gate.yml")
+    if failure:
+        failures.append(failure)
+    done_commands = [command for _, block, _ in workflow_named_steps(done)
+                     for command in workflow_run_commands(block)]
+    if any("--gate" in command and i + 1 < len(command) and
+           command[i + 1] == "pr"
+           for command in done_commands
+           for i, token in enumerate(command)):
+        failures.append("done-gate.yml also invokes the PR gate")
+    return failures
 
 
 def gate_clause_map(text):
@@ -678,46 +1049,21 @@ def gate_open_fails(open_count, gate):
     return gate == "done" and open_count > 0
 
 
+def gate_open_failures(open_markers, gate):
+    if not gate_open_fails(len(open_markers), gate):
+        return []
+    return [f"[OPEN] remains: {marker}" for marker in open_markers]
+
+
 def gate_workflow_failures(root):
-    """The split itself is gated: PR CI must run the PR gate; the Done gate
-    must exist, run the done gate, and never trigger on pull_request."""
-    failures = []
+    """The split itself is gated by effective workflow triggers and commands."""
     wf = pathlib.Path(root) / ".github" / "workflows"
     ci_path, done_path = wf / "ci.yml", wf / "done-gate.yml"
-    ci = ci_path.read_text(encoding="utf-8") if ci_path.is_file() else ""
-    if not re.search(r"(?m)^\s*(?:-\s+)?(?:run:\s*)?python3\s+scripts/verify_contracts\.py[^\n]*--gate pr\b", ci):
-        failures.append("ci.yml does not run verify_contracts.py --gate pr (PR gate missing)")
-    if "--allow-open" in ci:
-        failures.append("ci.yml invokes verify_contracts.py with --allow-open (forbidden)")
     if not done_path.is_file():
-        failures.append(".github/workflows/done-gate.yml missing (Done gate deleted = weakening)")
-        return failures
-    done = done_path.read_text(encoding="utf-8")
-    if re.search(r"\bpull_request(_target)?\b", done):
-        failures.append("done-gate.yml mentions a pull-request trigger (must not block PR merge)")
-    if not re.search(r"(?m)^\s*push\s*:|^on:.*\bpush\b", done):
-        failures.append("done-gate.yml lacks a push trigger")
-    push_m = re.search(r"(?m)^\s*push\s*:(.*)$", done)
-    push_block = done[push_m.start():push_m.start() + 300] if push_m else ""
-    if not re.search(r"branches:\s*(\[\s*main\s*\]|\n\s*-\s*main\b)", push_block):
-        failures.append("done-gate.yml push trigger is not restricted to main")
-    if not re.search(r"(?m)^\s*(?:-\s+)?(?:run:\s*)?python3\s+scripts/verify_contracts\.py[^\n]*--gate done\b", done) or "--gate pr" in done or "--allow-open" in done:
-        failures.append("done-gate.yml does not run verify_contracts.py --gate done exclusively")
-    if "workflow_dispatch" not in done or "schedule" not in done:
-        failures.append("done-gate.yml lacks schedule/workflow_dispatch triggers")
-    return failures
-
-
-def gate_base_text(root, base_ref):
-    ref = base_ref or "HEAD~1"
-    if not ref or set(ref) == {"0"}:
-        return None
-    try:
-        proc = subprocess.run(["git", "-C", str(root), "show", f"{ref}:CONTRACTS.md"],
-                              capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return proc.stdout.decode("utf-8", "replace") if proc.returncode == 0 else None
+        return [".github/workflows/done-gate.yml missing (Done gate deleted = weakening)"]
+    ci = read_utf8(ci_path) if ci_path.is_file() else ""
+    done = read_utf8(done_path)
+    return gate_workflow_failures_text(ci, done)
 
 
 def gate_self_test():
@@ -728,11 +1074,15 @@ def gate_self_test():
             "### C2. Unfinished thing `[OPEN]`\n"
             "- **Ensures:** `C2.E1`: the unfinished thing works end to end "
             "→ `test_unfinished`\n")
+    fixture_opens = parse_contracts(base)["open_markers"]
     checks = []
     checks.append(("pr gate passes with OPEN present",
-                   not gate_open_fails(1, "pr") and gate_regressions(base, base) == []))
-    checks.append(("done gate fails with OPEN present", gate_open_fails(1, "done")))
-    checks.append(("done gate passes with no OPEN", not gate_open_fails(0, "done")))
+                   not gate_open_failures(fixture_opens, "pr")
+                   and gate_regressions(base, base) == []))
+    checks.append(("done gate fails with OPEN present",
+                   bool(gate_open_failures(fixture_opens, "done"))))
+    checks.append(("done gate passes with no OPEN",
+                   not gate_open_failures([], "done")))
     checks.append(("weakening: proof ref dropped fails",
                    bool(gate_regressions(base, base.replace(", `ci_widget_probe`", "")))))
     checks.append(("weakening: clause deleted fails",
@@ -744,17 +1094,147 @@ def gate_self_test():
     checks.append(("regression: closed section reopened fails",
                    bool(gate_regressions(base, base.replace("### C1. Closed thing",
                                                             "### C1. Closed thing `[OPEN]`")))))
+    checks.append(("regression: closed clause reopened fails",
+                   bool(gate_regressions(
+                       base, base.replace("C1.E1`: the widget", "C1.E1`: [OPEN] the widget")))))
     checks.append(("orphan clause fixture is rejected as orphan",
                    gate_orphan_ids("- **Ensures:** `C9.E1`: no proof named here at all\n") == ["C9.E1"]
                    and gate_orphan_ids(base) == []))
+    noop_probes, rejected_noop_probes = parse_ci_probes(
+        "- name: ci_orphan_probe\n  run: echo only\n")
+    checks.append(("trivial proof probe fixture is rejected",
+                   "ci_orphan_probe" not in noop_probes
+                   and "ci_orphan_probe" in rejected_noop_probes))
+
+    valid_ci = (
+        "on: {pull_request: {}}\n"
+        "jobs:\n"
+        "  verify:\n"
+        "    steps:\n"
+        "      - name: ci_verify_contract_clauses\n"
+        "        run: |\n"
+        "          python3 scripts/verify_contracts.py --self-test\n"
+        "          python3 scripts/verify_contracts.py --gate pr --base-ref origin/main\n")
+    valid_done = (
+        "on:\n"
+        "  push:\n"
+        "    branches: [main]\n"
+        "  schedule:\n"
+        "    - cron: '17 3 * * *'\n"
+        "  workflow_dispatch:\n"
+        "jobs:\n"
+        "  done:\n"
+        "    steps:\n"
+        "      - name: done_gate_verify_contracts\n"
+        "        run: |\n"
+        "          python3 scripts/verify_contracts.py --self-test\n"
+        "          python3 scripts/verify_contracts.py --gate done --base-ref HEAD~1\n")
+    checks.append(("valid workflow fixture enforces both gate commands",
+                   gate_workflow_failures_text(valid_ci, valid_done) == []))
+    checks.append(("workflow comments do not act as triggers",
+                   gate_workflow_failures_text(
+                       valid_ci, valid_done + "# pull_request_target is forbidden\n") == []))
+    with tempfile.TemporaryDirectory() as temp_root:
+        workflow_dir = pathlib.Path(temp_root) / ".github" / "workflows"
+        workflow_dir.mkdir(parents=True)
+        (workflow_dir / "ci.yml").write_text(valid_ci, encoding="utf-8")
+        missing_done = gate_workflow_failures(temp_root)
+    checks.append(("missing Done workflow fixture is rejected",
+                   any("done-gate.yml missing" in failure for failure in missing_done)))
+    inline_done = (
+        "'on': {'push': {branches: ['main']}, "
+        "'schedule': [{cron: '17 3 * * *'}], 'workflow_dispatch': null}\n"
+        + valid_done[valid_done.index("jobs:"):]
+    )
+    checks.append(("quoted inline workflow trigger keys are parsed",
+                   gate_workflow_failures_text(valid_ci, inline_done) == []))
+    pull_request_done = inline_done.replace(
+        "'workflow_dispatch': null}",
+        "'workflow_dispatch': null, 'pull_request_target': {}}")
+    checks.append(("quoted inline pull_request_target trigger is rejected",
+                   any("pull-request trigger" in failure for failure in
+                       gate_workflow_failures_text(valid_ci, pull_request_done))))
+    checks.append(("inline pull_request trigger is required in CI",
+                   any("pull_request trigger" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci.replace("pull_request: {}", "push: {}"),
+                           valid_done))))
+    checks.append(("Done push must be main-only",
+                   any("restricted to main" in failure for failure in
+                       gate_workflow_failures_text(valid_ci,
+                           valid_done.replace("[main]", "[develop]")))))
+    checks.append(("masked Done verifier command is rejected",
+                   any("unmasked --gate done" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci, valid_done.replace("--gate done", "--gate done || true")))))
+    checks.append(("commented-out verifier command is rejected",
+                   any("unmasked --gate done" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci,
+                           valid_done.replace(
+                               "          python3 scripts/verify_contracts.py --gate done --base-ref HEAD~1",
+                               "          # python3 scripts/verify_contracts.py --gate done")))))
+    checks.append(("verifier command without base ref is rejected",
+                   any("unmasked --gate pr" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci.replace(" --base-ref origin/main", ""),
+                           valid_done))))
+    checks.append(("conditional verifier job is rejected",
+                   any("verifier job is conditional" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci.replace("  verify:\n", "  verify:\n    if: false\n"),
+                           valid_done))))
+    checks.append(("late failure-masked verifier job is rejected",
+                   any("verifier job masks failure" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci,
+                           valid_done + "    continue-on-error: true\n"))))
+    checks.append(("failure-masked verifier step is rejected",
+                   any("masks failure" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci,
+                           valid_done.replace(
+                               "      - name: done_gate_verify_contracts\n",
+                               "      - name: done_gate_verify_contracts\n"
+                               "        continue-on-error: true\n")))))
+    checks.append(("missing CI self-test invocation is rejected",
+                   any("does not execute --self-test" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci.replace(
+                               "          python3 scripts/verify_contracts.py --self-test\n", ""),
+                           valid_done))))
+    checks.append(("missing Done self-test invocation is rejected",
+                   any("does not execute --self-test" in failure for failure in
+                       gate_workflow_failures_text(
+                           valid_ci,
+                           valid_done.replace(
+                               "          python3 scripts/verify_contracts.py --self-test\n", "")))))
+    empty_base_rejected = False
+    zero_base_rejected = False
+    invalid_base_rejected = False
+    for ref in ("", "0" * 40, "invalid ref"):
+        try:
+            base_contracts_text(pathlib.Path("."), ref, None)
+        except InputError:
+            if ref:
+                if set(ref) == {"0"}:
+                    zero_base_rejected = True
+                else:
+                    invalid_base_rejected = True
+            else:
+                empty_base_rejected = True
+    checks.append(("explicit empty base ref fails closed", empty_base_rejected))
+    checks.append(("all-zero base ref fails closed", zero_base_rejected))
+    checks.append(("invalid base ref fails closed", invalid_base_rejected))
+
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(f"  self-test {'ok' if ok else 'FAIL'}: {name}")
     if failed:
         print(f"FAIL: verify_contracts self-test: {failed}", file=sys.stderr)
         return 1
-    print("verify_contracts self-test OK: PR gate green-able with OPEN, "
-          "Done gate red with OPEN, weakening/regression/orphan fixtures fail.")
+    print("verify_contracts self-test OK: gate split, weakening/regression/"
+          "orphan, workflow, and base-ref fixtures pass.")
     return 0
 
 
@@ -858,11 +1338,10 @@ def main(argv=None):
             ok_clauses += 1
             report_lines.append(f"  ok   {label} -> {', '.join(clause['refs'])}")
 
-    # [OPEN] markers fail (unless local --allow-open).
+    # [OPEN] markers fail on Done (unless local --allow-open).
     open_markers = parsed["open_markers"]
-    if open_markers and not args.allow_open and gate_open_fails(len(open_markers), args.gate):
-        for marker in open_markers:
-            failures.append(f"[OPEN] remains: {marker}")
+    if not args.allow_open:
+        failures.extend(gate_open_failures(open_markers, args.gate))
 
     # Clause deletion vs base.
     deleted = []
@@ -912,10 +1391,10 @@ def main(argv=None):
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("\nOK: every clause is mapped to a counted test/probe, no [OPEN] "
-          "marker remains, and no unapproved clause deletion was found "
-          "against the stated base. (Semantic assertion quality still "
-          "requires review; see module docstring.)")
+    print("\nOK: every clause is mapped to a counted test/probe and no "
+          "unapproved clause deletion was found against the stated base. "
+          "(Semantic assertion quality still requires review; see module "
+          "docstring.)")
     return 0
 
 
