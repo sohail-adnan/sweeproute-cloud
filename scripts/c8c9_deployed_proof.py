@@ -26,6 +26,9 @@ BASE = os.environ.get(
 
 def status(path: str, token: str | None) -> int:
     req = urllib.request.Request(BASE + path, method="GET")
+    # Cloudflare edge returns 403 to the default Python-urllib agent
+    # (proof run 52002169871: all cases 403); identify honestly.
+    req.add_header("User-Agent", "Mozilla/5.0 (compatible; SweepRouteProof/1.0)")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
