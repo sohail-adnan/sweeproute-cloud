@@ -2,6 +2,7 @@
 //! invoice fee-terms snapshots. Zero custody keys.
 
 use serde::Deserialize;
+use sweeproute_core::FeePolicyConfig;
 use sweeproute_fee_terms::{fee_policy_from_storage, PersistedInvoiceTerms};
 use worker::Env;
 
