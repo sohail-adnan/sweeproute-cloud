@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use sweeproute_core::{CoreError, FeePolicyConfig};
-use time::OffsetDateTime;
 use sweeproute_fee_terms::{decide_invoice_creation, InvoiceCreateDecision, PersistedInvoiceTerms};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -348,7 +348,7 @@ impl PgStore {
         .bind(&snapshot.recipient)
         .bind(&snapshot.operator_collector)
         .bind(&snapshot.token_address)
-        .bind(snapshot.token_decimals as i16)
+        .bind(i16::from(snapshot.token_decimals))
         .bind(&snapshot.min_gross_amount)
         .bind(snapshot.flat_fee_usd_micros as i32)
         .bind(snapshot.platform_fee_bps as i16)

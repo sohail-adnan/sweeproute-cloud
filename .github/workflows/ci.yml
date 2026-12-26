@@ -61,9 +61,9 @@ jobs:
           grep -q 'event(scheduled)' adapters/cloudflare-worker/src/lib.rs
           test -f adapters/cloudflare-worker/migrations/0002_d1_payment_plane.sql
           test -f adapters/cloudflare-worker/migrations/0003_d1_invoice_fee_terms.sql
-          grep -q 'FROM fee_policies' adapters/cloudflare-worker/src/lib.rs
+          grep -rq 'FROM fee_policies' adapters/cloudflare-worker/src/
           grep -q 'sweeproute_fee_terms' adapters/cloudflare-worker/src/lib.rs
-          grep -q 'sweeproute_fee_terms' crates/api-http/src/lib.rs
+          grep -rq 'sweeproute_fee_terms' crates/api-http/src/
           grep -q 'flat_fee_usd_micros' adapters/cloudflare-worker/migrations/0003_d1_invoice_fee_terms.sql
           grep -q 'flat_fee_usd_micros' migrations/0003_invoice_fee_terms.sql
 

@@ -10,3 +10,6 @@ serde.workspace = true
 serde_json.workspace = true
 sweeproute-core = { path = "../core" }
 sweeproute-evm = { path = "../evm" }
+
+[lints]
+workspace = true

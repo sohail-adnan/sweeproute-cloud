@@ -2,11 +2,11 @@ use serde_json::{json, Value};
 use sweeproute_core::{
     payment_plane::validate_calldata_guard, quote_split, FeePolicyConfig, SplitRequest,
 };
-use sweeproute_evm::{encode_sweep, encode_sweep_many, format_eip55, parse_address, SweepItemRaw, ZERO_ADDRESS};
-
-use crate::{
-    resolve_fee_terms, BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms,
+use sweeproute_evm::{
+    encode_sweep, encode_sweep_many, format_eip55, parse_address, SweepItemRaw, ZERO_ADDRESS,
 };
+
+use crate::{resolve_fee_terms, BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms};
 
 fn quote_for(chain_id: u64, built: &BuiltTerms) -> Result<sweeproute_core::SplitQuote, String> {
     quote_split(&SplitRequest {
@@ -28,7 +28,13 @@ pub fn ensure_invoice_sweepable(chain_id: u64, built: &BuiltTerms) -> Result<(),
 }
 
 fn fee_terms_json(resolved: &ResolvedFeeTerms) -> Value {
-    serde_json::to_value(resolved).expect("ResolvedFeeTerms always serializes")
+    json!({
+        "flatFeeUsdMicros": resolved.flat_fee_usd_micros,
+        "platformFeeBps": resolved.platform_fee_bps,
+        "operatorFeeBps": resolved.operator_fee_bps,
+        "policyEpoch": resolved.policy_epoch,
+        "policySource": resolved.policy_source,
+    })
 }
 
 pub fn predict_response(chain_id: u64, factory: &[u8; 20], built: &BuiltTerms) -> Value {
@@ -137,12 +143,12 @@ pub fn fee_preview_response(
     stored: Option<FeePolicyConfig>,
 ) -> Result<Value, String> {
     let operator = parse_address(operator_collector)?;
-    let _recipient = parse_address(recipient)?;
+    let recipient_addr = parse_address(recipient)?;
     let resolved = resolve_fee_terms(
         stored,
         chain_id,
         &format_eip55(&operator),
-        &format_eip55(&_recipient),
+        &format_eip55(&recipient_addr),
     )?;
     let quote = quote_split(&SplitRequest {
         chain_id,
@@ -153,11 +159,10 @@ pub fn fee_preview_response(
         operator_fee_bps: resolved.operator_fee_bps,
     })
     .map_err(|e| e.to_string())?;
-    let mut value = serde_json::to_value(&quote).expect("SplitQuote always serializes");
+    let mut value = serde_json::to_value(&quote).map_err(|e| e.to_string())?;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("policyEpoch".to_string(), json!(resolved.policy_epoch));
         obj.insert("feeTerms".to_string(), fee_terms_json(&resolved));
     }
     Ok(value)
 }
-
