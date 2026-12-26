@@ -347,7 +347,14 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   bps fee higher than the old floor quote) and zero-fee terms (flat 0
   and platform 0 bps, or an operator collector present with 0 operator
   bps) are unsweepable, never a successful zero-fee split; golden
-  vectors that divide exactly are unchanged. Consequence, claimed
+  vectors that divide exactly are unchanged. At this pin core also
+  computes the flat fee exactly up to 36 token decimals without
+  intermediate overflow, saturates `ceil_bps_fee` instead of
+  wrapping/panicking on adversarial bps, returns the zero quote for a
+  zero-amount `customer_pays` request, and its `RateLimiter` refuses
+  new keys fail-closed at 10,000 tracked keys (existing keys still
+  count, stale eviction at most once per window) — core issue #2
+  fixes. Consequence, claimed
   explicitly: the launch default (0 operator bps) no longer creates
   sweepable invoices naming an operator collector — those need a
   stored policy with operator bps above zero — and invoice creation
@@ -378,7 +385,9 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `.github/workflows/ci.yml`
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
-  (`6973276c08514d70d8dd02615e8b47ff5c1e1c23` at adoption; core `main`
+  (`cc2d87caf95ee239d817da146a20d73dc539a291`, paired bump from
+  `6973276c08514d70d8dd02615e8b47ff5c1e1c23` with the matching node PR
+  at the identical rev; core `main`
   may move ahead, the pin moves only in a coordinated node+cloud bump
   in paired PRs (core review PASS at this pin), never one side alone,
   never a floating branch, and a rev skew is a red build → `ci_shared_core_consumption_probe`

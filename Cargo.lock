@@ -1833,7 +1833,7 @@ dependencies = [
 [[package]]
 name = "sweeproute-core"
 version = "0.1.0"
-source = "git+https://github.com/sohail-adnan/sweeproute-core?rev=6973276c08514d70d8dd02615e8b47ff5c1e1c23#6973276c08514d70d8dd02615e8b47ff5c1e1c23"
+source = "git+https://github.com/sohail-adnan/sweeproute-core?rev=cc2d87caf95ee239d817da146a20d73dc539a291#cc2d87caf95ee239d817da146a20d73dc539a291"
 dependencies = [
  "hex",
  "hmac",

@@ -25,7 +25,7 @@ secrecy = "0.10"
 # name `sweeproute_core` for import stability, so the shared crate
 # needs a distinct extern name inside it. Exact rev pin, never a
 # floating branch: bump deliberately.
-sweeproute-shared-core = { package = "sweeproute-core", git = "https://github.com/sohail-adnan/sweeproute-core", rev = "6973276c08514d70d8dd02615e8b47ff5c1e1c23" }
+sweeproute-shared-core = { package = "sweeproute-core", git = "https://github.com/sohail-adnan/sweeproute-core", rev = "cc2d87caf95ee239d817da146a20d73dc539a291" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
