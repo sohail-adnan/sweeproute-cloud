@@ -119,8 +119,8 @@ pub(crate) async fn build_from_caller(
 ) -> Result<([u8; 20], BuiltTerms), ApiError> {
     let factory = resolve_factory(state, chain_id)?;
     let (token, decimals) = resolve_pinned_token(state, chain_id)?;
-    let (recipient, operator_collector) = parse_caller_addresses(caller)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let (recipient, operator_collector) =
+        parse_caller_addresses(caller).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     let stored = state
         .db
         .get_policy(
@@ -129,7 +129,7 @@ pub(crate) async fn build_from_caller(
             &format_eip55(&recipient),
         )
         .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let built = build_terms(
         chain_id,
         &factory,
@@ -139,6 +139,6 @@ pub(crate) async fn build_from_caller(
         caller,
         stored,
     )
-    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     Ok((factory, built))
 }
