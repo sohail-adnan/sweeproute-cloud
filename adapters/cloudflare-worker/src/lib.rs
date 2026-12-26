@@ -451,7 +451,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                                 )
                                 .await?
                                 {
-                                    return response;
+                                    return Ok(response);
                                 }
                             }
                             let mut value = invoice_response(&existing);
