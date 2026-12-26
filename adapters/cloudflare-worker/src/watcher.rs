@@ -44,15 +44,12 @@ pub(crate) async fn post_hmac_webhook(
     url: &str,
     delivery: &sweeproute_core::payment_plane::WebhookEvent,
 ) -> Result<()> {
-    // Reject obvious internal/metadata destinations inside Worker as well.
-    let lower = url.to_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://"))
-        || lower.contains("localhost")
-        || lower.contains("127.0.0.1")
-        || lower.contains("169.254.169.254")
-    {
-        return Err(Error::RustError("refusing unsafe webhook URL".to_string()));
-    }
+    // The one outbound webhook sender: strict shared SSRF validator,
+    // manual redirects, non-2xx is a failed delivery (never follow a
+    // redirect into an unvalidated destination).
+    let parsed = sweeproute_core::webhook_url::validate_webhook_url(url)
+        .map_err(|e| Error::RustError(format!("refusing unsafe webhook URL: {e}")))?;
+    let url = parsed.as_str();
     let headers = Headers::new();
     headers.set("Content-Type", "application/json")?;
     headers.set("X-SweepRoute-Signature", &delivery.signature_header)?;
@@ -60,9 +57,16 @@ pub(crate) async fn post_hmac_webhook(
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
+        .with_redirect(RequestRedirect::Manual)
         .with_body(Some(delivery.payload_json.clone().into()));
     let req = Request::new_with_init(url, &init)?;
-    let _ = Fetch::Request(req).send().await?;
+    let resp = Fetch::Request(req).send().await?;
+    let status = resp.status_code();
+    if !(200..300).contains(&status) {
+        return Err(Error::RustError(format!(
+            "webhook rejected or redirected (HTTP {status})"
+        )));
+    }
     Ok(())
 }
 

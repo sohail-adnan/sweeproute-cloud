@@ -55,3 +55,34 @@ pub(crate) fn governor_layer(
     };
     GovernorLayer::new(Arc::new(config))
 }
+
+/// Constant key: every request shares one global bucket.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GlobalKeyExtractor;
+
+impl KeyExtractor for GlobalKeyExtractor {
+    type Key = u64;
+
+    fn extract<T>(&self, _req: &Request<T>) -> Result<Self::Key, GovernorError> {
+        Ok(0)
+    }
+}
+
+/// Global governor: burst is 10x the per-key burst, replenishing one token
+/// every 50 ms (1,200/minute sustained at the production burst). This is
+/// the ceiling a rotating-fake-token flood hits even though each presented
+/// token would otherwise get its own per-key bucket.
+pub(crate) fn global_governor_layer(
+    per_key_burst: u32,
+) -> GovernorLayer<GlobalKeyExtractor, governor::middleware::NoOpMiddleware, axum::body::Body> {
+    let burst = per_key_burst.max(1).saturating_mul(10);
+    let mut builder = GovernorConfigBuilder::default().key_extractor(GlobalKeyExtractor);
+    builder.period(Duration::from_millis(50)).burst_size(burst);
+    let config = loop {
+        if let Some(config) = builder.finish() {
+            break config;
+        }
+        builder.period(Duration::from_millis(50)).burst_size(1);
+    };
+    GovernorLayer::new(Arc::new(config))
+}

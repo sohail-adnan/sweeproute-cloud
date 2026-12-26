@@ -318,6 +318,11 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             }
         }
 
+        (Method::Get, "/v1/sweeps") => match sweep_phase::list_sweeps(&env).await {
+            Ok(v) => ok_json(&env, &v),
+            Err(e) => err_json(&env, 500, format!("sweeps list failed: {e}")),
+        },
+
         (Method::Get, "/v1/invoices") => {
             let db = env.d1("DB")?;
             let stmt = db.prepare(&format!(
@@ -551,6 +556,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     }
 }
 
+mod sweep_phase;
 mod watcher;
 
 use watcher::{
@@ -562,6 +568,10 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(db) = env.d1("DB") else {
         return;
     };
+    // Exactly-once sweep phase runs even when no invoice is pending:
+    // confirmed invoices must sweep without waiting for new deposits.
+    let sweep_now_ts = (event.schedule() / 1000.0) as u64;
+    sweep_phase::run_sweep_phase(&env, &db, sweep_now_ts).await;
     let Ok(res) = db
         .prepare(
             "SELECT id, chain_id, deposit_address, token_address, expected_amount, \
@@ -576,9 +586,6 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let Ok(rows) = res.results::<ScheduledInvoiceRow>() else {
         return;
     };
-    if rows.is_empty() {
-        return;
-    }
 
     let mut by_chain: std::collections::BTreeMap<u64, Vec<ScheduledInvoiceRow>> =
         std::collections::BTreeMap::new();

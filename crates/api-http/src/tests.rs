@@ -802,4 +802,25 @@ async fn test_tower_governor_429_isolation_and_body_cap() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Rotating fake tokens cannot mint unlimited buckets: the global
+    // governor (10x per-key burst = 20 here) eventually returns 429 even
+    // though every presented token is distinct.
+    let flood_app = build_router(test_state_with_burst(Arc::new(FakeStore::default()), 2));
+    let mut saw_ok = false;
+    let mut saw_429 = false;
+    for i in 0..30 {
+        let resp = flood_app
+            .clone()
+            .oneshot(get_chains(&format!("Bearer {}-{}", "fake", i)))
+            .await
+            .unwrap();
+        saw_ok |= resp.status() != StatusCode::TOO_MANY_REQUESTS;
+        saw_429 |= resp.status() == StatusCode::TOO_MANY_REQUESTS;
+    }
+    assert!(
+        saw_ok,
+        "first rotating-token requests should pass the limiter"
+    );
+    assert!(saw_429, "global governor must bound rotating-token floods");
 }

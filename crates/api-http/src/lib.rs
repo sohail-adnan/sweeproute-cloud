@@ -93,10 +93,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/admin", get(admin_html))
         .route("/admin.css", get(admin_css))
         .route("/admin.js", get(admin_js))
-        // Innermost first: per-key governor, 64 KiB body cap, 30 s timeout.
+        // Innermost first: per-key governor, global governor (rotating-token
+        // flood ceiling), 64 KiB body cap, 30 s timeout.
         // Strict CORS stays outermost (below) so preflights are never
         // rate-limited or body-capped.
         .layer(rate_limit::governor_layer(state.rate_limit_burst))
+        .layer(rate_limit::global_governor_layer(state.rate_limit_burst))
         .layer(RequestBodyLimitLayer::new(64 * 1024))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

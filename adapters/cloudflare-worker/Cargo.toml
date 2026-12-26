@@ -15,6 +15,7 @@ worker = { workspace = true, features = ["d1"] }
 sweeproute-core = { path = "../../crates/core" }
 sweeproute-evm = { path = "../../crates/evm" }
 sweeproute-fee-terms = { path = "../../crates/fee-terms" }
+sweeproute-sweep = { path = "../../crates/sweep" }
 
 [lints]
 workspace = true

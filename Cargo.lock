@@ -1793,6 +1793,7 @@ dependencies = [
  "sweeproute-core",
  "sweeproute-evm",
  "sweeproute-fee-terms",
+ "sweeproute-sweep",
  "worker",
 ]
 
@@ -1819,6 +1820,7 @@ dependencies = [
  "serde",
  "sha2",
  "thiserror 2.0.24",
+ "url",
 ]
 
 [[package]]
@@ -1849,6 +1851,16 @@ dependencies = [
  "serde_json",
  "sweeproute-core",
  "sweeproute-evm",
+]
+
+[[package]]
+name = "sweeproute-sweep"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sweeproute-core",
+ "sweeproute-evm",
+ "tokio",
 ]
 
 [[package]]
