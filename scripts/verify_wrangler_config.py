@@ -3,7 +3,7 @@
 
 Modes:
 - default: structural template check (required top-level fields, active D1 binding DB, non-empty
-  cron trigger, verified INIT_CODE_HASH matching crates/core/src/lib.rs, all 4 RPC vars declared).
+  cron trigger, no INIT_CODE_HASH var (single-sourced from shared core, C12.R1), all 4 RPC vars declared).
 - --deploy-profile: strict pre-deploy gate invoked by scripts/deploy_worker.sh before wrangler deploy.
   Rejects placeholder/invalid D1 UUID, malformed or all-zero factories, missing/invalid/obfuscated-host
   HTTPS RPC and relayer URLs, secrets committed in [vars], and missing secret attestation: the NAMES
@@ -46,10 +46,17 @@ def require(cond: bool, msg: str) -> None:
 
 
 def load_verified_init_hash() -> str:
-    src = CORE_LIB_PATH.read_text()
-    m = re.search(r'VERIFIED_INIT_CODE_HASH:\s*&str\s*=\s*"(0x[0-9a-fA-F]{64})"', src)
+    """Hash pin is single-sourced from shared core (C12.R1): cloud carries
+    no literal except the golden assertion in crates/core/src/evm.rs.
+    Verify the facade re-export exists and return that assertion's value
+    only so self-test mutations can prove a mirrored var is rejected."""
+    lib = CORE_LIB_PATH.read_text()
+    if "pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH" not in lib:
+        raise RuntimeError("crates/core/src/lib.rs missing shared-core VERIFIED_INIT_CODE_HASH re-export")
+    evm = (ROOT / "crates/core/src/evm.rs").read_text()
+    m = re.search(r'VERIFIED_INIT_CODE_HASH,\s*"(0x[0-9a-fA-F]{64})"', evm)
     if not m:
-        raise RuntimeError("could not extract VERIFIED_INIT_CODE_HASH from crates/core/src/lib.rs")
+        raise RuntimeError("golden hash assertion missing in crates/core/src/evm.rs")
     return m.group(1).lower()
 
 
@@ -235,11 +242,11 @@ def check_config(text: str, deploy_profile: bool, verified_hash: str,
                     f"deploy-profile: secret {secret_name} not attested "
                     "(set it via `wrangler secret put` and attest names via SWEEPROUTE_ATTESTED_SECRETS)"
                 )
-    init_hash = v.get("INIT_CODE_HASH", "").strip() if isinstance(v.get("INIT_CODE_HASH"), str) else ""
-    if not HEX32_RE.match(init_hash):
-        errors.append(f"invalid INIT_CODE_HASH format: {init_hash!r}")
-    elif init_hash.lower() != verified_hash.lower():
-        errors.append(f"INIT_CODE_HASH mismatch: got {init_hash}, verified core hash is {verified_hash}")
+    if "INIT_CODE_HASH" in v:
+        errors.append(
+            "INIT_CODE_HASH must not be set in [vars]: the pin is single-sourced "
+            "from shared sweeproute-core (C12.R1), a mirrored literal is a second source"
+        )
 
     active_factories = 0
     for fac_key, rpc_key in FACTORY_RPC_PAIRS:
@@ -299,10 +306,10 @@ def self_test(verified_hash: str) -> None:
         "invalid factory address format" in "\n".join(check_config(bad_addr, False, verified_hash)),
         "missed invalid factory address",
     )
-    bad_hash = tmpl.replace(verified_hash, "0x" + "11" * 32)
+    bad_hash = tmpl.replace('RELAYER_URL = ""', f'INIT_CODE_HASH = "{verified_hash}"\nRELAYER_URL = ""')
     require(
-        "INIT_CODE_HASH mismatch" in "\n".join(check_config(bad_hash, False, verified_hash)),
-        "missed INIT_CODE_HASH mismatch",
+        "single-sourced" in "\n".join(check_config(bad_hash, False, verified_hash)),
+        "missed mirrored INIT_CODE_HASH var",
     )
     bad_cron = tmpl.replace('crons = ["*/5 * * * *"]', "crons = []")
     require(

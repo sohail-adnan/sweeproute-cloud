@@ -26,8 +26,9 @@ BASE_SEPOLIA_RPC_URL = ""
 BSC_RPC_URL = ""
 BSC_TESTNET_RPC_URL = ""
 
-# Verified from `forge test -vv --match-test test_GoldenVector_HardcodedRustParity` (Solc 0.8.24, paris, opt 200)
-INIT_CODE_HASH = "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072"
+# No INIT_CODE_HASH var: the init-code hash is single-sourced from shared
+# sweeproute-core (VERIFIED_INIT_CODE_HASH, CONTRACTS.md C12.R1/E2). Worker
+# code reads that constant; a mirrored literal here would be a second source.
 
 # Active Cloudflare D1 binding (replace database_id with output of `wrangler d1 create sweeproute-cloud`)
 [[d1_databases]]

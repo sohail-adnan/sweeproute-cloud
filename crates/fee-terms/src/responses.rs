@@ -1,9 +1,10 @@
 use serde_json::{json, Value};
+use sweeproute_core::evm::{
+    encode_sweep_calldata, encode_sweep_many_calldata, format_eip55, parse_address, SweepItem,
+    ZERO_ADDRESS,
+};
 use sweeproute_core::{
     payment_plane::validate_calldata_guard, quote_split, FeePolicyConfig, SplitRequest,
-};
-use sweeproute_evm::{
-    encode_sweep, encode_sweep_many, format_eip55, parse_address, SweepItemRaw, ZERO_ADDRESS,
 };
 
 use crate::{resolve_fee_terms, BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms};
@@ -98,7 +99,7 @@ pub fn calldata_sweep_response(
         "feeTerms": fee_terms_json(&built.resolved),
         "salt": built.snapshot.salt,
         "depositAddress": built.snapshot.deposit_address,
-        "data": encode_sweep(&SweepItemRaw { terms: built.terms.clone(), min_net_amount }),
+        "data": encode_sweep_calldata(&SweepItem { terms: built.terms, min_net_amount }),
         "custody": "none"
     }))
 }
@@ -113,8 +114,8 @@ pub fn calldata_sweep_many_response(
         let quote = quote_for(chain_id, built)?;
         validate_calldata_guard(&quote, built.terms.min_gross_amount, *min_net_amount)
             .map_err(|e| e.to_string())?;
-        raw_items.push(SweepItemRaw {
-            terms: built.terms.clone(),
+        raw_items.push(SweepItem {
+            terms: built.terms,
             min_net_amount: *min_net_amount,
         });
     }
@@ -128,7 +129,7 @@ pub fn calldata_sweep_many_response(
         "feeTerms": items.iter().map(|(b, _)| fee_terms_json(&b.resolved)).collect::<Vec<_>>(),
         "salts": items.iter().map(|(b, _)| b.snapshot.salt.clone()).collect::<Vec<_>>(),
         "depositAddresses": items.iter().map(|(b, _)| b.snapshot.deposit_address.clone()).collect::<Vec<_>>(),
-        "data": encode_sweep_many(&raw_items),
+        "data": encode_sweep_many_calldata(&raw_items),
         "custody": "none"
     }))
 }
@@ -142,8 +143,8 @@ pub fn fee_preview_response(
     recipient: &str,
     stored: Option<FeePolicyConfig>,
 ) -> Result<Value, String> {
-    let operator = parse_address(operator_collector)?;
-    let recipient_addr = parse_address(recipient)?;
+    let operator = parse_address(operator_collector).map_err(|e| e.to_string())?;
+    let recipient_addr = parse_address(recipient).map_err(|e| e.to_string())?;
     let resolved = resolve_fee_terms(
         stored,
         chain_id,

@@ -8,8 +8,7 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-sweeproute-core = { path = "../core" }
-sweeproute-evm = { path = "../evm" }
+sweeproute-core = { package = "sweeproute-cloud-core", path = "../core" }
 
 [lints]
 workspace = true

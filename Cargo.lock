@@ -1597,9 +1597,8 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
- "sweeproute-core",
+ "sweeproute-cloud-core",
  "sweeproute-db-postgres",
- "sweeproute-evm",
  "sweeproute-fee-terms",
  "tokio",
  "tower-http",
@@ -1611,11 +1610,22 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "sweeproute-core",
- "sweeproute-evm",
+ "sweeproute-cloud-core",
  "sweeproute-fee-terms",
  "sweeproute-sweep",
  "worker",
+]
+
+[[package]]
+name = "sweeproute-cloud-core"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "serde",
+ "sha2",
+ "sweeproute-core",
+ "thiserror",
 ]
 
 [[package]]
@@ -1624,9 +1634,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "sweeproute-api-http",
- "sweeproute-core",
+ "sweeproute-cloud-core",
  "sweeproute-db-postgres",
- "sweeproute-evm",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1635,12 +1644,15 @@ dependencies = [
 [[package]]
 name = "sweeproute-core"
 version = "0.1.0"
+source = "git+https://github.com/sohail-adnan/sweeproute-core?rev=6973276c08514d70d8dd02615e8b47ff5c1e1c23#6973276c08514d70d8dd02615e8b47ff5c1e1c23"
 dependencies = [
  "hex",
  "hmac",
  "serde",
  "sha2",
+ "subtle",
  "thiserror",
+ "tiny-keccak",
  "url",
 ]
 
@@ -1650,18 +1662,10 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "sqlx",
- "sweeproute-core",
+ "sweeproute-cloud-core",
  "sweeproute-fee-terms",
  "time",
  "uuid",
-]
-
-[[package]]
-name = "sweeproute-evm"
-version = "0.1.0"
-dependencies = [
- "hex",
- "tiny-keccak",
 ]
 
 [[package]]
@@ -1670,8 +1674,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "sweeproute-core",
- "sweeproute-evm",
+ "sweeproute-cloud-core",
 ]
 
 [[package]]
@@ -1679,8 +1682,7 @@ name = "sweeproute-sweep"
 version = "0.1.0"
 dependencies = [
  "serde",
- "sweeproute-core",
- "sweeproute-evm",
+ "sweeproute-cloud-core",
  "tokio",
 ]
 

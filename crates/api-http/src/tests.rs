@@ -7,12 +7,12 @@ use axum::{
     http::{HeaderMap, HeaderValue},
 };
 use serde_json::json;
+use sweeproute_core::evm::{parse_address, parse_bytes32};
 use sweeproute_core::{
     CoreError, FeePolicyConfig, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
     MAX_PLATFORM_FLAT_USD_MICROS,
 };
 use sweeproute_db_postgres::{AuditLogRecord, FactoryDeploymentRecord, OperatorRecord};
-use sweeproute_evm::{parse_address, parse_bytes32};
 use sweeproute_fee_terms::{
     build_terms, calldata_sweep_response, decide_invoice_creation, invoice_response,
     predict_response, CallerTerms, InvoiceCreateDecision, PersistedInvoiceTerms, PredictReq,
@@ -471,8 +471,13 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
     assert_eq!(store.invoices.lock().unwrap().len(), 1);
 
     // Same order with a different recipient is a conflict, not a rewrite.
+    // Operator removed so the proposed (default-policy) terms stay
+    // sweepable: with an operator collector and the default 0 operator
+    // bps they would be zero-fee unsweepable (C12.E4) and refused 400
+    // before the identity-conflict decision is reached.
     let mut conflicting = caller_terms("ord-iso-1");
     conflicting.recipient = "0x000000000000000000000000000000000000B002".to_string();
+    conflicting.operator_collector = None;
     let err = create_invoice(
         State(state.clone()),
         api_auth(),
@@ -530,12 +535,30 @@ async fn test_axum_invoice_policy_change_isolation_end_to_end() {
 async fn test_axum_no_policy_default_predict_invoice_calldata() {
     let store = Arc::new(FakeStore::default());
     let state = test_state(store);
+    // C12.E4 zero-fee consequence: the launch default has 0 operator
+    // bps, so an invoice naming an operator collector is unsweepable
+    // under the default and refused; a stored policy with operator
+    // bps > 0 is required for operator invoices. Predict still quotes.
+    let err = create_invoice(
+        State(state.clone()),
+        api_auth(),
+        Json(PredictReq {
+            chain_id: CHAIN,
+            terms: caller_terms("ord-def-operator"),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    // Without an operator collector the default terms sweep as before.
+    let mut default_terms = caller_terms("ord-def-1");
+    default_terms.operator_collector = None;
     let predict = predict(
         State(state.clone()),
         api_auth(),
         Json(PredictReq {
             chain_id: CHAIN,
-            terms: caller_terms("ord-def-1"),
+            terms: default_terms.clone(),
         }),
     )
     .await
@@ -552,7 +575,7 @@ async fn test_axum_no_policy_default_predict_invoice_calldata() {
         api_auth(),
         Json(PredictReq {
             chain_id: CHAIN,
-            terms: caller_terms("ord-def-1"),
+            terms: default_terms,
         }),
     )
     .await

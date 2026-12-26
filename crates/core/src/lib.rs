@@ -1,25 +1,36 @@
-//! Platform-agnostic domain types, immutable v1 token registry, and non-seizing fee math.
+//! Cloud facade over the shared pure core, plus cloud-only domain types.
+//!
+//! Shared logic (SSRF, EVM, fee math, constants) lives in the
+//! `sweeproute-core` repo and is consumed through the
+//! `sweeproute-shared-core` alias (see CONTRACTS.md C12.R1 for the
+//! package-rename + alias decision). This crate
+//! re-exports it under the paths downstream cloud crates already use and
+//! keeps only cloud wire shapes and cloud-only policy types.
 //! Zero cloud SDK dependencies, zero private keys, zero custody.
+
+/// The shared pure core, for callers that need a module this facade does
+/// not re-export under a legacy path.
+pub use sweeproute_shared_core as shared;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const BPS_DENOMINATOR: u128 = 10_000;
-pub const USD_MICROS_SCALE: u128 = 1_000_000; // $1.00
-
-/// Hard protocol caps mirrored in `SweepFactory.sol`.
-pub const MAX_PLATFORM_FLAT_USD_MICROS: u32 = 1_000_000; // $1.00 USDT/USDC
-pub const MAX_PLATFORM_FEE_BPS: u16 = 100; // 1.00%
-pub const MAX_OPERATOR_FEE_BPS: u16 = 1_500; // 15.00%
-pub const MAX_BATCH_SIZE: usize = 50;
+/// Protocol constants and hard fee caps, from shared core only (C12.E4).
+/// Never re-declare these values in cloud.
+pub use sweeproute_shared_core::constants::{
+    BPS_DENOMINATOR, MAX_BATCH_SIZE, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS,
+    MAX_PLATFORM_FLAT_USD_MICROS, USD_MICROS_SCALE,
+};
 
 pub mod cors;
+pub mod evm;
 pub mod invoice_idempotency;
 pub mod payment_plane;
 pub mod webhook_url;
 
-pub const VERIFIED_INIT_CODE_HASH: &str =
-    "0x676b5e0c561dedc9e794f256bead8c50e099a00ec6b19424a6e0d69baf7db072";
+/// Final contracts init-code hash pin, from shared core only (C12.E2).
+/// Never re-declare the literal in cloud.
+pub use sweeproute_shared_core::constants::VERIFIED_INIT_CODE_HASH;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CoreError {
@@ -33,8 +44,6 @@ pub enum CoreError {
     OperatorFeeWithoutCollector,
     #[error("deposit amount {gross} is insufficient to cover total fees {total_fees}; merchant net must be > 0")]
     InsufficientForFees { gross: String, total_fees: String },
-    #[error("invalid token {provided} for chainId {chain_id}")]
-    InvalidToken { chain_id: u64, provided: String },
     #[error("batch size {size} exceeds MAX_BATCH_SIZE {max_size}")]
     BatchTooLarge { size: usize, max_size: usize },
     #[error("integer overflow during fee computation")]
@@ -45,6 +54,36 @@ pub enum CoreError {
     UnsupportedChain(u64),
 }
 
+/// Shared-core errors map onto the cloud vocabulary variant-for-variant;
+/// cloud-only variants (`InsufficientForFees`) have no shared counterpart.
+impl From<sweeproute_shared_core::CoreError> for CoreError {
+    fn from(e: sweeproute_shared_core::CoreError) -> Self {
+        use sweeproute_shared_core::CoreError as Shared;
+        match e {
+            Shared::FlatFeeExceedsCap { provided, max_cap } => {
+                Self::FlatFeeExceedsCap { provided, max_cap }
+            }
+            Shared::PlatformBpsExceedsCap { provided, max_cap } => {
+                Self::PlatformBpsExceedsCap { provided, max_cap }
+            }
+            Shared::OperatorBpsExceedsCap { provided, max_cap } => {
+                Self::OperatorBpsExceedsCap { provided, max_cap }
+            }
+            Shared::OperatorFeeWithoutCollector => Self::OperatorFeeWithoutCollector,
+            Shared::MathOverflow => Self::MathOverflow,
+            Shared::InvalidInteger(v) => Self::InvalidInteger(v),
+            Shared::UnsupportedChain(v) => Self::UnsupportedChain(v),
+            Shared::BatchTooLarge { size, max_size } => Self::BatchTooLarge { size, max_size },
+            // Variants cloud callers surface as plain messages today.
+            other => Self::InvalidInteger(other.to_string()),
+        }
+    }
+}
+
+/// Serialisable view of shared core's pinned chain registry (C12.E4).
+/// Shared `ChainConfig` carries no serde derive, and `/chains` has
+/// always serialised this shape; values are copied from shared core at
+/// compile time below, never re-declared.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChainConfig {
@@ -57,52 +96,39 @@ pub struct ChainConfig {
     pub factory_env_var: &'static str,
 }
 
-/// Strictly pinned v1 stablecoin scope: Base USDC (6 dec) + BSC Binance-Peg USDT (18 dec).
+const fn chain_view(c: &sweeproute_shared_core::constants::ChainConfig) -> ChainConfig {
+    ChainConfig {
+        chain_id: c.chain_id,
+        name: c.name,
+        standard: c.standard,
+        token_symbol: c.token_symbol,
+        token_address: c.token_address,
+        token_decimals: c.token_decimals,
+        factory_env_var: c.factory_env_var,
+    }
+}
+
+/// Strictly pinned v1 stablecoin scope: shared core's registry, viewed
+/// through the serialisable cloud shape. Indexing is compile-time: a
+/// registry size change in core fails this build instead of drifting.
 pub const SUPPORTED_CHAINS: &[ChainConfig] = &[
-    ChainConfig {
-        chain_id: 8453,
-        name: "Base Mainnet",
-        standard: "ERC-20",
-        token_symbol: "USDC",
-        token_address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-        token_decimals: 6,
-        factory_env_var: "BASE_FACTORY",
-    },
-    ChainConfig {
-        chain_id: 84532,
-        name: "Base Sepolia",
-        standard: "ERC-20",
-        token_symbol: "USDC",
-        token_address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-        token_decimals: 6,
-        factory_env_var: "BASE_SEPOLIA_FACTORY",
-    },
-    ChainConfig {
-        chain_id: 56,
-        name: "BNB Smart Chain Mainnet",
-        standard: "BEP-20",
-        token_symbol: "USDT",
-        token_address: "0x55d398326f99059fF775485246999027B3197955",
-        token_decimals: 18,
-        factory_env_var: "BSC_FACTORY",
-    },
-    ChainConfig {
-        chain_id: 97,
-        name: "BNB Smart Chain Testnet",
-        standard: "BEP-20",
-        token_symbol: "USDT",
-        token_address: "",
-        token_decimals: 18,
-        factory_env_var: "BSC_TESTNET_FACTORY",
-    },
+    chain_view(&sweeproute_shared_core::constants::SUPPORTED_CHAINS[0]),
+    chain_view(&sweeproute_shared_core::constants::SUPPORTED_CHAINS[1]),
+    chain_view(&sweeproute_shared_core::constants::SUPPORTED_CHAINS[2]),
+    chain_view(&sweeproute_shared_core::constants::SUPPORTED_CHAINS[3]),
 ];
 
 pub fn find_chain(chain_id: u64) -> Option<&'static ChainConfig> {
+    // Existence is shared core's decision; the view only adds serde.
+    sweeproute_shared_core::constants::find_chain(chain_id)?;
     SUPPORTED_CHAINS.iter().find(|c| c.chain_id == chain_id)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+/// Cloud-only stored-policy shape (identity + epoch). Shared core has
+/// no fee-terms resolution API yet (C12.F1); caps and chain validity in
+/// `validate` are shared core's constants/registry.
 pub struct FeePolicyConfig {
     pub chain_id: u64,
     pub operator_collector: String,
@@ -194,80 +220,40 @@ pub struct SplitQuote {
     pub sweepable: bool,
 }
 
-/// Exact integer split matching `SweepFactory.quoteSplit(...)`.
-/// Never seizes 100% of a deposit: sets `sweepable = false` when `total_fees >= amount`.
+/// Exact integer split matching `SweepFactory.quoteSplit(...)`, computed
+/// by shared core (C12.E4). This facade only adapts wire shapes: chain
+/// id → pinned token decimals, decimal-string amount, string quote
+/// fields. Ceiling fee rounding and zero-fee-terms-unsweepable are
+/// core's documented Solidity-matching fixes; never seizes 100%.
 pub fn quote_split(req: &SplitRequest) -> Result<SplitQuote, CoreError> {
     let chain = find_chain(req.chain_id).ok_or(CoreError::UnsupportedChain(req.chain_id))?;
-
-    if req.flat_fee_usd_micros > MAX_PLATFORM_FLAT_USD_MICROS {
-        return Err(CoreError::FlatFeeExceedsCap {
-            provided: req.flat_fee_usd_micros,
-            max_cap: MAX_PLATFORM_FLAT_USD_MICROS,
-        });
-    }
-    if req.platform_fee_bps > MAX_PLATFORM_FEE_BPS {
-        return Err(CoreError::PlatformBpsExceedsCap {
-            provided: req.platform_fee_bps,
-            max_cap: MAX_PLATFORM_FEE_BPS,
-        });
-    }
-    if req.operator_fee_bps > MAX_OPERATOR_FEE_BPS {
-        return Err(CoreError::OperatorBpsExceedsCap {
-            provided: req.operator_fee_bps,
-            max_cap: MAX_OPERATOR_FEE_BPS,
-        });
-    }
-    if !req.has_operator && req.operator_fee_bps != 0 {
-        return Err(CoreError::OperatorFeeWithoutCollector);
-    }
-
     let amount: u128 = req
         .amount
         .trim()
         .parse()
         .map_err(|_| CoreError::InvalidInteger(req.amount.clone()))?;
-
-    let scale = 10u128
-        .checked_pow(u32::from(chain.token_decimals))
-        .ok_or(CoreError::MathOverflow)?;
-    let platform_flat_fee = u128::from(req.flat_fee_usd_micros)
-        .checked_mul(scale)
-        .ok_or(CoreError::MathOverflow)?
-        / USD_MICROS_SCALE;
-
-    let platform_bps_fee = mul_div_bps(amount, u128::from(req.platform_fee_bps));
-    let platform_fee = platform_flat_fee.saturating_add(platform_bps_fee);
-    let operator_fee = mul_div_bps(amount, u128::from(req.operator_fee_bps));
-    let total_fees = platform_fee.saturating_add(operator_fee);
-
-    let (net_amount, sweepable) = if amount == 0 || total_fees >= amount {
-        (0, false)
-    } else {
-        (amount - total_fees, true)
-    };
-
+    let quote =
+        sweeproute_shared_core::fees::quote_split(&sweeproute_shared_core::fees::SplitRequest {
+            amount,
+            token_decimals: chain.token_decimals,
+            flat_fee_usd_micros: req.flat_fee_usd_micros,
+            platform_fee_bps: req.platform_fee_bps,
+            operator_fee_bps: req.operator_fee_bps,
+            has_operator: req.has_operator,
+            customer_pays: false,
+        })?;
     Ok(SplitQuote {
         chain_id: chain.chain_id,
         token_symbol: chain.token_symbol,
         token_decimals: chain.token_decimals,
-        gross_amount: amount.to_string(),
-        platform_flat_fee: platform_flat_fee.to_string(),
-        platform_bps_fee: platform_bps_fee.to_string(),
-        platform_fee: platform_fee.to_string(),
-        operator_fee: operator_fee.to_string(),
-        net_amount: net_amount.to_string(),
-        sweepable,
+        gross_amount: quote.gross_amount.to_string(),
+        platform_flat_fee: quote.platform_flat_fee.to_string(),
+        platform_bps_fee: quote.platform_bps_fee.to_string(),
+        platform_fee: quote.platform_fee.to_string(),
+        operator_fee: quote.operator_fee.to_string(),
+        net_amount: quote.net_amount.to_string(),
+        sweepable: quote.sweepable,
     })
-}
-
-fn mul_div_bps(amount: u128, bps: u128) -> u128 {
-    if bps == 0 {
-        return 0;
-    }
-    if let Some(prod) = amount.checked_mul(bps) {
-        return prod / BPS_DENOMINATOR;
-    }
-    (amount / BPS_DENOMINATOR) * bps + ((amount % BPS_DENOMINATOR) * bps) / BPS_DENOMINATOR
 }
 
 #[cfg(test)]
@@ -410,6 +396,65 @@ mod tests {
             p.validate().unwrap_err(),
             CoreError::FlatFeeExceedsCap { .. }
         ));
+    }
+
+    #[test]
+    fn test_core_fee_ceil_and_zero_fee_terms_unsweepable() {
+        // Ceiling bps fee (Solidity): 50_000_001 at 100 bps is
+        // 500_000.01, quoted 500_001; the old floor quote was 500_000.
+        let q = quote_split(&SplitRequest {
+            chain_id: 8453,
+            amount: "50000001".to_string(),
+            has_operator: false,
+            flat_fee_usd_micros: 1_000_000,
+            platform_fee_bps: 100,
+            operator_fee_bps: 0,
+        })
+        .unwrap();
+        assert!(q.sweepable);
+        assert_eq!(q.platform_bps_fee, "500001");
+        assert_eq!(q.net_amount, "48500000");
+        // Minimum 1 unit: 999 at 100 bps is 9.99, quoted 10 (floor: 9).
+        let q = quote_split(&SplitRequest {
+            chain_id: 8453,
+            amount: "999".to_string(),
+            has_operator: false,
+            flat_fee_usd_micros: 0,
+            platform_fee_bps: 100,
+            operator_fee_bps: 0,
+        })
+        .unwrap();
+        assert_eq!(q.platform_bps_fee, "10");
+        assert_eq!(q.net_amount, "989");
+        // Zero-fee terms are unsweepable, never a zero-fee split.
+        let q = quote_split(&SplitRequest {
+            chain_id: 8453,
+            amount: "50000000".to_string(),
+            has_operator: false,
+            flat_fee_usd_micros: 0,
+            platform_fee_bps: 0,
+            operator_fee_bps: 0,
+        })
+        .unwrap();
+        assert!(!q.sweepable);
+        assert_eq!(q.net_amount, "0");
+        // Operator collector present with 0 operator bps: also
+        // unsweepable, and the calldata guard therefore refuses it.
+        let q = quote_split(&SplitRequest {
+            chain_id: 8453,
+            amount: "50000000".to_string(),
+            has_operator: true,
+            flat_fee_usd_micros: 1_000_000,
+            platform_fee_bps: 100,
+            operator_fee_bps: 0,
+        })
+        .unwrap();
+        assert!(!q.sweepable);
+        assert_eq!(q.net_amount, "0");
+        assert!(
+            crate::payment_plane::validate_calldata_guard(&q, 50_000_000, 1).is_err(),
+            "zero-operator-bps terms must be refused by the calldata guard"
+        );
     }
 
     #[test]
