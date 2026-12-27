@@ -83,6 +83,37 @@ class CloudAdminUiContractTest(unittest.TestCase):
             self.assertIn(label, self.html)
         self.assertGreaterEqual(self.html.count("disabled"), 4)
 
+    def test_mobile_bottom_nav_clearance_and_split_rail_labels(self):
+        # Fixed bottom nav must never cover the last content: mobile
+        # content clears the nav height plus the device safe area, the
+        # nav itself pads for the safe area, and the viewport opts in.
+        self.assertIn("viewport-fit=cover", self.html)
+        mobile = self.css.split("@media (max-width:760px)", 1)[1]
+        self.assertRegex(
+            mobile,
+            r"\.content\{[^}]*padding:[^;}]*calc\(112px \+ env\(safe-area-inset-bottom",
+        )
+        self.assertRegex(
+            mobile,
+            r"\.bottom-nav\{[^}]*padding-bottom:env\(safe-area-inset-bottom",
+        )
+        self.assertRegex(
+            mobile,
+            r"scroll-padding-bottom:calc\(112px \+ env\(safe-area-inset-bottom",
+        )
+        # The operator segment is about 2% wide, so its in-bar amount
+        # clips to a single digit on narrow screens. Hide the tiny
+        # operator/platform in-bar labels there; the amounts stay
+        # readable in the legend and fee preview text below the rail.
+        self.assertRegex(
+            mobile,
+            r"\.split-rail \.rail-operator,\.split-rail \.rail-platform\{[^}]*font-size:0",
+        )
+        self.assertIn("Operator 0.20", self.html)
+        self.assertIn("Platform USD 1.00 + 1%", self.html)
+        self.assertIn("operator gets", self.js)
+        self.assertIn("platform gets", self.js)
+
     def test_auth_session_and_no_storage(self):
         self.assertIn("ADMIN_AUTH_TOKEN", self.html)
         self.assertIn("test shadow tour", self.html.lower())

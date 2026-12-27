@@ -106,15 +106,24 @@ footer{margin-top:36px}
 .sheet-card a{color:var(--ink);text-decoration:none;padding:11px 8px;
   border-bottom:1px solid var(--line)}
 @media (max-width:760px){
+  html{scroll-padding-bottom:calc(112px + env(safe-area-inset-bottom,0px))}
   .topbar{padding:12px}
   .brand-sub{display:none}
   .shell{grid-template-columns:minmax(0,1fr)}
   .left-rail{display:none}
-  .content{padding:18px 14px 96px}
-  .login-wrap{margin:18px 12px;padding:18px}
+  /* Clear the fixed bottom nav plus the device safe area so the last
+     content and footer are never covered. */
+  .content{padding:18px 14px calc(112px + env(safe-area-inset-bottom,0px))}
+  .login-wrap{margin:18px 12px calc(112px + env(safe-area-inset-bottom,0px));padding:18px}
+  .sheet-card{padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}
   .counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* Tiny operator/platform segments clip their in-bar amounts to one
+     digit; hide those labels here. Amounts stay readable below the
+     rail in the legend and the fee preview text. */
+  .split-rail .rail-operator,.split-rail .rail-platform{font-size:0;padding:0!important}
   .bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:15;
     display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+    padding-bottom:env(safe-area-inset-bottom,0px);
     background:var(--surface);border-top:1px solid var(--line)}
   .bottom-nav a,.bottom-nav button{color:var(--ink);text-decoration:none;
     background:transparent;border:0;padding:13px 2px;text-align:center;
