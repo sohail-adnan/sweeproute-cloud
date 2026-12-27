@@ -57,3 +57,16 @@ CREATE TABLE catchup_events (
   detail TEXT NOT NULL,
   PRIMARY KEY (operator_id, seq)
 );
+CREATE TABLE fee_schedule (
+  epoch INTEGER PRIMARY KEY,
+  schedule_json TEXT NOT NULL,
+  applied_by TEXT NOT NULL,
+  approved_by TEXT NOT NULL
+);
+CREATE TABLE fee_drafts (
+  id TEXT PRIMARY KEY,
+  proposer TEXT NOT NULL,
+  schedule_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  approver TEXT
+);

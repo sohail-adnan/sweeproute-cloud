@@ -39,7 +39,7 @@ pub enum ShadowError {
 
 pub type Result<T> = std::result::Result<T, ShadowError>;
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
@@ -353,11 +353,20 @@ impl Licence {
 pub struct SignedConfig {
     pub licence: Licence,
     pub policy: FeePolicy,
+    #[cfg(feature = "mod-fee-policy")]
+    pub fee_schedule: fee::FeeSchedule,
     pub signature_hex: String,
 }
 
 impl SignedConfig {
     pub fn canonical_bytes(&self) -> Vec<u8> {
+        #[cfg(feature = "mod-fee-policy")]
+        let value = serde_json::json!({
+            "licence": self.licence,
+            "policy": self.policy,
+            "feeSchedule": self.fee_schedule,
+        });
+        #[cfg(not(feature = "mod-fee-policy"))]
         let value = serde_json::json!({
             "licence": self.licence,
             "policy": self.policy,
@@ -379,6 +388,36 @@ impl SignedConfig {
             .map_err(|_| ShadowError::Invalid("bad signature length".into()))?;
         key.verify_strict(&self.canonical_bytes(), &signature)
             .map_err(|_| ShadowError::Forbidden("config signature verification failed".into()))
+    }
+}
+
+/// Operator-side cached signed config. During a cloud outage the
+/// operator enforces fees and licence locally from this cache:
+/// new invoices follow the licence state, existing deposits always
+/// settle on their locked terms, and no cloud call is needed.
+#[cfg(feature = "mod-fee-policy")]
+#[derive(Debug, Clone)]
+pub struct CachedConfig {
+    pub config: SignedConfig,
+}
+
+#[cfg(feature = "mod-fee-policy")]
+impl CachedConfig {
+    pub fn resolve_new_invoice_fee(
+        &self,
+        now: u64,
+        merchant_id: Option<&str>,
+        weekly_settled_volume_usd_micros: u64,
+    ) -> Result<fee::ResolvedFee> {
+        if !self.config.licence.state_at(now).can_create_new_invoice() {
+            return Err(ShadowError::Forbidden(
+                "licence pauses new invoices; existing deposits still settle".into(),
+            ));
+        }
+        Ok(self
+            .config
+            .fee_schedule
+            .resolve(merchant_id, weekly_settled_volume_usd_micros))
     }
 }
 
@@ -422,6 +461,10 @@ pub struct Store {
     pub licences: BTreeMap<String, Licence>,
     pub heartbeats: BTreeMap<String, Heartbeat>,
     pub catchup: BTreeMap<(String, u64), CatchupEvent>,
+    #[cfg(feature = "mod-fee-policy")]
+    pub fee_schedule: fee::FeeSchedule,
+    #[cfg(feature = "mod-fee-policy")]
+    pub fee_drafts: BTreeMap<String, fee::FeeDraft>,
 }
 
 impl Store {
@@ -577,6 +620,27 @@ impl Store {
         Ok(true)
     }
 
+    #[cfg(feature = "mod-fee-policy")]
+    pub fn apply_fee_draft(&mut self, draft_id: &str) -> Result<()> {
+        let draft = self
+            .fee_drafts
+            .get_mut(draft_id)
+            .ok_or_else(|| ShadowError::NotFound(format!("fee draft {draft_id}")))?;
+        let schedule = draft.apply()?;
+        let seq = self.audit.len() as u64 + 1;
+        self.audit.push(AuditEntry {
+            seq,
+            actor: draft.approver.clone().unwrap_or_default(),
+            action: "fee.apply".into(),
+            detail: format!(
+                "draft {} proposer {} epoch {}",
+                draft.id, draft.proposer, schedule.epoch
+            ),
+        });
+        self.fee_schedule = schedule;
+        Ok(())
+    }
+
     /// Export only operator, policy, and audit data for migration.
     /// Keys, licences, heartbeats, and catch-up are re-issued or
     /// re-synced at cutover, never copied as credential material.
@@ -617,6 +681,9 @@ impl Store {
 
 #[cfg(feature = "mod-admin-ui")]
 pub const ADMIN_HTML: &str = include_str!("admin.html");
+
+#[cfg(feature = "mod-fee-policy")]
+pub mod fee;
 
 #[cfg(test)]
 mod tests;

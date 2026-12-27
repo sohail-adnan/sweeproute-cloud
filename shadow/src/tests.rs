@@ -99,6 +99,7 @@ fn test_c25_signed_config_tamper_epoch_revocation_and_grace() {
     let mut config = SignedConfig {
         licence: licence.clone(),
         policy: policy(1),
+        fee_schedule: crate::fee::FeeSchedule::default_schedule(),
         signature_hex: String::new(),
     };
     config.signature_hex = hex::encode(signing.sign(&config.canonical_bytes()).to_bytes());
@@ -200,4 +201,149 @@ fn test_c25_export_restore_round_trip_operator_policy_audit() {
     let mut bad = policy(2);
     bad.flat_fee_usd_micros = 1_000_001;
     assert!(bad.validate().is_err());
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_c26_fee_default_tiers_overrides_and_bounds() {
+    use crate::fee::*;
+    let schedule = FeeSchedule::default_schedule();
+    let base = schedule.resolve(None, 0);
+    assert_eq!(base.platform.flat_fee_usd_micros, 1_000_000);
+    assert_eq!(base.platform.platform_fee_bps, 100);
+    assert_eq!(base.source, FeeSource::Default);
+    // Weekly tier lowers only the percentage, flat stays USD 1.
+    let tiered = schedule.resolve(None, 70_000_000_000);
+    assert_eq!(tiered.platform.platform_fee_bps, 90);
+    assert_eq!(tiered.platform.flat_fee_usd_micros, 1_000_000);
+    assert_eq!(tiered.source, FeeSource::WeeklyTier);
+    // Per-operator override beats the tier.
+    let mut s = schedule.clone();
+    s.operator_override = Some(PlatformFee {
+        flat_fee_usd_micros: 500_000,
+        platform_fee_bps: 50,
+    });
+    s.operator_markup_bps = 200;
+    let op = s.resolve(None, 350_000_000_000_000);
+    assert_eq!(op.source, FeeSource::OperatorOverride);
+    assert_eq!(op.operator_markup_bps, 200);
+    // Per-merchant override only where mapping allows and merchant mapped.
+    s.merchant_overrides.insert(
+        "m1".into(),
+        PlatformFee {
+            flat_fee_usd_micros: 0,
+            platform_fee_bps: 10,
+        },
+    );
+    assert_eq!(s.resolve(Some("m1"), 0).source, FeeSource::OperatorOverride);
+    s.merchant_overrides_allowed = true;
+    assert_eq!(s.resolve(Some("m1"), 0).source, FeeSource::OperatorOverride);
+    s.mapped_merchants.push("m1".into());
+    let merchant = s.resolve(Some("m1"), 0);
+    assert_eq!(merchant.source, FeeSource::MerchantOverride);
+    assert_eq!(merchant.platform.platform_fee_bps, 10);
+    // Bounds are shared-core caps, for platform and markup alike.
+    let mut bad = s.clone();
+    bad.default.platform_fee_bps = 101;
+    assert!(bad.validate().is_err());
+    let mut bad2 = s.clone();
+    bad2.operator_markup_bps = 1_501;
+    assert!(bad2.validate().is_err());
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_c26_fee_draft_preview_second_approval_audit() {
+    use crate::fee::*;
+    let current = FeeSchedule::default_schedule();
+    let mut next = current.clone();
+    next.epoch = 1;
+    next.operator_override = Some(PlatformFee {
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 80,
+    });
+    // Preview math is exact shared-core math: USD 50 at 6 decimals,
+    // USD 1 flat plus 0.80 percent of 50 is USD 1.40 platform fee.
+    let resolved = next.resolve(None, 0);
+    let preview = preview(&resolved, 50_000_000, 6).unwrap();
+    assert_eq!(preview.platform_fee, 1_400_000);
+    assert_eq!(preview.net_amount, 48_600_000);
+    assert!(preview.sweepable);
+    let mut draft = FeeDraft::new("d1", "admin-a", next.clone(), &current).unwrap();
+    assert!(draft.apply().is_err(), "unapproved draft cannot apply");
+    draft.submit();
+    assert!(draft.approve("admin-a").is_err(), "no self-approval");
+    draft.approve("admin-b").unwrap();
+    assert_eq!(draft.apply().unwrap().epoch, 1);
+    // A platform draft cannot touch the operator markup.
+    let mut markup = next;
+    markup.operator_markup_bps = 100;
+    assert!(FeeDraft::new("d2", "admin-a", markup, &current).is_err());
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_c26_fee_locked_at_invoice_and_enforced_from_cache_offline() {
+    use crate::fee::*;
+    let schedule = FeeSchedule::default_schedule();
+    let locked = lock_fee("dep-1", schedule.resolve(None, 0));
+    // A later schedule change never reprices the old deposit.
+    let mut changed = schedule.clone();
+    changed.epoch = 9;
+    changed.default = PlatformFee {
+        flat_fee_usd_micros: 0,
+        platform_fee_bps: 0,
+    };
+    assert_eq!(
+        settle_terms(&locked, &changed).platform.platform_fee_bps,
+        100
+    );
+    assert_eq!(locked.terms_hash.len(), 64);
+    // Cached signed config enforces locally with no cloud call:
+    // grace still resolves, revocation pauses new invoices only.
+    let licence = Licence {
+        operator_id: "op-a".into(),
+        epoch: 1,
+        expires_at: 1_000,
+        grace_secs: 2_592_000,
+        revoked_at: None,
+    };
+    let cached = CachedConfig {
+        config: SignedConfig {
+            licence: licence.clone(),
+            policy: policy(1),
+            fee_schedule: schedule,
+            signature_hex: String::new(),
+        },
+    };
+    assert!(cached.resolve_new_invoice_fee(2_000, None, 0).is_ok());
+    let mut revoked = cached.clone();
+    revoked.config.licence.revoked_at = Some(1_500);
+    assert!(revoked.resolve_new_invoice_fee(2_000, None, 0).is_err());
+    assert!(licence.state_at(2_000).can_settle_existing());
+}
+
+#[test]
+fn test_c26_admin_cannot_move_funds_trap_or_read_secrets() {
+    for module in MODULES {
+        for (method, path) in module.routes {
+            for forbidden in [
+                "sweep",
+                "withdraw",
+                "transfer",
+                "secret",
+                "key-material",
+                "trap",
+            ] {
+                assert!(
+                    !path.contains(forbidden),
+                    "admin route {method} {path} must not exist"
+                );
+            }
+        }
+    }
+    let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
+    for forbidden in ["secret", "private_key", "webhook"] {
+        assert!(!schema.contains(forbidden), "schema contains {forbidden}");
+    }
 }

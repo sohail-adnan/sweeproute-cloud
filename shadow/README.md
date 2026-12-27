@@ -27,6 +27,21 @@
 - The shadow reached five passing clause tests in one bounded slice because no live gate had to be rewritten to make room for it.
 - The verdict is that the clean rebuild is faster to a correct control plane, and cleanup of the old cloud becomes a deletion after cutover instead of surgery on the live path.
 
+## Sweep fee model (C26)
+
+- SweepRoute controls the platform sweep fee on this control plane.
+- The default is USD 1.00 flat plus 1.00 percent, from shared-core constants.
+- Weekly settled-volume tiers lower only the platform percentage, from 1.00 percent down to 0.10 percent.
+- A per-operator override beats the tier.
+- A per-merchant override beats the operator override only where the operator mapping allows it and the merchant is mapped.
+- The operator markup is separate, is set by the operator, and a platform draft cannot change it.
+- Every value is bounded by shared-core caps.
+- Changes move draft, exact shared-core preview math, second approval by another admin, apply, and audit.
+- The signed config carries the fee schedule.
+- The rate locks at invoice creation in the deposit salt terms, and old deposits are never repriced.
+- The operator enforces the cached signed schedule locally during a cloud outage.
+- Admin cannot move funds, trap deposits, or access secrets, and no such route, table, or credential column exists.
+
 ## Migration, cutover, and rollback plan
 
 - Step one is this shadow slice: logic, schema, flags, and tests, with the old cloud live.
