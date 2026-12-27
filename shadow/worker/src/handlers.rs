@@ -358,9 +358,17 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
     if request.revocation_mode == "grace" && request.revocation_grace_days == 0 {
         return Err(err(400, "grace revocation needs at least 1 grace day"));
     }
+    if request.revoked_at == 0 {
+        return Err(err(400, "revokedAt must be non-zero"));
+    }
     let effective_at = if request.revocation_mode == "grace" {
-        request.revoked_at.saturating_add(u64::from(request.revocation_grace_days) * 86_400)
-    } else { request.revoked_at };
+        u64::from(request.revocation_grace_days)
+            .checked_mul(86_400)
+            .and_then(|span| request.revoked_at.checked_add(span))
+            .ok_or_else(|| err(400, "revocation effective time overflow"))?
+    } else {
+        request.revoked_at
+    };
     let database = db(env)?;
     let existing = database
         .prepare("SELECT operator_id FROM licence_state WHERE operator_id = ?1")
@@ -388,7 +396,7 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
     let audit = audit_stmt(
         &database,
         "licence.revoke",
-        format!("operator {} at {}", request.operator_id, request.revoked_at),
+        format!("operator {} at {} mode {} graceDays {} effective {}", request.operator_id, request.revoked_at, request.revocation_mode, request.revocation_grace_days, effective_at),
     )?;
     database
         .batch(vec![update, audit])
