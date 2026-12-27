@@ -208,11 +208,11 @@
         <label>Reason for the audit log<input id="fee-reason" placeholder="Why is this fee changing?"></label>
         <label>Settled volume last day in USD, picks the weekly tier where the service supports it
           <input id="fee-volume" type="number" min="0" placeholder="Leave empty for no tier change"></label>
-        <label>Preview payment in USD<input id="fee-preview-amount" type="number" min="0" step="0.01" value="10.00"></label>
+        <label>Preview payment in USD<input id="split-preview-amount" type="number" min="0" step="0.01" value="10.00"></label>
         <div class="split-rail" id="fee-rail" aria-label="Fee preview split">
           <span class="rail-merchant" id="rail-merchant">Merchant 8.70</span><span class="rail-operator" id="rail-operator">0.20</span><span class="rail-platform" id="rail-platform">1.10</span>
         </div>
-        <p id="fee-preview-text" class="muted"></p>
+        <p id="split-preview-text" class="muted"></p>
         <div class="btn-row">
           <button id="policy-load-btn" class="btn btn-ghost" type="button">Load current fee</button>
           <button class="btn btn-primary" type="submit">Save fee</button>

@@ -351,7 +351,7 @@
 
   /* ---------- fees ---------- */
   function feePreview() {
-    var amount = Number($("fee-preview-amount").value || 0);
+    var amount = Number($("split-preview-amount").value || 0);
     var flat = Number($("fee-flat").value || 0);
     var platform = flat + amount * Number($("fee-platform-pct").value || 0) / 100;
     var operator = amount * Number($("fee-operator-pct").value || 0) / 100;
@@ -362,12 +362,12 @@
     var rail = $("fee-rail");
     rail.style.setProperty("--merchant-pct", Math.max(0, amount ? merchant / amount * 100 : 0) + "%");
     rail.style.setProperty("--operator-pct", Math.max(0, amount ? operator / amount * 100 : 0) + "%");
-    $("fee-preview-text").textContent = merchant < 0 ?
+    $("split-preview-text").textContent = merchant < 0 ?
       "Warning: fees are more than this payment. Pick a bigger payment or lower fees." :
       "On " + money(amount) + ", merchant gets " + money(merchant) + ", operator gets " +
       money(operator) + ", platform gets " + money(platform) + ". This rate locks at invoice creation.";
   }
-  ["fee-preview-amount", "fee-flat", "fee-platform-pct", "fee-operator-pct"].forEach(function (id) {
+  ["split-preview-amount", "fee-flat", "fee-platform-pct", "fee-operator-pct"].forEach(function (id) {
     $(id).addEventListener("input", feePreview);
   });
   $("fee-scope").addEventListener("change", function () {
