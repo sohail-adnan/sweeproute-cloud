@@ -91,6 +91,7 @@ jobs:
               data = json.dumps(body).encode() if body is not None else None
               req = urllib.request.Request(BASE + path, data=data, method=method)
               req.add_header("content-type", "application/json")
+              req.add_header("user-agent", "sweeproute-shadow-proof/1.0")
               if admin: req.add_header("Authorization", f"Bearer {ADMIN}")
               if key_id: req.add_header("X-Operator-Key-Id", key_id)
               if secret: req.add_header("Authorization", f"Bearer {secret}")
