@@ -98,8 +98,10 @@ detail beyond that.
 3. Idempotency store is persistent (SQLite file on a Coolify volume is
    enough for MVP): `UNIQUE(idempotency_key)`, row inserted **before**
    broadcast with payload hash + reserved nonce; same key + same payload
-   returns the stored tx hash with no second broadcast; same key +
-   different payload = 409. A crash between insert and broadcast resumes
+   returns the stored tx hash, rebroadcasting only the identical signed
+   raw tx while no receipt exists; same key + different payload = 409.
+   Replay whose nonce was consumed by a replacement is terminal 410
+   (tx superseded; use a new Idempotency-Key), never a 502 retry loop. A crash between insert and broadcast resumes
    by checking the reserved nonce on-chain, never by blind resubmission
    under a new key.
 4. One signer, one nonce stream: submissions serialised (single worker /
@@ -107,9 +109,11 @@ detail beyond that.
    rows from a rotated or legacy (unknown) signer never seed the current
    signer's nonce. When the stored nonce is ahead of
    `eth_getTransactionCount(pending)` and that stored tx is unknown on
-   chain, the nonce resyncs to the chain value (reusing the nonce also
-   invalidates any dropped gap tx); a stored tx still visible on chain
-   keeps the store ahead. The RPC `eth_chainId` must match before
+   chain, it may be dropped or still live in another mempool, so a new
+   key is refused 503 (nonce gap unresolved) rather than racing a
+   different payload at the same nonce; only replay of the original key
+   rebroadcasts the identical raw tx to fill the gap. A stored tx still
+   visible on chain keeps the store ahead. The RPC `eth_chainId` must match before
    broadcast, and a broadcast returning a different tx hash is ambiguous
    (502, replay the identical raw tx), never a success. Gas capped
    (max fee + gas limit per tx, testnet values in plain config).
