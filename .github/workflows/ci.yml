@@ -160,6 +160,7 @@ jobs:
           # C25: shadow clean control plane. Live cloud untouched;
           # shadow is not deployed and not a live workspace member.
           cargo test --locked --manifest-path shadow/Cargo.toml
+          python3 scripts/validate_shadow_gateway.py
           cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features
           for feature in mod-operators mod-keys mod-signed-config mod-heartbeat mod-deployments mod-fee-policy mod-admin-ui mod-gateway; do
             cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features --features "$feature"

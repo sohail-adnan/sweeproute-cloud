@@ -1,0 +1,147 @@
+openapi: 3.0.3
+info:
+  title: SweepRoute shadow cloud control plane (operator only)
+  version: "1"
+  description: >-
+    Desired-state schema for Cloudflare API Shield schema validation and
+    Worker/core validation. Shadow only, not deployed. Merchants never call
+    this API: merchant -> operator container -> gateway -> cloud control core.
+    Merchant tombstone paths answer 410 and are deliberately not operations here.
+servers:
+  - url: https://__SHADOW_HOST__
+    description: Shadow hostname placeholder. Never the live custom domain.
+security: []
+paths:
+  /health:
+    get:
+      operationId: health
+      summary: Public health only
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /operator/config:
+    get:
+      operationId: operatorConfig
+      summary: Signed config and licence for the calling operator
+      security: [{ operatorKey: [config-read] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /operator/heartbeat:
+    post:
+      operationId: operatorHeartbeat
+      security: [{ operatorKey: [heartbeat-write] }]
+      requestBody: { $ref: "#/components/requestBodies/Heartbeat" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /operator/catchup:
+    post:
+      operationId: operatorCatchup
+      security: [{ operatorKey: [catchup-write] }]
+      requestBody: { $ref: "#/components/requestBodies/Catchup" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin:
+    get:
+      operationId: adminPage
+      summary: Admin page shell. Holds no token and no data.
+      responses: { "200": { description: HTML admin shell }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/operators:
+    get:
+      operationId: adminListOperators
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+    post:
+      operationId: adminUpsertOperator
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/operators/keys:
+    post:
+      operationId: adminIssueOperatorKey
+      summary: Issue scoped key. Secret shown once to admin, hash only stored.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+    delete:
+      operationId: adminRevokeOperatorKey
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/licence/revoke:
+    post:
+      operationId: adminRevokeLicence
+      summary: Signed revocation. Pauses new invoices immediately, no grace. Existing deposits still settle.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/policies:
+    get:
+      operationId: adminGetFeePolicies
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+    put:
+      operationId: adminPutFeePolicyDraft
+      summary: Fee draft only. Exact shared-core preview, second-admin approval, apply, audit.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/audit-log:
+    get:
+      operationId: adminAuditLog
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/deployments:
+    get:
+      operationId: adminListDeployments
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+    put:
+      operationId: adminPutDeployment
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+components:
+  securitySchemes:
+    operatorKey:
+      type: http
+      scheme: bearer
+      description: "Scoped revocable operator key (config-read, heartbeat-write, catchup-write). Scope enforced in Worker/core, not by edge schema validation."
+    adminCredential:
+      type: http
+      scheme: bearer
+      description: Distinct admin credential. Never an operator key, never stored in the admin page.
+  requestBodies:
+    Heartbeat:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [operatorId, nodeVersion, configEpoch, licenceState, healthy, settledCount]
+            properties:
+              operatorId: { type: string, maxLength: 128 }
+              nodeVersion: { type: string, maxLength: 64 }
+              configEpoch: { type: integer, minimum: 0 }
+              licenceState: { type: string, enum: [active, grace, expired, revoked] }
+              healthy: { type: boolean }
+              settledCount: { type: integer, minimum: 0 }
+    Catchup:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [events]
+            properties:
+              events:
+                type: array
+                maxItems: 500
+                items: { type: object, additionalProperties: true }
+    AdminWrite:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+  responses:
+    Ok: { description: OK }
+    Invalid: { description: Schema or value invalid }
+    Forbidden: { description: Wrong caller class, credential, or scope }
+    TooLarge: { description: Body larger than route limit in gateway.json }
+    RateLimited: { description: Rate limit exceeded }
