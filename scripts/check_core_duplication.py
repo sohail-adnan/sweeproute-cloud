@@ -30,7 +30,7 @@ CORE_SYMBOLS = [
     "keccak256", "parse_address", "parse_bytes32", "format_eip55",
     "format_bytes32", "normalize_order_id", "derive_invoice_order_id",
     "ceil_bps_fee", "compute_flat_fee", "mul_div_bps",
-    "sign_webhook", "verify_webhook", "next_retry_delay_secs",
+    "sign_webhook", "verify_webhook", "ct_eq", "next_retry_delay_secs",
     "classify_delivery_outcome", "validate_sweep_batch",
     # Signed-config money/security logic (lives in sweeproute-core).
     "verify_config", "licence_state", "may_create_invoice",
@@ -110,6 +110,9 @@ for base in ["crates", "adapters"]:
             for sym in CORE_SYMBOLS:
                 if re.search(rf"\bfn {sym}\s*\(", text):
                     errors.append(f"{rel}: defines core symbol {sym} outside facade (ratchet-zero, C13.E1)")
+            # Type definitions for shared-core types banned outside facade.
+            if re.search(r"\b(struct|impl)\s+RateLimiter\b", text):
+                errors.append(f"{rel}: defines RateLimiter type outside facade — migrated to shared core ratelimit (#63, C13.RateLimiter)")
             # Fee arithmetic outside facade/tests is a money rule in an adapter.
             if "tests" not in f.parts and re.search(r"/\s*(10_000|BPS_DENOMINATOR)\b", text):
                 errors.append(f"{rel}: bps fee arithmetic outside facade/core (C13.E1)")
