@@ -103,8 +103,15 @@ detail beyond that.
    by checking the reserved nonce on-chain, never by blind resubmission
    under a new key.
 4. One signer, one nonce stream: submissions serialised (single worker /
-   mutex), nonce from the store reconciled with
-   `eth_getTransactionCount(pending)` at startup. Gas capped
+   mutex). The nonce store is scoped by `(chain_id, signer_address)`;
+   rows from a rotated or legacy (unknown) signer never seed the current
+   signer's nonce. When the stored nonce is ahead of
+   `eth_getTransactionCount(pending)` and that stored tx is unknown on
+   chain, the nonce resyncs to the chain value (reusing the nonce also
+   invalidates any dropped gap tx); a stored tx still visible on chain
+   keeps the store ahead. The RPC `eth_chainId` must match before
+   broadcast, and a broadcast returning a different tx hash is ambiguous
+   (502, replay the identical raw tx), never a success. Gas capped
    (max fee + gas limit per tx, testnet values in plain config).
 5. Rate limit per source and a small request-body cap; no CORS (the
    callers are the operator container for new sweeps and, drain-only

@@ -11,8 +11,13 @@ Fail-closed rules (docs/RELAYER-TESTNET.md, cloud PR #73):
   returns the same tx hash and at most rebroadcasts the identical signed raw tx
   on that chain's RPC (same nonce/hash, cannot double-spend). Same key,
   different payload = 409.
-- One signer, submissions serialised by a lock; per-chain nonce reconciled with
-  eth_getTransactionCount(pending) and the store.
+- One signer, submissions serialised by a lock; nonce store is scoped by
+  (chain_id, signer_address): rows from a rotated/legacy signer never seed
+  the current signer's nonce (2026-12-27 stale-nonce gap). When the stored
+  nonce is ahead of eth_getTransactionCount(pending) and that stored tx is
+  unknown on chain, the nonce resyncs to the chain value instead of
+  leaving a permanent gap; a stored tx the chain can still see keeps the
+  store ahead. Reusing the nonce also invalidates any dropped gap tx.
 - Gas capped; testnet only. Secrets come from env (Coolify vault) only and
   are never logged. Health returns no address/balance detail.
 """
@@ -196,10 +201,15 @@ class Relayer:
         self.db.execute("CREATE TABLE IF NOT EXISTS submissions ("
             "idem_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, "
             "nonce INTEGER NOT NULL, raw_tx TEXT NOT NULL, tx_hash TEXT NOT NULL, "
-            "created INTEGER NOT NULL, chain_id INTEGER NOT NULL DEFAULT 84532)")
+            "created INTEGER NOT NULL, chain_id INTEGER NOT NULL DEFAULT 84532, "
+            "signer_address TEXT NOT NULL DEFAULT '')")
         cols = {row[1] for row in self.db.execute("PRAGMA table_info(submissions)").fetchall()}
         if "chain_id" not in cols:
             self.db.execute("ALTER TABLE submissions ADD COLUMN chain_id INTEGER NOT NULL DEFAULT 84532")
+        if "signer_address" not in cols:
+            # Legacy rows keep signer '' (unknown): they can still replay
+            # their identical raw tx, but never seed any signer's nonce.
+            self.db.execute("ALTER TABLE submissions ADD COLUMN signer_address TEXT NOT NULL DEFAULT ''")
         self.db.commit()
         self.lock = threading.Lock()
         self.hits = {}  # ip -> [timestamps], small in-memory rate limit
@@ -249,7 +259,7 @@ class Relayer:
                 if replay_chain not in self.chains: return 502, {"error":"stored chain not enabled; retry after config restore"}
                 receipt = self.rpc_call(replay_chain, "eth_getTransactionReceipt", [row[2]])
                 if receipt is None:
-                    self._broadcast(replay_chain, row[1])  # identical raw tx; same nonce/hash
+                    self._broadcast(replay_chain, row[1], row[2])  # identical raw tx; same nonce/hash
                 return 200, {"txHash": row[2]}
             # Pre-broadcast checks; failures here insert nothing (4xx/5xx per class).
             try:
@@ -276,9 +286,11 @@ class Relayer:
                 max_cost_per_gas = max_fee
             balance = int(self.rpc_call(chain_id, "eth_getBalance", [self.address, "latest"]), 16)
             if balance < gas * max_cost_per_gas: return 422, {"error":"relayer gas balance too low"}
+            rpc_chain = int(self.rpc_call(chain_id, "eth_chainId", []), 16)
+            if rpc_chain != chain_id:
+                return 502, {"error": "rpc chainId mismatch; nothing broadcast, retry same key"}
             pending = int(self.rpc_call(chain_id, "eth_getTransactionCount", [self.address, "pending"]), 16)
-            stored = self.db.execute("SELECT MAX(nonce) FROM submissions WHERE chain_id=?", (chain_id,)).fetchone()[0]
-            nonce = max(pending, (stored+1) if stored is not None else 0)
+            nonce = self._next_nonce(chain_id, pending)
             if chain_id == BSC_TESTNET_CHAIN_ID:
                 raw, tx_hash = build_signed_legacy_tx(self.priv, nonce, gas_price, gas,
                                                       factory, bytes.fromhex(data[2:]), chain_id)
@@ -287,15 +299,34 @@ class Relayer:
                                                factory, bytes.fromhex(data[2:]), chain_id)
             # Persist BEFORE broadcast: crash/replay can only ever resend this tx.
             self.db.execute(
-                "INSERT INTO submissions (idem_key, payload_hash, nonce, raw_tx, tx_hash, created, chain_id) VALUES (?,?,?,?,?,?,?)",
-                (idem_key, payload_hash, nonce, "0x"+raw.hex(), tx_hash, int(time.time()), chain_id))
+                "INSERT INTO submissions (idem_key, payload_hash, nonce, raw_tx, tx_hash, created, chain_id, signer_address) VALUES (?,?,?,?,?,?,?,?)",
+                (idem_key, payload_hash, nonce, "0x"+raw.hex(), tx_hash, int(time.time()), chain_id, self.address))
             self.db.commit()
-            self._broadcast(chain_id, "0x"+raw.hex())
+            self._broadcast(chain_id, "0x"+raw.hex(), tx_hash)
             return 200, {"txHash": tx_hash}
 
-    def _broadcast(self, chain_id, raw_tx):
+    def _next_nonce(self, chain_id, pending):
+        row = self.db.execute(
+            "SELECT nonce, tx_hash FROM submissions "
+            "WHERE chain_id=? AND signer_address=? ORDER BY nonce DESC LIMIT 1",
+            (chain_id, self.address)).fetchone()
+        if row is None or row[0] < pending:
+            return pending
+        if row[0] + 1 == pending:
+            return pending
+        # Store ahead of chain: only trust it while that tx is visible
+        # on chain (pending or mined). Unknown tx = dropped / nonce gap:
+        # resync to chain; reusing the nonce invalidates the gap tx.
+        seen = self.rpc_call(chain_id, "eth_getTransactionByHash", [row[1]])
+        return row[0] + 1 if seen is not None else pending
+
+    def _broadcast(self, chain_id, raw_tx, expected_hash=None):
         try:
-            self.rpc_call(chain_id, "eth_sendRawTransaction", [raw_tx])
+            returned = self.rpc_call(chain_id, "eth_sendRawTransaction", [raw_tx])
+            if expected_hash and str(returned).lower() != expected_hash.lower():
+                # RPC accepted something else (or lied): outcome unknown,
+                # caller gets 502 and replays the identical raw tx.
+                raise RuntimeError("rpc returned unexpected tx hash")
         except Exception as exc:
             msg = str(exc).lower()
             if "already known" in msg or "already imported" in msg: return

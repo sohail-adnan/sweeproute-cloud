@@ -203,8 +203,12 @@ class TestRelayerMultichain(unittest.TestCase):
                 return hex(10**18)
             if method == "eth_getTransactionCount":
                 return hex(0)
+            if method == "eth_chainId":
+                return hex(chain_id)
+            if method == "eth_getTransactionByHash":
+                return {"hash": params[0], "blockNumber": None}
             if method == "eth_sendRawTransaction":
-                return "0xok"
+                return "0x" + relayer.keccak256(bytes.fromhex(params[0][2:])).hex()
             if method == "eth_getTransactionReceipt":
                 return None
             raise AssertionError(f"unexpected {method}")
@@ -217,7 +221,9 @@ class TestRelayerMultichain(unittest.TestCase):
 
         n_base = rel.db.execute("SELECT nonce FROM submissions WHERE idem_key='k-base-1'").fetchone()[0]
         n_bsc = rel.db.execute("SELECT nonce FROM submissions WHERE idem_key='k-bsc-1'").fetchone()[0]
-        self.assertEqual(n_base, 5)
+        # Legacy row has no signer: it must not seed this signer's nonce
+        # (2026-12-27 stale-nonce gap after signer rotation).
+        self.assertEqual(n_base, 0)
         self.assertEqual(n_bsc, 0)
 
         calls.clear()
@@ -242,8 +248,12 @@ class TestRelayerMultichain(unittest.TestCase):
                 return hex(10**18)
             if method == "eth_getTransactionCount":
                 return hex(0)
+            if method == "eth_chainId":
+                return hex(chain_id)
+            if method == "eth_getTransactionByHash":
+                return {"hash": params[0], "blockNumber": None}
             if method == "eth_sendRawTransaction":
-                return "0xok"
+                return "0x" + relayer.keccak256(bytes.fromhex(params[0][2:])).hex()
             raise AssertionError(f"unexpected {method}")
 
         rel.rpc_call = fake_rpc
@@ -269,6 +279,86 @@ class TestRelayerMultichain(unittest.TestCase):
         h.do_GET()
         body = json.loads(h.wfile.getvalue().decode())
         self.assertEqual(body, {"status": "ok", "chainId": 84532, "chainIds": [97, 84532]})
+
+    def _fake_rpc(self, pending, tx_by_hash=None, send_result=None):
+        def fake_rpc(chain_id, method, params):
+            if method == "eth_chainId":
+                return hex(chain_id)
+            if method == "eth_estimateGas":
+                return hex(50_000)
+            if method == "eth_getBlockByNumber":
+                return {"baseFeePerGas": hex(100_000)}
+            if method == "eth_maxPriorityFeePerGas":
+                return hex(100_000)
+            if method == "eth_getBalance":
+                return hex(10**18)
+            if method == "eth_getTransactionCount":
+                return hex(pending() if callable(pending) else pending)
+            if method == "eth_getTransactionByHash":
+                return tx_by_hash(params[0]) if callable(tx_by_hash) else tx_by_hash
+            if method == "eth_sendRawTransaction":
+                if callable(send_result):
+                    return send_result(params[0])
+                return send_result
+            raise AssertionError(f"unexpected {method}")
+        return fake_rpc
+
+    def _nonce_of(self, rel, key):
+        return rel.db.execute(
+            "SELECT nonce FROM submissions WHERE idem_key=?", (key,)
+        ).fetchone()[0]
+
+    def test_nonce_scoped_to_signer_after_rotation(self):
+        data = _sample_calldata()
+        payload = {"chainId": 84532, "to": BASE_FACTORY, "value": "0", "data": data}
+        rel_a = self._make_relayer()
+        rel_a.rpc_call = self._fake_rpc(5, send_result=lambda raw: "0x" + relayer.keccak256(bytes.fromhex(raw[2:])).hex())
+        code, _ = rel_a.submit(payload, "k-signer-a")
+        self.assertEqual(code, 200)
+        self.assertEqual(self._nonce_of(rel_a, "k-signer-a"), 5)
+        signer_a = rel_a.db.execute(
+            "SELECT signer_address FROM submissions WHERE idem_key='k-signer-a'"
+        ).fetchone()[0]
+        self.assertEqual(signer_a, rel_a.address)
+        # Rotated signer, fresh on-chain nonce 0, same store: no stale gap.
+        rel_b = self._make_relayer({"RELAYER_PRIVATE_KEY": f"{0x5B8:064x}"})
+        self.assertNotEqual(rel_b.address, rel_a.address)
+        rel_b.rpc_call = self._fake_rpc(0, send_result=lambda raw: "0x" + relayer.keccak256(bytes.fromhex(raw[2:])).hex())
+        code, _ = rel_b.submit(payload, "k-signer-b")
+        self.assertEqual(code, 200)
+        self.assertEqual(self._nonce_of(rel_b, "k-signer-b"), 0)
+
+    def test_nonce_resyncs_when_stored_tx_never_landed(self):
+        data = _sample_calldata()
+        payload = {"chainId": 84532, "to": BASE_FACTORY, "value": "0", "data": data}
+        rel = self._make_relayer()
+        send = lambda raw: "0x" + relayer.keccak256(bytes.fromhex(raw[2:])).hex()
+        rel.rpc_call = self._fake_rpc(3, tx_by_hash=None, send_result=send)
+        code, _ = rel.submit(payload, "k-dropped")
+        self.assertEqual((code, self._nonce_of(rel, "k-dropped")), (200, 3))
+        # Chain still at 3 and stored tx unknown on chain: reuse 3, no gap.
+        code, _ = rel.submit(payload, "k-after-drop")
+        self.assertEqual((code, self._nonce_of(rel, "k-after-drop")), (200, 3))
+
+    def test_nonce_keeps_ahead_when_stored_tx_still_pending(self):
+        data = _sample_calldata()
+        payload = {"chainId": 84532, "to": BASE_FACTORY, "value": "0", "data": data}
+        rel = self._make_relayer()
+        send = lambda raw: "0x" + relayer.keccak256(bytes.fromhex(raw[2:])).hex()
+        rel.rpc_call = self._fake_rpc(
+            3, tx_by_hash={"hash": "0xpending", "blockNumber": None}, send_result=send)
+        code, _ = rel.submit(payload, "k-pending")
+        self.assertEqual((code, self._nonce_of(rel, "k-pending")), (200, 3))
+        code, _ = rel.submit(payload, "k-next")
+        self.assertEqual((code, self._nonce_of(rel, "k-next")), (200, 4))
+
+    def test_broadcast_returning_wrong_hash_is_ambiguous(self):
+        rel = self._make_relayer()
+        rel.rpc_call = self._fake_rpc(0, send_result="0x" + "11" * 32)
+        with self.assertRaises(RuntimeError):
+            rel.submit(
+                {"chainId": 84532, "to": BASE_FACTORY, "value": "0",
+                 "data": _sample_calldata()}, "k-wrong-hash")
 
 
 if __name__ == "__main__":
