@@ -32,6 +32,10 @@ CORE_SYMBOLS = [
     "ceil_bps_fee", "compute_flat_fee", "mul_div_bps",
     "sign_webhook", "verify_webhook", "next_retry_delay_secs",
     "classify_delivery_outcome", "validate_sweep_batch",
+    # Signed-config money/security logic (lives in sweeproute-core).
+    "verify_config", "licence_state", "may_create_invoice",
+    "may_settle_existing", "validate_policy",
+    "validate_flags_compiled", "canonical_bytes",
 ]
 errors = []
 
