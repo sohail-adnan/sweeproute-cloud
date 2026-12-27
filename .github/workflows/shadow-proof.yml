@@ -28,11 +28,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: shadow-proof
+  group: shadow-deploy
   cancel-in-progress: false
 
 jobs:
+  guard:
+    name: guard (main + exact confirmation, fail closed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless main and exact confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$CONFIRM" = "prove-shadow-testnet"
   prove-shadow:
+    needs: [guard]
     name: prove shadow Worker (testnet, gated)
     if: github.ref == 'refs/heads/main' && inputs.confirm == 'prove-shadow-testnet'
     runs-on: ubuntu-latest
@@ -62,11 +75,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          trap 'rm -f /tmp/sign.der /tmp/sign.pem /tmp/canonical.bin /tmp/sig.bin' EXIT
-          case "$SHADOW_URL" in
-            https://sweeproute-cloud-shadow.*.workers.dev) ;;
-            *) echo "FAIL: shadow_url must be the shadow workers.dev URL"; exit 1 ;;
-          esac
+          PROOF_TMP=$(mktemp -d); export PROOF_TMP; trap 'shred -u "$PROOF_TMP"/* 2>/dev/null || true; rm -rf "$PROOF_TMP"' EXIT
+          if ! printf %s "$SHADOW_URL" | grep -Eq '^https://sweeproute-cloud-shadow\.[a-z0-9-]+\.workers\.dev$'; then
+            echo "FAIL: shadow_url must be exactly the shadow workers.dev URL"; exit 1
+          fi
           python3 - <<'PY'
           import json, os, subprocess, time, urllib.request, urllib.error
 
@@ -98,11 +110,11 @@ jobs:
           def sign(payload_obj):
               canonical = json.dumps(payload_obj, sort_keys=True, separators=(",", ":")).encode()
               der = bytes.fromhex("302e020100300506032b657004220420") + bytes.fromhex(SIGN_HEX)
-              open("/tmp/sign.der","wb").write(der)
-              open("/tmp/canonical.bin","wb").write(canonical)
-              subprocess.run(["openssl","pkey","-inform","DER","-in","/tmp/sign.der","-out","/tmp/sign.pem"],check=True,capture_output=True)
-              subprocess.run(["openssl","pkeyutl","-sign","-inkey","/tmp/sign.pem","-rawin","-in","/tmp/canonical.bin","-out","/tmp/sig.bin"],check=True,capture_output=True)
-              return open("/tmp/sig.bin","rb").read().hex()
+              open(os.path.join(os.environ["PROOF_TMP"],"sign.der"),"wb").write(der)
+              open(os.path.join(os.environ["PROOF_TMP"],"canonical.bin"),"wb").write(canonical)
+              subprocess.run(["openssl","pkey","-inform","DER","-in",os.path.join(os.environ["PROOF_TMP"],"sign.der"),"-out",os.path.join(os.environ["PROOF_TMP"],"sign.pem")],check=True,capture_output=True)
+              subprocess.run(["openssl","pkeyutl","-sign","-inkey",os.path.join(os.environ["PROOF_TMP"],"sign.pem"),"-rawin","-in",os.path.join(os.environ["PROOF_TMP"],"canonical.bin"),"-out",os.path.join(os.environ["PROOF_TMP"],"sig.bin")],check=True,capture_output=True)
+              return open(os.path.join(os.environ["PROOF_TMP"],"sig.bin"),"rb").read().hex()
 
           check("health", call("GET","/health")[0], 200)
           for p in ["/v1/invoices","/v1/sweeps","/predict","/fee-preview","/calldata/sweep","/calldata/sweep-many"]:
