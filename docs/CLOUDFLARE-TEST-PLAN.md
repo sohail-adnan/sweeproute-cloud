@@ -177,8 +177,9 @@ from section 1a. The gate fails until all of that is true.
    (`wrangler d1 migrations apply sweeproute-testnet --local`; files
    `0001`–`0005` in `adapters/cloudflare-worker/migrations/`).
    Pass: `GET /health` returns `status: ok`, `signingKeysHeld: 0`;
-   an unauthenticated `GET /v1/invoices` returns 401; with the local
-   bearer token it returns an empty list. Evidence: terminal transcript
+   `GET /v1/invoices` and `GET /v1/sweeps` answer 410 Gone tombstones
+   before auth (the operator container owns merchant reads); only the
+   scheduled handler remains drain-only. Evidence: terminal transcript
    with tokens redacted (names only).
 2. **Negative config tests.** Point the deploy-profile gate at the
    committed config. Pass: it fails naming all-zero factories, empty
@@ -215,36 +216,51 @@ from section 1a. The gate fails until all of that is true.
    `0001`–`0005` applied; a read-only `wrangler d1 execute` count query
    on `invoices` succeeds. Record the output; re-running migrations is a
    no-op.
-7. **Invoice → testnet payment → webhook.** With the API bearer token
-   (supplied to the test client by Sohail, never committed): create an
-   invoice on Base Sepolia (84532) via `POST /v1/invoices` with an
-   idempotency key and a test webhook receiver; pay the exact amount to
-   the returned CREATE2 deposit address from a testnet wallet; wait for
-   confirmations. Pass: invoice moves to confirmed in
-   `GET /v1/invoices`; the receiver gets one HMAC-signed webhook whose
-   signature verifies against the per-invoice secret; a duplicate
-   invoice POST with the same idempotency key returns the same invoice.
-8. **Cron watcher.** The `*/5 * * * *` trigger drives the scheduled
-   handler. Pass: within two cron periods after payment, the watcher —
-   not a manual call — is what confirms the invoice (timestamps in D1 /
+7. **Merchant writes are 410 tombstones.** All five merchant write paths
+   are tombstones, never live cloud flows:
+   `POST /predict` is a 410 Gone tombstone;
+   `POST /fee-preview` is a 410 Gone tombstone;
+   `POST /calldata/sweep` is a 410 Gone tombstone;
+   `POST /calldata/sweep-many` is a 410 Gone tombstone;
+   `POST /v1/invoices` is a 410 Gone tombstone naming the self-hosted
+   operator container as owner. New invoice creation, payment, HMAC
+   webhook and sweep proof belongs to the operator container, not cloud.
+   Pass: each of the five paths returns `410 Gone` with the
+   operator-container tombstone before authentication;
+   `GET /v1/invoices` answers 410 Gone (tombstone; the operator container
+   owns merchant reads). Evidence: terminal transcript with tokens redacted (names
+   only).
+8. **Cron drain observation.** The `*/5 * * * *` trigger drives the
+   scheduled handler, which stays drain-only for pre-existing D1
+   invoices, webhooks and sweeps until a later deletion slice with
+   drain-empty/export proof. Pass: within two cron periods, the
+   scheduled handler is observed draining pre-existing rows only — no
+   new cloud invoice is created in this step (timestamps in D1 /
    `wrangler tail` logs, no secrets in logs). Also verify the failure
    path once: with the RPC secret temporarily wrong in a preview/local
-   run, the watcher logs the failure and the invoice stays unconfirmed
-   rather than falsely confirmed.
-9. **Sweep calldata + relayer.** `POST /calldata/sweep` for the confirmed
-   invoice returns calldata matching the shared-core golden vectors for
-   the same terms; the cron sweep phase submits through `RELAYER_URL`
-   with `RELAYER_AUTH_TOKEN` and an idempotency key. Pass: testnet sweep
-   transaction succeeds, funds split exactly per the invoice fee terms,
-   `GET /v1/sweeps` shows the batch completed (not `stuck`); a forced
+   run, the watcher logs the failure and a pre-existing pending invoice
+   stays unconfirmed rather than falsely confirmed.
+9. **Drain sweep + relayer.** The five merchant write paths stay 410
+   tombstones: `POST /calldata/sweep` is a 410 Gone tombstone, never a
+   live calldata flow. New sweep calldata and relayer sweep proof
+   belongs to the operator container, not cloud. The scheduled sweep
+   phase drains pre-existing confirmed invoices only through
+   `RELAYER_URL` with `RELAYER_AUTH_TOKEN` and an idempotency key. Pass:
+   for pre-existing rows, a drained testnet sweep transaction succeeds
+   and funds split exactly per the invoice fee terms;
+   `GET /v1/sweeps` answers 410 Gone (tombstone; the operator container
+   owns merchant reads) and the batch is completed (not `stuck`) in D1; a forced
    retry reuses the same idempotency key and returns the same tx hash;
    an ambiguous relayer outcome lands in `submission_unknown`, never
-   double-submitted. Without the relayer configured, confirmed invoices
-   stay visible and unswept — never falsely marked swept.
+   double-submitted. Without the relayer configured, pre-existing
+   confirmed invoices stay visible and unswept — never falsely marked
+   swept.
 10. **Rollback drill.** Record the previous version id
     (`wrangler deployments list`), deploy, then
     `wrangler rollback <previous-version-id>` and re-check `/health`
-    and `GET /v1/invoices`. D1: take a Time Travel restore point before
+    plus `GET /v1/invoices` returning 410 Gone (tombstone; the operator
+    container owns merchant reads, the scheduled handler still drains).
+    D1: take a Time Travel restore point before
     migrations (`wrangler d1 time-travel info sweeproute-testnet`) and
     record the bookmark; migrations are forward-only, so schema rollback
     means Time Travel restore to that bookmark, tested on a throwaway
@@ -252,10 +268,14 @@ from section 1a. The gate fails until all of that is true.
     rotate the value with `wrangler secret put` (old value stops working
     immediately); cron stop = remove the trigger and redeploy, or pause
     in the dashboard, and confirm no scheduled runs follow.
-11. **Close-out evidence.** Workflow run URL, version ids before/after,
-    migration list, invoice id, payment tx hash, webhook delivery log,
-    sweep tx hash, rollback result. Only with all of these may C7/`[OPEN]`
-    markers be proposed for removal, in a separate reviewed PR.
+11. **Close-out evidence.** Cloud drain-slice evidence: workflow run
+    URL, version ids before/after, migration list, rollback result, and
+    drain observation of pre-existing D1 rows (no new cloud merchant
+    work). New invoice id, payment tx hash, webhook delivery log and
+    sweep tx hash proof belongs to the operator container, not cloud.
+    The historical C6/C7 deployed proof recorded in CONTRACTS.md stays
+    intact and unchanged; no new live/deploy proof is claimed here, and
+    any `[OPEN]` marker removal stays a separate reviewed PR.
 
 ## 4. Exact inputs checklist for Sohail
 

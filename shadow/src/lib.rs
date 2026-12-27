@@ -708,6 +708,8 @@ pub mod fee;
 pub mod gateway;
 #[cfg(feature = "mod-reconciliation")]
 pub mod reconciliation;
+#[cfg(feature = "mod-module-registry")]
+pub mod module_registry;
 
 #[cfg(test)]
 mod tests;
