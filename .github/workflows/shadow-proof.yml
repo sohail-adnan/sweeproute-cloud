@@ -61,6 +61,8 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/sign.der /tmp/sign.pem /tmp/canonical.bin /tmp/sig.bin' EXIT
           case "$SHADOW_URL" in
             https://sweeproute-cloud-shadow.*.workers.dev) ;;
             *) echo "FAIL: shadow_url must be the shadow workers.dev URL"; exit 1 ;;
@@ -112,10 +114,9 @@ jobs:
           st, key = call("POST","/admin/operators/keys",{"keyId":f"key-{OP}","operatorId":OP,"scopes":["config-read","heartbeat-write","catchup-write"]},admin=True)
           check("issue key 201", st, 201)
           secret = key["secretHex"]
-          print(f"::add-mask::{secret}")
           st, key2 = call("POST","/admin/operators/keys",{"keyId":f"key-ro-{OP}","operatorId":OP,"scopes":["config-read"]},admin=True)
           check("issue read-only key 201", st, 201)
-          secret_ro = key2["secretHex"]; print(f"::add-mask::{secret_ro}")
+          secret_ro = key2["secretHex"]
 
           def config(epoch, schedule, revoked=None):
               return {
@@ -163,7 +164,6 @@ jobs:
           check("audit log 200", call("GET","/admin/audit-log",admin=True)[0], 200)
           print(f"OK shadow proof: {len(results)} checks pass, operator {OP}")
           PY
-          rm -f /tmp/sign.der /tmp/sign.pem /tmp/canonical.bin /tmp/sig.bin
 
       - name: Shadow D1 inventory, export, scratch restore (counts only)
         env:
@@ -184,12 +184,15 @@ jobs:
           print(f"OK: {len(names)} shadow tables, zero merchant tables")
           PY
           umask 077
+          SCRATCH="sweeproute-shadow-scratch-${GITHUB_RUN_ID}"
+          trap 'wrangler d1 delete "$SCRATCH" --skip-confirmation >/dev/null 2>&1 || true; shred -u /tmp/shadow-export.sql 2>/dev/null || rm -f /tmp/shadow-export.sql' EXIT
           wrangler d1 export sweeproute-shadow --remote --config shadow/wrangler.toml --env shadow --output /tmp/shadow-export.sql
           wc -c /tmp/shadow-export.sql
-          wrangler d1 create sweeproute-shadow-scratch || true
-          wrangler d1 execute sweeproute-shadow-scratch --remote --file /tmp/shadow-export.sql --yes
-          wrangler d1 execute sweeproute-shadow-scratch --remote \
+          wrangler d1 create "$SCRATCH"
+          wrangler d1 execute "$SCRATCH" --remote --file /tmp/shadow-export.sql --yes
+          wrangler d1 execute "$SCRATCH" --remote \
             --command "SELECT (SELECT COUNT(*) FROM operators) AS operators, (SELECT COUNT(*) FROM signed_config_versions) AS configs, (SELECT COUNT(*) FROM fee_policy_audit_log) AS audit;" --json
-          wrangler d1 delete sweeproute-shadow-scratch --skip-confirmation
-          shred -u /tmp/shadow-export.sql 2>/dev/null || rm -f /tmp/shadow-export.sql
+          wrangler d1 delete "$SCRATCH" --skip-confirmation
+          shred -u /tmp/shadow-export.sql
+          trap - EXIT
           echo "OK: export scratch-restore counts proven, scratch deleted, export shredded"
