@@ -171,6 +171,47 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         self.assertIn("drain-only", plan)
         self.assertRegex(plan, r"scheduled\s+handler[^.]{0,120}drain-only")
 
+    def test_c24_readme_names_merchant_flows_as_tombstones(self) -> None:
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        # C24.E11: README no longer describes deleted merchant flows as
+        # live cloud behaviour; the seven removed paths are named only as
+        # 410 tombstones and never as live Worker routes or flows.
+        merchant_routes = (
+            ("POST", "/predict"),
+            ("POST", "/fee-preview"),
+            ("POST", "/calldata/sweep"),
+            ("POST", "/calldata/sweep-many"),
+            ("POST", "/v1/invoices"),
+            ("GET", "/v1/sweeps"),
+            ("GET", "/v1/invoices"),
+        )
+        for method, path in merchant_routes:
+            self.assertIn(f'("{method}", "{path}")', modules)
+            self.assertNotIn((method, path), worker_routes(self.worker_source))
+            matching = [
+                line
+                for line in self.readme.splitlines()
+                if f"{method} {path}" in line
+            ]
+            self.assertTrue(
+                matching, f"README must name {method} {path} as a tombstone"
+            )
+            for line in matching:
+                self.assertIn("410", line)
+                self.assertIn("tombstone", line)
+        self.assertTrue(
+            "operator-control" in self.readme or "operator control" in self.readme
+        )
+        self.assertIn("drain-only", self.readme)
+        for stale in (
+            "predict, fee-preview, invoice creation and sweep calldata resolve",
+            "calldata/sweep` and `calldata/sweep-many` reject dust",
+            "on payment routes",
+            "predict/invoice/calldata responses",
+            "stay visible unswept",
+        ):
+            self.assertNotIn(stale, self.readme)
+
     def test_open_contracts_remain_open_and_stale_limiter_notes_are_gone(self) -> None:
         contracts = (ROOT / "CONTRACTS.md").read_text()
         # C6/C7 closed 2026-12-26 only with the deployed proof recorded
