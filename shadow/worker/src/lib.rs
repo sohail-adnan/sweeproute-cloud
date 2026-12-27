@@ -33,6 +33,9 @@ use sweeproute_cloud_shadow::OperatorStatus;
 use sweeproute_cloud_shadow::{route, sha256_hex, Identity, RouteDecision, Scope};
 use worker::*;
 
+#[cfg(feature = "mod-signed-config")]
+mod wire;
+
 pub(crate) type ApiError = (u16, String);
 pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 

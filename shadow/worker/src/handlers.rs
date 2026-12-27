@@ -219,9 +219,24 @@ pub(crate) async fn operator_config(env: &Env, identity: Option<&Identity>) -> A
     }))
 }
 
+/// Verify a published wire config in shared core: same canonical
+/// bytes, fee policy and revocation rules the node enforces. The
+/// shadow licence/policy JSON shape is not accepted here.
+#[cfg(feature = "mod-signed-config")]
+pub(crate) fn verify_wire_config(
+    wire: &crate::wire::WireConfig,
+    public_key: &[u8; 32],
+    last_epoch: u64,
+) -> Result<(), String> {
+    let (cfg, sig) = wire.decode()?;
+    let pinned = |_key_id: &str| Some(*public_key);
+    sweeproute_core::signedconfig::verify_config(&cfg, &sig, &pinned, &wire.operator_id, last_epoch)
+        .map_err(|_| "config signature verification failed".to_string())
+}
+
 #[cfg(feature = "mod-signed-config")]
 pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Response> {
-    let config: sweeproute_cloud_shadow::SignedConfig = parse_body(body)?;
+    let config: crate::wire::WireConfig = parse_body(body)?;
     // Fail closed without the pinned platform public key, and
     // verify before anything is stored. Signing stays external.
     let configured = env
@@ -234,7 +249,7 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
             "SELECT epoch FROM signed_config_versions WHERE operator_id = ?1 \
              ORDER BY epoch DESC LIMIT 1",
         )
-        .bind(&[config.licence.operator_id.clone().into()])
+        .bind(&[config.operator_id.clone().into()])
         .map_err(storage_err)?
         .first::<serde_json::Value>(None)
         .await
@@ -243,25 +258,15 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         .as_ref()
         .and_then(|v| v.get("epoch"))
         .and_then(serde_json::Value::as_u64);
-    if last_epoch.is_some_and(|last| config.licence.epoch <= last) {
+    if last_epoch.is_some_and(|last| config.epoch <= last) {
         return Err(err(409, "config epoch must increase"));
     }
     let last_epoch = last_epoch.unwrap_or(0);
-    config
-        .verify(&public_key, last_epoch)
+    verify_wire_config(&config, &public_key, last_epoch)
         .map_err(|_| err(403, "config signature verification failed"))?;
-    config
-        .policy
-        .validate()
-        .map_err(|_| err(400, "fee policy invalid"))?;
-    #[cfg(feature = "mod-fee-policy")]
-    config
-        .fee_schedule
-        .validate()
-        .map_err(|_| err(400, "fee schedule invalid"))?;
     let operator = db(env)?
         .prepare("SELECT id FROM operators WHERE id = ?1")
-        .bind(&[config.licence.operator_id.clone().into()])
+        .bind(&[config.operator_id.clone().into()])
         .map_err(storage_err)?
         .first::<serde_json::Value>(None)
         .await
@@ -278,8 +283,8 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
              VALUES (?1, ?2, ?3, ?4)",
         )
         .bind(&[
-            config.licence.operator_id.clone().into(),
-            (config.licence.epoch as f64).into(),
+            config.operator_id.clone().into(),
+            (config.epoch as f64).into(),
             config_json.into(),
             config.signature_hex.clone().into(),
         ])
@@ -293,24 +298,21 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
                revoked_at = excluded.revoked_at",
         )
         .bind(&[
-            config.licence.operator_id.clone().into(),
-            (config.licence.epoch as f64).into(),
-            (config.licence.expires_at as f64).into(),
-            (config.licence.grace_secs as f64).into(),
-            config
-                .licence
-                .revoked_at
-                .map(|at| (at as f64).into())
-                .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+            config.operator_id.clone().into(),
+            (config.epoch as f64).into(),
+            (config.expires_at as f64).into(),
+            (config.grace_secs as f64).into(),
+            if config.revoked_at == 0 {
+                worker::wasm_bindgen::JsValue::NULL
+            } else {
+                (config.revoked_at as f64).into()
+            },
         ])
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
         "signed-config.publish",
-        format!(
-            "operator {} epoch {}",
-            config.licence.operator_id, config.licence.epoch
-        ),
+        format!("operator {} epoch {}", config.operator_id, config.epoch),
     )?;
     database
         .batch(vec![insert_config, upsert_licence, audit])
@@ -320,8 +322,8 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         201,
         &serde_json::json!({
             "status": "published",
-            "operatorId": config.licence.operator_id,
-            "epoch": config.licence.epoch,
+            "operatorId": config.operator_id,
+            "epoch": config.epoch,
         }),
     )
     .map_err(storage_err)
@@ -582,7 +584,11 @@ pub(crate) async fn upsert_deployment(body: &str, env: &Env) -> ApiResult<Respon
 // ------------------------------------------------------------ heartbeat
 
 #[cfg(feature = "mod-heartbeat")]
-pub(crate) async fn heartbeat(body: &str, env: &Env, identity: Option<&Identity>) -> ApiResult<Response> {
+pub(crate) async fn heartbeat(
+    body: &str,
+    env: &Env,
+    identity: Option<&Identity>,
+) -> ApiResult<Response> {
     let identity = identity.ok_or_else(|| err(401, "operator key invalid"))?;
     let beat: sweeproute_cloud_shadow::Heartbeat = parse_body(body)?;
     identity
@@ -614,7 +620,11 @@ pub(crate) async fn heartbeat(body: &str, env: &Env, identity: Option<&Identity>
 }
 
 #[cfg(feature = "mod-heartbeat")]
-pub(crate) async fn catchup(body: &str, env: &Env, identity: Option<&Identity>) -> ApiResult<Response> {
+pub(crate) async fn catchup(
+    body: &str,
+    env: &Env,
+    identity: Option<&Identity>,
+) -> ApiResult<Response> {
     let identity = identity.ok_or_else(|| err(401, "operator key invalid"))?;
     let event: sweeproute_cloud_shadow::CatchupEvent = parse_body(body)?;
     identity
@@ -650,4 +660,3 @@ pub(crate) async fn catchup(body: &str, env: &Env, identity: Option<&Identity>) 
         "applied": applied,
     }))
 }
-

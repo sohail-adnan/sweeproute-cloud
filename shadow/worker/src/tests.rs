@@ -174,6 +174,7 @@ fn test_c27_worker_native_libraries_and_no_merchant_code() {
         "subtle",
         "getrandom",
         "sweeproute-cloud-shadow",
+        "sweeproute-core",
     ] {
         assert!(cargo.contains(library), "native library {library} missing");
     }
@@ -189,7 +190,12 @@ fn test_c27_worker_native_libraries_and_no_merchant_code() {
     ] {
         assert!(cargo.contains(feature), "feature flag {feature} missing");
     }
-    let source = format!("{}\n{}", include_str!("lib.rs"), include_str!("handlers.rs")).to_lowercase();
+    let source = format!(
+        "{}\n{}",
+        include_str!("lib.rs"),
+        include_str!("handlers.rs")
+    )
+    .to_lowercase();
     for forbidden in [
         "create table",
         "from invoices",
@@ -216,4 +222,23 @@ fn test_c27_worker_native_libraries_and_no_merchant_code() {
     ] {
         assert!(source.contains(route_path), "route {route_path} missing");
     }
+}
+
+#[cfg(feature = "mod-signed-config")]
+#[test]
+fn test_c25_worker_signed_config_core_wire_fixture_verifies() {
+    // Real node fixture: core canonical bytes, pre-signed outside
+    // both adapters. The shadow licence/policy JSON shape must not
+    // parse as a wire config.
+    let wire_json = r#"{"keyId":"platform-test","operatorId":"op-A","epoch":1,"issuedAt":1000,"expiresAt":10000,"graceSecs":1000,"revokedAt":0,"revocationMode":"grace","revocationGraceDays":0,"revocationReasonCode":0,"revocationEffectiveAt":0,"revocationRequestedBy":"","revocationSecondApprover":"","feePolicy":{"defaultTerms":{"flatMicros":1000000,"platformBps":100},"tiers":[],"operatorOverride":null,"merchantOverrides":[],"operatorMarkupBps":0,"operatorBpsCap":1500},"flags":0,"signatureHex":"83e2991e40b3a03dc2b318f1a0ddd639d2607f7bf0735f40119b7c8c25db32ecdaecbf3f7529e6f8629f1773d3093181c770b36d8af672f0013ca30a9f981204"}"#;
+    let wire: crate::wire::WireConfig = serde_json::from_str(wire_json).expect("wire fixture");
+    let public_key: [u8; 32] =
+        hex::decode("ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    assert!(crate::handlers::verify_wire_config(&wire, &public_key, 0).is_ok());
+    assert!(crate::handlers::verify_wire_config(&wire, &public_key, 1).is_err());
+    let shadow_shape = r#"{"licence":{"operatorId":"op-A","epoch":1,"expiresAt":10000,"graceSecs":1000,"revokedAt":null},"policy":{},"feeSchedule":{},"signatureHex":"00"}"#;
+    assert!(serde_json::from_str::<crate::wire::WireConfig>(shadow_shape).is_err());
 }

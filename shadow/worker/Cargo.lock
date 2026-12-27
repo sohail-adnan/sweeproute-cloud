@@ -876,6 +876,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "sweeproute-cloud-shadow",
+ "sweeproute-core",
  "worker",
 ]
 

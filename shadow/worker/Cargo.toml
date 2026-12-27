@@ -34,6 +34,9 @@ subtle = "2"
 getrandom = { version = "0.2", features = ["js"] }
 worker = { version = "0.10", features = ["d1"] }
 sweeproute-cloud-shadow = { path = ".." }
+# Same shared-core revision as node/shadow (paired pin); signed-config
+# verification and canonical bytes live in core only.
+sweeproute-core = { git = "https://github.com/sohail-adnan/sweeproute-core", rev = "93b3fd824fae051dcf7ff8d5a2d660b9bf984011", features = ["signedconfig"] }
 
 [profile.release]
 opt-level = "s"
