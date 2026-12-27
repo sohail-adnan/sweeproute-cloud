@@ -1,0 +1,43 @@
+[package]
+name = "sweeproute-cloud-shadow"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "LicenseRef-Proprietary"
+description = "Shadow clean SweepRoute cloud control plane. Operator control only; not deployed; live cloud untouched until cutover proof (CONTRACTS.md C25)."
+
+[features]
+default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway"]
+mod-operators = []
+mod-keys = []
+mod-signed-config = ["dep:ed25519-dalek"]
+mod-heartbeat = []
+mod-deployments = []
+mod-fee-policy = []
+mod-admin-ui = []
+mod-gateway = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2"
+thiserror = "2"
+ed25519-dalek = { version = "2", optional = true, default-features = false, features = ["alloc"] }
+# Same shared-core revision as live cloud and node (paired pin, C12/C24).
+sweeproute-core = { git = "https://github.com/sohail-adnan/sweeproute-core", rev = "4bd2e5e58d844e5e774d5f4e640a256bab314b49" }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["alloc", "rand_core"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

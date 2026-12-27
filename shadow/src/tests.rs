@@ -1,0 +1,500 @@
+use super::*;
+
+fn operator(id: &str) -> Operator {
+    Operator {
+        id: id.into(),
+        name: format!("Operator {id}"),
+        collector: "0x1111111111111111111111111111111111111111".into(),
+        status: OperatorStatus::Active,
+    }
+}
+
+fn policy(epoch: u64) -> FeePolicy {
+    FeePolicy {
+        chain_id: 84532,
+        operator_collector: "0x1111111111111111111111111111111111111111".into(),
+        recipient: "0x0000000000000000000000000000000000000000".into(),
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 100,
+        operator_fee_bps: 50,
+        epoch,
+    }
+}
+
+#[test]
+fn test_c25_shadow_has_no_merchant_surface_or_credential_columns() {
+    for module in MODULES {
+        for forbidden in ["merchant", "invoice", "watcher", "sweep", "webhook"] {
+            assert!(!module.name.contains(forbidden), "{}", module.name);
+            assert!(!module.feature.contains(forbidden), "{}", module.feature);
+            for table in module.tables {
+                assert!(!table.contains(forbidden), "{table}");
+            }
+        }
+        assert!(module.feature.starts_with("mod-"));
+    }
+    for (method, path) in MERCHANT_TOMBSTONES {
+        assert_eq!(route(method, path), RouteDecision::MerchantTombstone);
+    }
+    assert_eq!(route("GET", "/health"), RouteDecision::Health);
+    assert_eq!(route("GET", "/nope"), RouteDecision::NotFound);
+    let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
+    for forbidden in [
+        "invoices",
+        "sweep_batches",
+        "watcher_cursors",
+        "webhook_deliveries",
+        "deposit_events",
+        "webhook_secret",
+        "api_key ",
+        "secret_value",
+        "private_key",
+    ] {
+        assert!(!schema.contains(forbidden), "schema contains {forbidden}");
+    }
+    assert!(schema.contains("key_hash"));
+    // Same shared-core pin as live cloud and node.
+    let cargo = include_str!("../Cargo.toml");
+    assert!(cargo.contains(SHARED_CORE_REV));
+}
+
+#[test]
+fn test_c25_operator_key_hash_only_scoped_and_revocable() {
+    let mut store = Store::default();
+    store.register_operator(operator("op-a")).unwrap();
+    store.register_operator(operator("op-b")).unwrap();
+    let secret = [7u8; 32];
+    store
+        .issue_key("k1", "op-a", vec![Scope::HeartbeatWrite], &secret)
+        .unwrap();
+    // Stored row holds a hash, never the secret material.
+    let row = &store.keys["k1"];
+    assert_eq!(row.key_hash.len(), 64);
+    assert_ne!(row.key_hash, hex::encode(secret));
+    let identity = store.authenticate("k1", &secret).unwrap();
+    assert_eq!(identity.operator_id, "op-a");
+    assert!(identity.require(Scope::HeartbeatWrite).is_ok());
+    assert!(identity.require(Scope::CatchupWrite).is_err());
+    assert!(identity.require_self("op-b").is_err());
+    assert!(store.authenticate("k1", &[9u8; 32]).is_err());
+    store.revoke_key("k1").unwrap();
+    assert!(store.authenticate("k1", &secret).is_err());
+}
+
+#[cfg(feature = "mod-signed-config")]
+#[test]
+fn test_c25_signed_config_tamper_epoch_revocation_and_grace() {
+    use ed25519_dalek::{Signer, SigningKey};
+    // Test-only signer: production signing is external (offline or
+    // managed key service); the shadow stores no signing key.
+    let signing = SigningKey::from_bytes(&[3u8; 32]);
+    let public = signing.verifying_key().to_bytes();
+    let licence = Licence {
+        operator_id: "op-a".into(),
+        epoch: 5,
+        expires_at: 1_000,
+        grace_secs: 2_592_000,
+        revoked_at: None,
+    };
+    let mut config = SignedConfig {
+        licence: licence.clone(),
+        policy: policy(1),
+        fee_schedule: crate::fee::FeeSchedule::default_schedule(),
+        signature_hex: String::new(),
+    };
+    config.signature_hex = hex::encode(signing.sign(&config.canonical_bytes()).to_bytes());
+    assert!(config.verify(&public, 5).is_ok());
+    // Epoch rollback refused even with a valid signature.
+    assert!(config.verify(&public, 6).is_err());
+    // Tamper refused.
+    let mut tampered = config.clone();
+    tampered.policy.platform_fee_bps = 0;
+    assert!(tampered.verify(&public, 5).is_err());
+    // Outage is not revocation: grace keeps new invoices open, then
+    // expiry pauses only new invoices; settling always continues.
+    assert_eq!(licence.state_at(1_000), LicenceState::Active);
+    assert_eq!(licence.state_at(2_000), LicenceState::Grace);
+    assert!(licence.state_at(2_000).can_create_new_invoice());
+    let expired = licence.state_at(1_000 + 2_592_000 + 1);
+    assert_eq!(expired, LicenceState::ExpiredPausedNew);
+    assert!(!expired.can_create_new_invoice());
+    assert!(expired.can_settle_existing());
+    // Signed revocation pauses new invoices immediately.
+    let mut revoked = licence;
+    revoked.revoked_at = Some(500);
+    assert_eq!(revoked.state_at(500), LicenceState::RevokedPausedNew);
+    assert!(!revoked.state_at(500).can_create_new_invoice());
+    assert!(revoked.state_at(500).can_settle_existing());
+}
+
+#[test]
+fn test_c25_heartbeat_allowlist_and_catchup_dedupe_isolation() {
+    let mut store = Store::default();
+    store.register_operator(operator("op-a")).unwrap();
+    let secret = [5u8; 32];
+    store
+        .issue_key(
+            "k1",
+            "op-a",
+            vec![Scope::HeartbeatWrite, Scope::CatchupWrite],
+            &secret,
+        )
+        .unwrap();
+    let identity = store.authenticate("k1", &secret).unwrap();
+    let beat: Heartbeat = serde_json::from_str(
+        r#"{"operatorId":"op-a","nodeVersion":"0.1.0","configEpoch":5,"licenceState":"active","healthy":true,"settledCount":3}"#,
+    )
+    .unwrap();
+    store.heartbeat(&identity, beat).unwrap();
+    // A merchant or secret field cannot ride the heartbeat.
+    assert!(serde_json::from_str::<Heartbeat>(
+        r#"{"operatorId":"op-a","nodeVersion":"0.1.0","configEpoch":5,"licenceState":"active","healthy":true,"settledCount":3,"webhookSecret":"x"}"#
+    )
+    .is_err());
+    let event = CatchupEvent {
+        operator_id: "op-a".into(),
+        seq: 1,
+        kind: "settled".into(),
+        detail: "count 1".into(),
+    };
+    assert!(store.catchup(&identity, event.clone()).unwrap());
+    assert!(
+        !store.catchup(&identity, event).unwrap(),
+        "replay applies nothing twice"
+    );
+    let foreign = CatchupEvent {
+        operator_id: "op-b".into(),
+        seq: 1,
+        kind: "settled".into(),
+        detail: "count 1".into(),
+    };
+    assert!(store.catchup(&identity, foreign).is_err());
+}
+
+#[test]
+fn test_c25_export_restore_round_trip_operator_policy_audit() {
+    let mut store = Store::default();
+    store.register_operator(operator("op-a")).unwrap();
+    store.upsert_policy("admin", policy(1)).unwrap();
+    assert!(
+        store.upsert_policy("admin", policy(1)).is_err(),
+        "epoch must increase"
+    );
+    store
+        .upsert_deployment(Deployment {
+            chain_id: 84532,
+            factory: "0x2222222222222222222222222222222222222222".into(),
+            token: "0x3333333333333333333333333333333333333333".into(),
+        })
+        .unwrap();
+    let export = store.export_migration();
+    let restored = Store::restore_migration(&export).unwrap();
+    assert_eq!(restored.operators, store.operators);
+    assert_eq!(restored.policies, store.policies);
+    assert_eq!(restored.audit, store.audit);
+    assert_eq!(restored.deployments, store.deployments);
+    // No key material in the export.
+    assert!(!export.contains("key_hash"));
+    // Tampered export refused.
+    assert!(Store::restore_migration(&export.replace("op-a", "op-z")).is_err());
+    // Fee caps come from shared core.
+    let mut bad = policy(2);
+    bad.flat_fee_usd_micros = 1_000_001;
+    assert!(bad.validate().is_err());
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_c26_fee_default_tiers_overrides_and_bounds() {
+    use crate::fee::*;
+    let schedule = FeeSchedule::default_schedule();
+    let base = schedule.resolve(None, 0);
+    assert_eq!(base.platform.flat_fee_usd_micros, 1_000_000);
+    assert_eq!(base.platform.platform_fee_bps, 100);
+    assert_eq!(base.source, FeeSource::Default);
+    // Weekly tier lowers only the percentage, flat stays USD 1.
+    let tiered = schedule.resolve(None, 70_000_000_000);
+    assert_eq!(tiered.platform.platform_fee_bps, 90);
+    assert_eq!(tiered.platform.flat_fee_usd_micros, 1_000_000);
+    assert_eq!(tiered.source, FeeSource::WeeklyTier);
+    // Per-operator override beats the tier.
+    let mut s = schedule.clone();
+    s.operator_override = Some(PlatformFee {
+        flat_fee_usd_micros: 500_000,
+        platform_fee_bps: 50,
+    });
+    s.operator_markup_bps = 200;
+    let op = s.resolve(None, 350_000_000_000_000);
+    assert_eq!(op.source, FeeSource::OperatorOverride);
+    assert_eq!(op.operator_markup_bps, 200);
+    // Per-merchant override only where mapping allows and merchant mapped.
+    s.merchant_overrides.insert(
+        "m1".into(),
+        PlatformFee {
+            flat_fee_usd_micros: 0,
+            platform_fee_bps: 10,
+        },
+    );
+    assert_eq!(s.resolve(Some("m1"), 0).source, FeeSource::OperatorOverride);
+    s.merchant_overrides_allowed = true;
+    assert_eq!(s.resolve(Some("m1"), 0).source, FeeSource::OperatorOverride);
+    s.mapped_merchants.push("m1".into());
+    let merchant = s.resolve(Some("m1"), 0);
+    assert_eq!(merchant.source, FeeSource::MerchantOverride);
+    assert_eq!(merchant.platform.platform_fee_bps, 10);
+    // Bounds are shared-core caps, for platform and markup alike.
+    let mut bad = s.clone();
+    bad.default.platform_fee_bps = 101;
+    assert!(bad.validate().is_err());
+    let mut bad2 = s.clone();
+    bad2.operator_markup_bps = 1_501;
+    assert!(bad2.validate().is_err());
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_c26_fee_draft_preview_second_approval_audit() {
+    use crate::fee::*;
+    let current = FeeSchedule::default_schedule();
+    let mut next = current.clone();
+    next.epoch = 1;
+    next.operator_override = Some(PlatformFee {
+        flat_fee_usd_micros: 1_000_000,
+        platform_fee_bps: 80,
+    });
+    // Preview math is exact shared-core math: USD 50 at 6 decimals,
+    // USD 1 flat plus 0.80 percent of 50 is USD 1.40 platform fee.
+    let resolved = next.resolve(None, 0);
+    let preview = preview(&resolved, 50_000_000, 6).unwrap();
+    assert_eq!(preview.platform_fee, 1_400_000);
+    assert_eq!(preview.net_amount, 48_600_000);
+    assert!(preview.sweepable);
+    let mut draft = FeeDraft::new("d1", "admin-a", next.clone(), &current).unwrap();
+    assert!(draft.apply().is_err(), "unapproved draft cannot apply");
+    draft.submit();
+    assert!(draft.approve("admin-a").is_err(), "no self-approval");
+    draft.approve("admin-b").unwrap();
+    assert_eq!(draft.apply().unwrap().epoch, 1);
+    // A platform draft cannot touch the operator markup.
+    let mut markup = next;
+    markup.operator_markup_bps = 100;
+    assert!(FeeDraft::new("d2", "admin-a", markup, &current).is_err());
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_c26_fee_locked_at_invoice_and_enforced_from_cache_offline() {
+    use crate::fee::*;
+    let schedule = FeeSchedule::default_schedule();
+    let locked = lock_fee("dep-1", schedule.resolve(None, 0));
+    // A later schedule change never reprices the old deposit.
+    let mut changed = schedule.clone();
+    changed.epoch = 9;
+    changed.default = PlatformFee {
+        flat_fee_usd_micros: 0,
+        platform_fee_bps: 0,
+    };
+    assert_eq!(
+        settle_terms(&locked, &changed).platform.platform_fee_bps,
+        100
+    );
+    assert_eq!(locked.terms_hash.len(), 64);
+    // Cached signed config enforces locally with no cloud call:
+    // grace still resolves, revocation pauses new invoices only.
+    let licence = Licence {
+        operator_id: "op-a".into(),
+        epoch: 1,
+        expires_at: 1_000,
+        grace_secs: 2_592_000,
+        revoked_at: None,
+    };
+    let cached = CachedConfig {
+        config: SignedConfig {
+            licence: licence.clone(),
+            policy: policy(1),
+            fee_schedule: schedule,
+            signature_hex: String::new(),
+        },
+    };
+    assert!(cached.resolve_new_invoice_fee(2_000, None, 0).is_ok());
+    let mut revoked = cached.clone();
+    revoked.config.licence.revoked_at = Some(1_500);
+    assert!(revoked.resolve_new_invoice_fee(2_000, None, 0).is_err());
+    assert!(licence.state_at(2_000).can_settle_existing());
+}
+
+#[test]
+fn test_c26_admin_cannot_move_funds_trap_or_read_secrets() {
+    for module in MODULES {
+        for (method, path) in module.routes {
+            for forbidden in [
+                "sweep",
+                "withdraw",
+                "transfer",
+                "secret",
+                "key-material",
+                "trap",
+            ] {
+                assert!(
+                    !path.contains(forbidden),
+                    "admin route {method} {path} must not exist"
+                );
+            }
+        }
+    }
+    let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
+    for forbidden in ["secret", "private_key", "webhook"] {
+        assert!(!schema.contains(forbidden), "schema contains {forbidden}");
+    }
+}
+
+#[cfg(feature = "mod-gateway")]
+#[test]
+fn test_c27_gateway_path_merchant_never_calls_cloud() {
+    use crate::gateway::*;
+    // Merchant paths are denied at the gateway in every case.
+    for (method, path) in MERCHANT_TOMBSTONES {
+        assert_eq!(
+            decide(
+                method,
+                path,
+                Caller::OperatorContainer,
+                &[Scope::ConfigRead],
+                0
+            ),
+            GatewayDecision::MerchantDirectDenied
+        );
+    }
+    // Operator container with the right scope is allowed.
+    assert!(matches!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::OperatorContainer,
+            &[Scope::HeartbeatWrite],
+            100
+        ),
+        GatewayDecision::Allow(_)
+    ));
+    // Wrong caller class or missing scope is forbidden.
+    assert_eq!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::Admin,
+            &[Scope::HeartbeatWrite],
+            100
+        ),
+        GatewayDecision::Forbidden
+    );
+    assert_eq!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::OperatorContainer,
+            &[Scope::ConfigRead],
+            100
+        ),
+        GatewayDecision::Forbidden
+    );
+    // Oversized bodies and unknown routes never reach the core.
+    assert_eq!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::OperatorContainer,
+            &[Scope::HeartbeatWrite],
+            99_999
+        ),
+        GatewayDecision::TooLarge
+    );
+    assert_eq!(
+        decide("GET", "/nope", Caller::Admin, &[], 0),
+        GatewayDecision::NotFound
+    );
+    // Every rule carries caller, rate limit, and a body limit, and
+    // operator routes carry a scope.
+    for rule in GATEWAY_RULES {
+        assert!(rule.rate_limit_per_minute > 0, "{}", rule.path);
+        if rule.caller == Caller::OperatorContainer {
+            assert!(rule.scope.is_some(), "{}", rule.path);
+        }
+    }
+    for protection in [
+        "waf-managed-rules",
+        "bot-management",
+        "rate-limit-per-key",
+        "audit-log-every-admin-write",
+    ] {
+        assert!(EDGE_PROTECTIONS.contains(&protection));
+    }
+}
+
+#[test]
+fn test_c27_minimal_schema_exact_tables() {
+    let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
+    let mut tables: Vec<&str> = schema
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("create table "))
+        .map(|rest| rest.split_whitespace().next().unwrap_or(""))
+        .collect();
+    tables.sort_unstable();
+    assert_eq!(
+        tables,
+        [
+            "catchup_events",
+            "factory_deployments",
+            "fee_drafts",
+            "fee_policies",
+            "fee_policy_audit_log",
+            "fee_schedule",
+            "heartbeats",
+            "licence_state",
+            "operator_keys",
+            "operators",
+            "signed_config_versions",
+        ]
+    );
+    for forbidden in [
+        "wallet",
+        "funds",
+        "private_key",
+        "webhook",
+        "invoice",
+        "sweep",
+        "merchant",
+    ] {
+        assert!(!schema.contains(forbidden), "schema contains {forbidden}");
+    }
+}
+
+#[cfg(feature = "mod-gateway")]
+#[test]
+fn test_c27_native_libraries_only_and_measured() {
+    use crate::gateway::NATIVE_LIBRARIES;
+    let cargo = include_str!("../Cargo.toml");
+    for (name, _purpose) in NATIVE_LIBRARIES {
+        assert!(cargo.contains(name), "native library {name} not declared");
+    }
+    // No hand-rolled crypto or encoding primitives in shadow source.
+    for source in [
+        include_str!("lib.rs"),
+        include_str!("fee.rs"),
+        include_str!("gateway.rs"),
+    ] {
+        for forbidden in [
+            "fn sha256(",
+            "fn hmac",
+            "fn hex_encode",
+            "wrapping_add(0x",
+            "SBOX",
+            "fn sign(",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "hand-rolled primitive: {forbidden}"
+            );
+        }
+    }
+    assert!(cargo.contains(SHARED_CORE_REV));
+}
