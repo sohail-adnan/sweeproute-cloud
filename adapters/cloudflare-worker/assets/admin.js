@@ -68,16 +68,18 @@
     const box = document.getElementById("operators-list");
     clear(box);
     document.getElementById("st-operators").textContent = String(list.length);
-    const revSelect = document.getElementById("rev-operator");
-    const keep = revSelect.value;
-    clear(revSelect);
-    for (const op of list) {
-      revSelect.appendChild(el("option", {
-        value: op.id || op.operatorCollector,
-        text: `${op.name} (${op.operatorCollector})`,
-      }));
+    for (const selectId of ["rev-operator", "fee-operator"]) {
+      const select = document.getElementById(selectId);
+      const keep = select.value;
+      clear(select);
+      for (const op of list) {
+        select.appendChild(el("option", {
+          value: op.id || op.operatorCollector,
+          text: `${op.name} (${op.operatorCollector})`,
+        }));
+      }
+      if (keep) select.value = keep;
     }
-    if (keep) revSelect.value = keep;
     if (!list.length) { box.textContent = "No operators yet."; return; }
     for (const op of list) {
       box.appendChild(el("div", { class: "list-row" }, [
@@ -208,38 +210,186 @@
     }
   });
 
-  document.getElementById("policy-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
+  // --- Fee policy: default, tiers, overrides, draft/preview, approval ---
+  // Platform default USD 1.00 + 1% (1000000 micros, 100 bps), caps enforced
+  // server-side. The rate locks at invoice creation; old deposits are never
+  // repriced. Draft/preview math is local; publish needs a distinct second
+  // approver. Shadow contract (unproven until the backend lands):
+  //   POST /shadow/fee-policy/draft   POST /shadow/fee-policy/publish
+  //   POST /shadow/fee-policy/approve (X-Second-Approver-Token header)
+  let feeDraft = null;
+
+  function feePayload() {
+    const form = document.getElementById("policy-form");
+    const fd = Object.fromEntries(new FormData(form).entries());
+    const tiers = [1, 2, 3].map((n) => ({
+      weeklyVolumeFromUsd: Number(fd[`tier${n}Threshold`]),
+      flatFeeUsdMicros: Number(fd[`tier${n}Flat`]),
+      platformFeeBps: Number(fd[`tier${n}Bps`]),
+    }));
+    return {
+      scope: fd.scope,
+      operatorId: fd.scope === "global" ? null : fd.feeOperatorId,
+      merchantId: fd.scope === "merchant" ? fd.merchantId : null,
+      chainId: Number(fd.chainId),
+      operatorCollector: fd.operatorCollector,
+      recipient: fd.recipient || "0x0000000000000000000000000000000000000000",
+      flatFeeUsdMicros: Number(fd.flatFeeUsdMicros),
+      platformFeeBps: Number(fd.platformFeeBps),
+      operatorFeeBps: Number(fd.operatorFeeBps),
+      epoch: Number(fd.epoch),
+      weeklyVolumeTiers: tiers,
+      reason: fd.reason || null,
+      requestedBy: document.getElementById("fee-requested-by").value.trim(),
+    };
+  }
+
+  function feePreview() {
+    const payload = feePayload();
+    const amount = Number(document.getElementById("fee-preview-amount").value || 0);
+    const volume = Number(document.getElementById("fee-weekly-volume").value || 0);
+    let source = "global default";
+    let flat = payload.flatFeeUsdMicros;
+    let bps = payload.platformFeeBps;
+    if (payload.scope === "operator") source = "per-operator override";
+    else if (payload.scope === "merchant") source = "per-merchant override";
+    else {
+      const tier = [...payload.weeklyVolumeTiers]
+        .filter((t) => volume >= t.weeklyVolumeFromUsd)
+        .sort((a, b) => b.weeklyVolumeFromUsd - a.weeklyVolumeFromUsd)[0];
+      if (tier) {
+        source = `weekly-volume tier from USD ${tier.weeklyVolumeFromUsd}/week`;
+        flat = tier.flatFeeUsdMicros;
+        bps = tier.platformFeeBps;
+      }
+    }
+    const usd = (n) => `USD ${n.toFixed(2)}`;
+    const platformFee = flat / 1000000 + (amount * bps) / 10000;
+    const operatorMarkup = (amount * payload.operatorFeeBps) / 10000;
+    const merchantNet = amount - platformFee - operatorMarkup;
+    const box = document.getElementById("fee-preview");
+    clear(box);
+    const rows = [
+      ["Rate source", source],
+      ["Invoice amount", usd(amount)],
+      ["Platform fee", `${usd(platformFee)} (flat ${usd(flat / 1000000)} + ${bps} bps)`],
+      ["Operator markup (separate)", `${usd(operatorMarkup)} (${payload.operatorFeeBps} bps)`],
+      ["Merchant receives", usd(merchantNet)],
+    ];
+    for (const [k, v] of rows) {
+      box.appendChild(el("div", { class: "list-row" }, [
+        el("span", { text: k }),
+        el("strong", { text: v }),
+      ]));
+    }
+    box.appendChild(el("p", {
+      class: "muted small wrap",
+      text: merchantNet < 0
+        ? "Warning: fees exceed this invoice amount. The server caps still apply."
+        : "This rate locks at invoice creation. Old deposits are never repriced.",
+    }));
+    return { payload, platformFee, operatorMarkup, merchantNet, source };
+  }
+
+  function renderFeeAudit(list) {
+    const box = document.getElementById("fee-audit-list");
+    clear(box);
+    if (!list || !list.length) { box.textContent = "No fee policy entries yet."; return; }
+    for (const a of list) {
+      box.appendChild(el("div", { class: "list-row" }, [
+        el("div", {}, [
+          el("strong", { text: `${a.action} · ${a.scope || "global"}` }),
+          el("div", {
+            class: "muted small wrap",
+            text: `epoch ${a.epoch ?? "-"} · requested by ${a.requestedBy || "-"} · second approver ${a.secondApprover || "-"}`,
+          }),
+        ]),
+        el("span", { class: "muted small", text: a.at || "" }),
+      ]));
+    }
+  }
+
+  document.getElementById("fee-preview-btn").addEventListener("click", feePreview);
+  for (const id of ["fee-scope", "fee-weekly-volume", "fee-preview-amount"]) {
+    document.getElementById(id).addEventListener("input", feePreview);
+    document.getElementById(id).addEventListener("change", feePreview);
+  }
+
+  document.getElementById("fee-draft-btn").addEventListener("click", async () => {
     const msg = document.getElementById("policy-msg");
-    const fd = Object.fromEntries(new FormData(e.target).entries());
+    feeDraft = feePreview().payload;
     try {
-      const body = {
-        policy: {
-          chainId: Number(fd.chainId),
-          operatorCollector: fd.operatorCollector,
-          recipient: fd.recipient || "0x0000000000000000000000000000000000000000",
-          flatFeeUsdMicros: Number(fd.flatFeeUsdMicros),
-          platformFeeBps: Number(fd.platformFeeBps),
-          operatorFeeBps: Number(fd.operatorFeeBps),
-          epoch: Number(fd.epoch),
-        },
-        reason: fd.reason || null,
-      };
-      const res = await api("/admin/policies", { method: "PUT", body: JSON.stringify(body) });
-      msg.textContent = `Saved policy at epoch ${res.policy.epoch}.`;
-      await loadAll();
+      const res = await api("/shadow/fee-policy/draft", { method: "POST", body: JSON.stringify(feeDraft) });
+      renderFeeAudit(res.auditTrail);
+      msg.textContent = "Draft saved. Nothing is live until publish is approved.";
     } catch (ex) {
-      msg.textContent = ex.message;
+      document.getElementById("fee-api-note").classList.remove("hidden");
+      msg.textContent = `Draft kept locally only (API unavailable: ${ex.message}). Preview math above is local and unproven against a live backend.`;
     }
   });
 
+  document.getElementById("policy-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("policy-msg");
+    const payload = feePreview().payload;
+    if (!payload.requestedBy) { msg.textContent = "Enter who requested this (requested-by)."; return; }
+    if (payload.scope === "merchant" && !payload.merchantId) {
+      msg.textContent = "Enter the merchant ID for a per-merchant override.";
+      return;
+    }
+    try {
+      const res = await api("/shadow/fee-policy/publish", { method: "POST", body: JSON.stringify(payload) });
+      renderFeeAudit(res.auditTrail);
+      if (res.state === "pending_second_approval") {
+        document.getElementById("fee-approve-form").classList.remove("hidden");
+        msg.textContent = "Publish requested. A distinct second approver must confirm below.";
+      } else {
+        msg.textContent = `Fee policy published at epoch ${res.policy ? res.policy.epoch : payload.epoch}. New invoices only; old deposits are never repriced.`;
+      }
+    } catch (ex) {
+      document.getElementById("fee-api-note").classList.remove("hidden");
+      msg.textContent = `Publish failed: ${ex.message}. Nothing was changed.`;
+    }
+  });
+
+  document.getElementById("fee-approve-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("fee-approve-msg");
+    const secondApprover = document.getElementById("fee-second-approver").value.trim();
+    const secondToken = document.getElementById("fee-second-token").value.trim();
+    if (!secondApprover || !secondToken) { msg.textContent = "Enter the second approver identity and token."; return; }
+    if (secondApprover === document.getElementById("fee-requested-by").value.trim()) {
+      msg.textContent = "Second approver must be distinct from the requester.";
+      return;
+    }
+    if (!document.getElementById("fee-confirm").checked) { msg.textContent = "Tick the confirmation first."; return; }
+    try {
+      const res = await api("/shadow/fee-policy/approve", {
+        method: "POST",
+        headers: { "X-Second-Approver-Token": secondToken },
+        body: JSON.stringify({ secondApprover, epoch: feePayload().epoch }),
+      });
+      document.getElementById("fee-second-token").value = "";
+      document.getElementById("fee-confirm").checked = false;
+      document.getElementById("fee-approve-form").classList.add("hidden");
+      renderFeeAudit(res.auditTrail);
+      msg.textContent = "Fee policy approved and published for new invoices only. Old deposits are never repriced.";
+    } catch (ex) {
+      msg.textContent = `Approval failed: ${ex.message}`;
+    }
+  });
+
+  feePreview();
+
   // --- Operator revocation policy (SR-GAP-09 follow-up) ---
-  // Contract (Lane B signed-config design; backend may not be deployed yet):
-  //   GET  /admin/revocation-policy?operatorId=...
-  //   POST /admin/revocation-policy {operatorId, mode, graceDays, reasonCode, effectiveAt}
-  //   POST /admin/revocation-policy/approve {operatorId, signedConfigVersion}
-  //        with X-Second-Approver-Token header for immediate mode
-  //   POST /admin/revocation-policy/reactivate {operatorId, reasonCode}
+  // Contract (Lane J shadow cloud, CORE-15; backend may not be deployed yet):
+  //   GET  /shadow/operators/{id}/config
+  //   POST /shadow/operators/{id}/revocation {mode, graceDays, reasonCode,
+  //        requestedBy, secondApprover} — immediate needs a distinct second
+  //        approver before signing; the approve call below carries that
+  //        approver's token in the X-Second-Approver-Token header
+  //   POST /shadow/operators/{id}/revocation/approve {signedConfigVersion, secondApprover}
+  //   POST /shadow/operators/{id}/reactivation {reasonCode, requestedBy}
   // Responses carry {policy:{state,mode,graceDays,reasonCode,effectiveAt,
   // signedConfigVersion}, auditTrail:[...]}. The server signs the config and
   // assigns the version; this UI only requests. Revocation pauses new
@@ -273,20 +423,20 @@
     const eff = document.getElementById("rev-effective").value;
     document.getElementById("rev-grace-days").disabled = mode === "immediate";
     document.getElementById("rev-preview").textContent = mode === "immediate"
-      ? "Immediate mode pauses new invoices at the effective time, only after a second approver confirms. Existing invoices still settle."
-      : `Grace mode keeps new invoices running for ${days} day(s), then pauses new invoices only${eff ? ` from ${eff}` : ""}. Existing invoices still settle.`;
+      ? "Immediate mode: new invoices pause as soon as the operator receives the signed revocation, after a distinct second approver confirms. Old paid deposits always sweep. Funds cannot be trapped."
+      : `Grace mode: new invoices keep working with a warning for ${days} day(s)${eff ? `, until the exact effective time ${eff}` : ""}, then only new invoices pause. Old paid deposits always sweep. Funds cannot be trapped.`;
   }
 
   function applyRevPolicy(data) {
-    revPolicy = (data && data.policy) || null;
+    revPolicy = (data && (data.policy || data.config)) || null;
     document.getElementById("rev-api-note").classList.add("hidden");
     if (revPolicy) {
-      document.getElementById("rev-state").value = revPolicy.state || "unknown";
+      document.getElementById("rev-state").value = revPolicy.state || revPolicy.licenceState || "unknown";
       if (revPolicy.mode) document.getElementById("rev-mode").value = revPolicy.mode;
       if (revPolicy.graceDays != null) document.getElementById("rev-grace-days").value = revPolicy.graceDays;
       if (revPolicy.reasonCode) document.getElementById("rev-reason").value = revPolicy.reasonCode;
       document.getElementById("rev-version").value =
-        revPolicy.signedConfigVersion != null ? `v${revPolicy.signedConfigVersion}` : "—";
+        (revPolicy.signedConfigVersion ?? revPolicy.epoch) != null ? `v${revPolicy.signedConfigVersion ?? revPolicy.epoch}` : "—";
       const pending = revPolicy.state === "pending_second_approval";
       document.getElementById("rev-approve-form").classList.toggle("hidden", !pending);
     }
@@ -298,7 +448,7 @@
     const operatorId = document.getElementById("rev-operator").value;
     if (!operatorId) { revMsg("No operator to load yet."); return; }
     try {
-      applyRevPolicy(await api(`/admin/revocation-policy?operatorId=${encodeURIComponent(operatorId)}`));
+      applyRevPolicy(await api(`/shadow/operators/${encodeURIComponent(operatorId)}/config`));
       revMsg("Revocation policy loaded.");
     } catch (ex) {
       // Backend not deployed yet: say so plainly, keep the rest of the
@@ -319,18 +469,19 @@
     const mode = document.getElementById("rev-mode").value;
     const eff = document.getElementById("rev-effective").value;
     const body = {
-      operatorId: document.getElementById("rev-operator").value,
       mode,
       graceDays: mode === "grace" ? Number(document.getElementById("rev-grace-days").value) : 0,
       reasonCode: document.getElementById("rev-reason").value,
       effectiveAt: eff ? new Date(eff).toISOString() : null,
+      requestedBy: document.getElementById("rev-requested-by").value.trim(),
     };
+    if (!body.requestedBy) { revMsg("Enter who requested this (requested-by)."); return; }
     if (mode === "grace" && !(body.graceDays >= 1 && body.graceDays <= 90)) {
       revMsg("Grace days must be between 1 and 90.");
       return;
     }
     try {
-      const data = await api("/admin/revocation-policy", { method: "POST", body: JSON.stringify(body) });
+      const data = await api(`/shadow/operators/${encodeURIComponent(document.getElementById("rev-operator").value)}/revocation`, { method: "POST", body: JSON.stringify(body) });
       applyRevPolicy(data);
       revMsg(revPolicy && revPolicy.state === "pending_second_approval"
         ? "Immediate revocation requested. A second approver must confirm below before it takes effect."
@@ -345,18 +496,24 @@
     e.preventDefault();
     const msg = document.getElementById("rev-approve-msg");
     const secondToken = document.getElementById("rev-second-token").value.trim();
+    const secondApprover = document.getElementById("rev-second-approver").value.trim();
+    if (!secondApprover) { msg.textContent = "Enter the second approver identity."; return; }
+    if (secondApprover === document.getElementById("rev-requested-by").value.trim()) {
+      msg.textContent = "Second approver must be distinct from the requester.";
+      return;
+    }
     if (!secondToken) { msg.textContent = "Enter the second approver token."; return; }
     if (!document.getElementById("rev-confirm").checked) {
       msg.textContent = "Tick the confirmation first.";
       return;
     }
     try {
-      const data = await api("/admin/revocation-policy/approve", {
+      const data = await api(`/shadow/operators/${encodeURIComponent(document.getElementById("rev-operator").value)}/revocation/approve`, {
         method: "POST",
         headers: { "X-Second-Approver-Token": secondToken },
         body: JSON.stringify({
-          operatorId: document.getElementById("rev-operator").value,
           signedConfigVersion: revPolicy ? revPolicy.signedConfigVersion : null,
+          secondApprover,
         }),
       });
       document.getElementById("rev-second-token").value = "";
@@ -370,11 +527,11 @@
 
   document.getElementById("rev-reactivate-btn").addEventListener("click", async () => {
     try {
-      const data = await api("/admin/revocation-policy/reactivate", {
+      const data = await api(`/shadow/operators/${encodeURIComponent(document.getElementById("rev-operator").value)}/reactivation`, {
         method: "POST",
         body: JSON.stringify({
-          operatorId: document.getElementById("rev-operator").value,
           reasonCode: document.getElementById("rev-reason").value,
+          requestedBy: document.getElementById("rev-requested-by").value.trim(),
         }),
       });
       applyRevPolicy(data);
@@ -384,6 +541,40 @@
       revMsg(`Reactivation failed: ${ex.message}`);
     }
   });
+
+  // --- Licence and signed config view (read-only) ---
+  async function loadLicence() {
+    const box = document.getElementById("licence-list");
+    const operatorId = document.getElementById("rev-operator").value;
+    if (!operatorId) { box.textContent = "No operator to load yet."; return; }
+    try {
+      const data = await api(`/shadow/operators/${encodeURIComponent(operatorId)}/config`);
+      const c = data.config || data.policy || data;
+      document.getElementById("licence-api-note").classList.add("hidden");
+      clear(box);
+      const rows = [
+        ["Licence state", c.licenceState || c.state || "unknown"],
+        ["Signed config version", `v${c.signedConfigVersion ?? c.epoch ?? "-"}`],
+        ["Issued", c.issuedAt || "-"],
+        ["Expires", c.expiresAt || "-"],
+        ["Licence grace days", String(c.licenceGraceDays ?? "-")],
+        ["Revocation mode", c.mode || "none"],
+        ["Module flags reported by node", (c.moduleFlags || []).join(", ") || "none reported"],
+        ["Last heartbeat", c.lastHeartbeatAt || "not reported"],
+      ];
+      for (const [k, v] of rows) {
+        box.appendChild(el("div", { class: "list-row" }, [
+          el("span", { text: k }),
+          el("strong", { class: "wrap", text: v }),
+        ]));
+      }
+    } catch (ex) {
+      document.getElementById("licence-api-note").classList.remove("hidden");
+      box.textContent = `Licence data unavailable: ${ex.message}`;
+    }
+  }
+  document.getElementById("licence-load-btn").addEventListener("click", loadLicence);
+
 
   revPreview();
   refreshHealth();

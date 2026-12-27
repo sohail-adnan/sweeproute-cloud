@@ -57,6 +57,8 @@
 
       <div class="card">
         <h3>Fee Policy Management <span class="muted small">(Monotonic epoch · server-enforced caps)</span></h3>
+        <p class="muted small">Platform default is <strong>USD 1.00 + 1%</strong>. Weekly-volume tiers and per-operator or per-merchant overrides can lower it inside the caps. Operator markup is shown separate from the platform fee. <strong>The rate locks at invoice creation. Old deposits are never repriced.</strong></p>
+        <p id="fee-api-note" class="notice small hidden">Fee draft and publish API is not available on this deployment yet. Draft and preview math below work locally and are unproven against a live backend.</p>
         <form id="policy-form">
           <div class="grid two-col">
             <label>Chain
@@ -77,12 +79,71 @@
             <label>Operator (0–1500 bps) <input name="operatorFeeBps" type="number" min="0" max="1500" value="0" /></label>
             <label>Epoch (strictly increasing) <input name="epoch" type="number" min="1" value="1" /></label>
           </div>
+          <div class="grid two-col">
+            <label>Override scope
+              <select id="fee-scope" name="scope">
+                <option value="global">Global default and tiers</option>
+                <option value="operator">Per-operator override</option>
+                <option value="merchant">Per-merchant override</option>
+              </select>
+            </label>
+            <label>Operator (override)
+              <select id="fee-operator" name="feeOperatorId"></select>
+            </label>
+            <label>Merchant ID (merchant override only)
+              <input id="fee-merchant" name="merchantId" placeholder="merchant-id" />
+            </label>
+            <label>Weekly volume (USD, picks the tier)
+              <input id="fee-weekly-volume" name="weeklyVolumeUsd" type="number" min="0" value="5000" />
+            </label>
+          </div>
+          <h4>Weekly-volume tiers <span class="muted small">(draft values, inside caps)</span></h4>
+          <div class="grid three-col" id="fee-tiers">
+            <label>Tier 1 from USD/week <input name="tier1Threshold" type="number" min="0" value="0" /></label>
+            <label>Tier 1 flat (micros) <input name="tier1Flat" type="number" min="0" max="1000000" value="1000000" /></label>
+            <label>Tier 1 platform (bps) <input name="tier1Bps" type="number" min="0" max="100" value="100" /></label>
+            <label>Tier 2 from USD/week <input name="tier2Threshold" type="number" min="0" value="10000" /></label>
+            <label>Tier 2 flat (micros) <input name="tier2Flat" type="number" min="0" max="1000000" value="750000" /></label>
+            <label>Tier 2 platform (bps) <input name="tier2Bps" type="number" min="0" max="100" value="80" /></label>
+            <label>Tier 3 from USD/week <input name="tier3Threshold" type="number" min="0" value="50000" /></label>
+            <label>Tier 3 flat (micros) <input name="tier3Flat" type="number" min="0" max="1000000" value="500000" /></label>
+            <label>Tier 3 platform (bps) <input name="tier3Bps" type="number" min="0" max="100" value="50" /></label>
+          </div>
+          <div class="grid two-col">
+            <label>Preview invoice amount (USD)
+              <input id="fee-preview-amount" type="number" min="0" step="0.01" value="100" />
+            </label>
+            <label>Requested by
+              <input id="fee-requested-by" placeholder="admin identity" />
+            </label>
+          </div>
+          <div id="fee-preview" class="list muted small wrap">Preview math will show here.</div>
           <div class="btn-row">
             <button id="policy-load-btn" class="btn btn-ghost" type="button">Load Current</button>
-            <button class="btn btn-primary" type="submit">Save Policy</button>
+            <button id="fee-preview-btn" class="btn btn-ghost" type="button">Preview Math</button>
+            <button id="fee-draft-btn" class="btn btn-ghost" type="button">Save Draft</button>
+            <button class="btn btn-primary" type="submit">Publish Policy</button>
           </div>
           <p id="policy-msg" class="muted small wrap"></p>
         </form>
+        <form id="fee-approve-form" class="hidden">
+          <h4>Second approval required to publish</h4>
+          <p class="muted small">Publishing a fee change needs a second approver, distinct from the requester. The rate still locks at invoice creation, and old deposits are never repriced.</p>
+          <label>Second approver identity
+            <input id="fee-second-approver" placeholder="second approver identity" />
+          </label>
+          <label>Second approver token
+            <input id="fee-second-token" type="password" autocomplete="off" placeholder="Second approver token" />
+          </label>
+          <label class="checkbox-row">
+            <input id="fee-confirm" type="checkbox" />
+            I confirm this applies to new invoices only.
+          </label>
+          <button id="fee-approve-btn" class="btn btn-primary" type="submit">Approve and Publish</button>
+          <p id="fee-approve-msg" class="muted small wrap"></p>
+        </form>
+        <h4>Fee Policy Audit Trail</h4>
+        <div id="fee-audit-list" class="list muted">No fee policy entries yet.</div>
       </div>
 
       <div class="grid two-col">
@@ -134,6 +195,9 @@
             <label>Signed config version (server assigns)
               <input id="rev-version" type="text" readonly value="—" />
             </label>
+            <label>Requested by
+              <input id="rev-requested-by" placeholder="admin identity" />
+            </label>
           </div>
           <p id="rev-preview" class="muted small wrap"></p>
           <div class="btn-row">
@@ -146,6 +210,9 @@
         <form id="rev-approve-form" class="hidden">
           <h4>Second approval required</h4>
           <p class="muted small">Immediate revocation needs a second approver. The second token is sent once for this approval and is never stored in browser storage.</p>
+          <label>Second approver identity (must differ from requester)
+            <input id="rev-second-approver" placeholder="second approver identity" />
+          </label>
           <label>Second approver token
             <input id="rev-second-token" type="password" autocomplete="off" placeholder="Second approver token" />
           </label>
@@ -158,6 +225,17 @@
         </form>
         <h4>Revocation Audit Trail</h4>
         <div id="rev-audit-list" class="list muted">No revocation entries yet.</div>
+      </div>
+
+      <div class="card" id="licence-card">
+        <h3>Licence and Signed Config</h3>
+        <p class="muted small">This panel sits on the clean cloud control core behind the Cloudflare API Gateway. Merchants talk only to the self-hosted operator container. A cloud outage alone is not revocation: the operator keeps working from its cached signed config through the licence grace.</p>
+        <p id="licence-api-note" class="notice small hidden">Licence and signed-config API is not available on this deployment yet. This view is built against the documented shadow contract and is unproven against a live backend.</p>
+        <div class="btn-row">
+          <button id="licence-load-btn" class="btn btn-ghost" type="button">Load Licence and Config</button>
+        </div>
+        <div id="licence-list" class="list muted">No licence data loaded yet.</div>
+        <p class="muted small">Module flags are shown exactly as the node reports them compiled. This panel never offers a flag the node did not report.</p>
       </div>
 
       <div class="card">
