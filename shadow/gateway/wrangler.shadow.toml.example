@@ -1,0 +1,23 @@
+# Shadow Worker example ONLY. Copy outside the repo, fill placeholders,
+# dry-run first. No routes/custom domain: this must never take over the
+# live sweeproute-testnet.blackbyte.net hostname or live Worker.
+name = "sweeproute-cloud-shadow"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[build]
+command = "cargo install -q --locked --version 0.10.0 worker-build && worker-build --release"
+
+# No cron trigger: shadow control plane has no watcher/sweep/webhook.
+# No secret values here. Admin credential via wrangler secret put on the
+# shadow Worker only, entered by Sohail, never committed or logged.
+[vars]
+ALLOWED_ORIGIN = ""
+CONTROL_PLANE_MODE = "shadow-operator-only"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sweeproute-shadow"
+database_id = "__SHADOW_D1_DATABASE_ID__"
+migrations_dir = "../migrations"

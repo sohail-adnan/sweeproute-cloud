@@ -3,6 +3,7 @@
 - This is a clean rebuild in shadow, beside the live cloud.
 - The live cloud stays deployed and untouched while this is built.
 - Nothing here is deployed, and no live merchant data is deleted by this slice.
+- The Worker adapter in `worker/` plus `wrangler.toml` (shadow environment, D1 binding `DB`, placeholder database id) is built and tested but not deployed; provisioning replaces the placeholder id and sets the admin credential as a Worker secret before any shadow deploy.
 - Merchants talk only to the self-hosted operator container, never to this cloud.
 - This cloud is operator control only: operator registry and identity, scoped revocable keys stored as hashes only, signed config and licence, heartbeat and catch-up audit, factory deployment registry, fee policy, and the admin panel.
 - There is no merchant invoice, watcher, sweep, or webhook capability here.
@@ -21,7 +22,7 @@
 - Scripts, workflows, docs, README, and clauses alone carry 146 such references.
 - The cleanup slice already prepared in lane I deleted 3,921 lines in one branch, and it still had the wrangler validator, deploy gates, migration probes, docs, and superseded clauses left to rewrite before it could go green.
 - That is the honest basis for the comparison: cleanup deletes more lines than the shadow contains, but every deletion is coupled to a live gate, a live clause, or a live deploy path.
-- This shadow is 1,915 lines in total, including 500 lines of tests and a 79-line schema, after the fee model and gateway slices.
+- This shadow is 1,977 lines in total, including 500 lines of tests and a 79-line schema, after the fee model, gateway, and admin-panel slices. Gateway config as code under `shadow/gateway/` is not counted as Rust.
 - It has eight flagged modules, 75 lock packages, and a measured release binary of 292,936 bytes.
 - That binary is a size proxy only, not a Worker bundle, and the Worker adapter slice must measure the real bundle before cutover.
 - The shadow reached five passing clause tests in one bounded slice because no live gate had to be rewritten to make room for it.
@@ -50,12 +51,14 @@
 - There are no merchant tables, no secrets, no master wallet, no funds, and no signing keys in the cloud.
 - The interface is the Cloudflare API Gateway and native edge front, owning operator authentication, scoped keys, rate limits, WAF and bot rules where Cloudflare provides them, request validation, and audit.
 - The only path is merchant to operator container to API Gateway to Cloud Control Core, for control, config, heartbeat, and audit only.
+- Gateway provisioning is config as code in `shadow/gateway/` (`gateway.json`, `openapi.yaml`, `cloudflare-rulesets.json`, shadow wrangler example, provisioning steps, entitlement unknowns), validated against `gateway.rs` by `scripts/validate_shadow_gateway.py`. Dry-run only: no live DNS, Worker, ruleset, or API Shield change is made or authorised by that config.
+- The admin panel (`src/admin.html`) carries fee, licence, revocation (immediate, no grace; grace is expiry-only), and scoped-key panels, responsive mobile/desktop and light/dark, with Playwright proof in `shadow/gateway/proof/`.
 - Merchants never call the cloud directly, and local enforcement during an outage comes from the cached signed config.
 
 ## Migration, cutover, and rollback plan
 
 - Step one is this shadow slice: logic, schema, flags, and tests, with the old cloud live.
-- Step two is the Worker adapter slice: D1 binding, admin authentication, and the real bundle measurement, deployed only to a shadow Worker name.
+- Step two is the Worker adapter slice: D1 binding, admin authentication, and the real bundle measurement, deployed only to a shadow Worker name. The adapter code is in `worker/` with fail-closed admin authentication, hash-only operator keys, signed-config publish verified against the pinned platform public key, and merchant paths answering 410 before authentication; it is not deployed and the real bundle measurement still belongs to the shadow proof step.
 - Step three is data migration proof: export operator, policy, audit, and deployment rows from the live database through the gated backup path, record only size and hash, restore into a scratch database, and prove kept-table counts by name and count only.
 - Operator keys, licences, heartbeats, and catch-up state are re-issued or re-synced at cutover, never copied as credential material.
 - Step four is shadow proof: health, admin, operator key isolation, signed config, revocation, heartbeat, and catch-up against the shadow Worker, plus the operator settling through a cloud outage.

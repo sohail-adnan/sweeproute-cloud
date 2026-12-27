@@ -1,0 +1,46 @@
+[package]
+name = "sweeproute-cloud-shadow-worker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "LicenseRef-Proprietary"
+description = "Shadow Cloudflare Worker adapter for the clean SweepRoute cloud control plane. Operator control only; not deployed; live cloud untouched until shadow proof and cutover (CONTRACTS.md C25)."
+
+# Detached from the live workspace: the shadow builds and proves
+# itself beside the live cloud, never as a live workspace member.
+[workspace]
+
+[features]
+default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway"]
+mod-operators = ["sweeproute-cloud-shadow/mod-operators"]
+mod-keys = ["sweeproute-cloud-shadow/mod-keys"]
+mod-signed-config = ["sweeproute-cloud-shadow/mod-signed-config"]
+mod-heartbeat = ["sweeproute-cloud-shadow/mod-heartbeat"]
+mod-deployments = ["sweeproute-cloud-shadow/mod-deployments"]
+mod-fee-policy = ["sweeproute-cloud-shadow/mod-fee-policy"]
+mod-admin-ui = ["sweeproute-cloud-shadow/mod-admin-ui"]
+mod-gateway = ["sweeproute-cloud-shadow/mod-gateway"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2"
+getrandom = { version = "0.2", features = ["js"] }
+worker = { version = "0.10", features = ["d1"] }
+sweeproute-cloud-shadow = { path = ".." }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

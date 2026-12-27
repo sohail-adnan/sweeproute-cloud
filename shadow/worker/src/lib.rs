@@ -1,0 +1,468 @@
+//! Shadow Cloudflare Worker adapter for the clean SweepRoute cloud
+//! control plane (CONTRACTS.md C25, C26, C27).
+//!
+//! Operator control only: health, operators, scoped revocable keys
+//! stored as SHA-256 hashes only, signed config and licence
+//! revocation, fee policy, heartbeat and catch-up audit, factory
+//! deployments, and the admin panel. Merchants talk only to the
+//! self-hosted operator container; merchant paths answer 410 here
+//! before any authentication or database access. There is no
+//! merchant route or table, no secret value stored, no master
+//! wallet, and no signing key in this Worker: signed config is
+//! verified against the pinned platform public key and published
+//! only when that key is configured.
+//!
+//! This adapter is not deployed. It builds beside the live cloud
+//! and is proved on a shadow Worker name before any cutover.
+//! Authentication fails closed: a missing admin credential is a
+//! 503, never an open door, and operator identity always comes
+//! from the presented key row, never from a request body.
+//! Every module is behind its own Cargo feature flag, and a
+//! runtime `SHADOW_MODULE_<NAME>_ENABLED=false` variable may
+//! disable a compiled module but can never enable an absent one.
+//! Per-key rate limits, WAF, and bot rules belong to the
+//! Cloudflare API Gateway front (C27); this Worker enforces
+//! caller class, scope, and body-size limits from the same rules.
+
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+#[cfg(feature = "mod-operators")]
+use sweeproute_cloud_shadow::OperatorStatus;
+use sweeproute_cloud_shadow::{route, sha256_hex, Identity, RouteDecision, Scope};
+use worker::*;
+
+pub(crate) type ApiError = (u16, String);
+pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
+
+pub(crate) fn err(status: u16, message: &str) -> ApiError {
+    (status, message.to_string())
+}
+
+pub(crate) fn storage_err(e: Error) -> ApiError {
+    console_log!("shadow storage failure: {e}");
+    err(500, "storage failure")
+}
+
+pub(crate) fn db(env: &Env) -> ApiResult<worker::d1::D1Database> {
+    env.d1("DB").map_err(storage_err)
+}
+
+// ------------------------------------------------------------ pure rules
+
+/// Who may call a route. Public is health and the static admin
+/// shell only; every JSON control route needs a credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerKind {
+    Public,
+    Admin,
+    Operator,
+}
+
+/// Caller class and required operator scope for a known route.
+pub fn required_caller(method: &str, path: &str) -> Option<(CallerKind, Option<Scope>)> {
+    Some(match (method, path) {
+        ("GET", "/health" | "/" | "/admin" | "/admin.css" | "/admin.js") => {
+            (CallerKind::Public, None)
+        }
+        ("GET", "/operator/config") => (CallerKind::Operator, Some(Scope::ConfigRead)),
+        ("POST", "/operator/heartbeat") => (CallerKind::Operator, Some(Scope::HeartbeatWrite)),
+        ("POST", "/operator/catchup") => (CallerKind::Operator, Some(Scope::CatchupWrite)),
+        _ if path.starts_with("/admin/") => (CallerKind::Admin, None),
+        _ => return None,
+    })
+}
+
+/// Body-size ceiling for a route, from the gateway rule when the
+/// gateway module is compiled in, else the same ceilings by path.
+pub fn max_body_bytes(method: &str, path: &str) -> usize {
+    #[cfg(feature = "mod-gateway")]
+    {
+        if let Some(rule) = sweeproute_cloud_shadow::gateway::GATEWAY_RULES
+            .iter()
+            .find(|r| r.method == method && r.path == path)
+        {
+            return rule.max_body_bytes;
+        }
+    }
+    match (method, path) {
+        ("GET", _) => 0,
+        ("POST", "/operator/catchup" | "/admin/signed-config") => 65_536,
+        ("POST", "/admin/operators") | ("PUT", "/admin/policies" | "/admin/deployments") => 16_384,
+        _ => 4_096,
+    }
+}
+
+/// Runtime variable that may disable one compiled module.
+pub fn module_env_var(module: &str) -> String {
+    format!(
+        "SHADOW_MODULE_{}_ENABLED",
+        module.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+/// Runtime flags disable only: anything but an explicit false
+/// leaves the compiled state untouched, and no value can enable
+/// a module that was not compiled in.
+pub fn runtime_disabled(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim),
+        Some(v) if v.eq_ignore_ascii_case("false") || v == "0"
+    )
+}
+
+/// Decision taken before any authentication or database access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreAuth {
+    Health,
+    MerchantTombstone,
+    NotFound,
+    TooLarge,
+    Module(&'static str),
+}
+
+pub fn pre_auth(method: &str, path: &str, body_bytes: usize, runtime_off: bool) -> PreAuth {
+    match route(method, path) {
+        RouteDecision::Health => PreAuth::Health,
+        RouteDecision::MerchantTombstone => PreAuth::MerchantTombstone,
+        RouteDecision::NotFound => PreAuth::NotFound,
+        RouteDecision::Module(name) => {
+            if runtime_off {
+                PreAuth::NotFound
+            } else if body_bytes > max_body_bytes(method, path) {
+                PreAuth::TooLarge
+            } else {
+                PreAuth::Module(name)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminAuth {
+    Allow,
+    /// No admin credential configured: fail closed.
+    NotConfigured,
+    Denied,
+}
+
+/// Fail-closed admin bearer check. Comparison is constant-time
+/// over SHA-256 hashes, so neither length nor prefix leaks.
+pub fn admin_auth_decision(presented: Option<&str>, configured: Option<&str>) -> AdminAuth {
+    let Some(configured) = configured.filter(|s| !s.is_empty()) else {
+        return AdminAuth::NotConfigured;
+    };
+    let Some(presented) = presented.filter(|s| !s.is_empty()) else {
+        return AdminAuth::Denied;
+    };
+    let a = sha256_hex(presented.as_bytes());
+    let b = sha256_hex(configured.as_bytes());
+    if a.as_bytes().ct_eq(b.as_bytes()).unwrap_u8() == 1 {
+        AdminAuth::Allow
+    } else {
+        AdminAuth::Denied
+    }
+}
+
+pub fn bearer_token(header: Option<&str>) -> Option<&str> {
+    header
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Stored operator key row joined with its operator status.
+#[derive(Debug, Clone, Deserialize)]
+pub struct KeyRow {
+    pub operator_id: String,
+    pub key_hash: String,
+    pub scopes: String,
+    pub revoked: i64,
+    pub status: String,
+}
+
+pub fn parse_scopes(stored: &str) -> ApiResult<Vec<Scope>> {
+    serde_json::from_str::<Vec<Scope>>(stored)
+        .map_err(|_| err(500, "stored key scopes are invalid"))
+}
+
+pub fn scopes_json(scopes: &[Scope]) -> ApiResult<String> {
+    serde_json::to_string(scopes).map_err(|_| err(500, "scope encoding failed"))
+}
+
+/// Authenticate a presented operator secret against its stored
+/// hash. The secret itself is never stored or compared directly.
+pub fn operator_identity(row: &KeyRow, presented_secret_hex: &str) -> ApiResult<Identity> {
+    if row.revoked != 0 {
+        return Err(err(401, "operator key revoked"));
+    }
+    if row.status != "active" {
+        return Err(err(403, "operator suspended"));
+    }
+    let secret =
+        hex::decode(presented_secret_hex.trim()).map_err(|_| err(401, "operator key invalid"))?;
+    if secret.len() < 32 {
+        return Err(err(401, "operator key invalid"));
+    }
+    let presented = sha256_hex(&secret);
+    if presented
+        .as_bytes()
+        .ct_eq(row.key_hash.as_bytes())
+        .unwrap_u8()
+        != 1
+    {
+        return Err(err(401, "operator key invalid"));
+    }
+    Ok(Identity {
+        operator_id: row.operator_id.clone(),
+        scopes: parse_scopes(&row.scopes)?,
+    })
+}
+
+/// Platform public key for signed-config verification. Absent or
+/// malformed configuration fails closed at publish time.
+pub fn platform_public_key(configured: Option<&str>) -> ApiResult<[u8; 32]> {
+    let configured = configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| err(503, "platform public key not configured"))?;
+    let bytes =
+        hex::decode(configured).map_err(|_| err(503, "platform public key not configured"))?;
+    bytes
+        .try_into()
+        .map_err(|_| err(503, "platform public key not configured"))
+}
+
+// ------------------------------------------------------------ responses
+
+pub(crate) fn json_response<T: Serialize>(status: u16, value: &T) -> Result<Response> {
+    let mut resp = Response::from_json(value)?.with_status(status);
+    resp.headers_mut().set("Cache-Control", "no-store")?;
+    resp.headers_mut()
+        .set("X-Content-Type-Options", "nosniff")?;
+    Ok(resp)
+}
+
+pub(crate) fn error_response(status: u16, message: &str) -> Result<Response> {
+    json_response(status, &serde_json::json!({ "error": message }))
+}
+
+pub(crate) fn text_response(content_type: &str, body: &str) -> Result<Response> {
+    let mut resp = Response::ok(body)?;
+    resp.headers_mut().set("Content-Type", content_type)?;
+    resp.headers_mut().set("Cache-Control", "no-store")?;
+    resp.headers_mut()
+        .set("X-Content-Type-Options", "nosniff")?;
+    Ok(resp)
+}
+
+// ------------------------------------------------------------ fetch entry
+
+#[cfg(target_arch = "wasm32")]
+#[event(fetch)]
+pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    match handle(req, env).await {
+        Ok(resp) => Ok(resp),
+        Err((status, message)) => error_response(status, &message),
+    }
+}
+
+fn method_str(method: &Method) -> &'static str {
+    match method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        Method::Delete => "DELETE",
+        _ => "",
+    }
+}
+
+async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
+    let method = method_str(&req.method());
+    let path = req.path();
+    let declared = req
+        .headers()
+        .get("Content-Length")
+        .map_err(storage_err)?
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let module_name = match route(method, &path) {
+        RouteDecision::Module(name) => Some(name),
+        _ => None,
+    };
+    let runtime_off = module_name.is_some_and(|name| {
+        runtime_disabled(
+            env.var(&module_env_var(name))
+                .ok()
+                .map(|v| v.to_string())
+                .as_deref(),
+        )
+    });
+    match pre_auth(method, &path, declared, runtime_off) {
+        PreAuth::Health => {
+            return json_response(200, &serde_json::json!({ "status": "ok" })).map_err(storage_err)
+        }
+        PreAuth::MerchantTombstone => {
+            return Err(err(
+                410,
+                "merchants use their self-hosted operator container, never this cloud",
+            ))
+        }
+        PreAuth::NotFound => return Err(err(404, "route not found")),
+        PreAuth::TooLarge => return Err(err(413, "request body too large")),
+        PreAuth::Module(_) => {}
+    }
+    let body = if method == "GET" {
+        String::new()
+    } else {
+        let text = req.text().await.map_err(storage_err)?;
+        if text.len() > max_body_bytes(method, &path) {
+            return Err(err(413, "request body too large"));
+        }
+        text
+    };
+    let (caller, scope) =
+        required_caller(method, &path).ok_or_else(|| err(404, "route not found"))?;
+    let identity = match caller {
+        CallerKind::Public => None,
+        CallerKind::Admin => {
+            check_admin(&req, &env)?;
+            None
+        }
+        CallerKind::Operator => {
+            let identity = check_operator(&req, &env).await?;
+            if let Some(scope) = scope {
+                identity
+                    .require(scope)
+                    .map_err(|_| err(403, "operator key scope missing"))?;
+            }
+            Some(identity)
+        }
+    };
+    dispatch(method, &path, &body, &env, identity.as_ref()).await
+}
+
+fn check_admin(req: &Request, env: &Env) -> ApiResult<()> {
+    let header = req.headers().get("Authorization").map_err(storage_err)?;
+    let configured = env.secret("ADMIN_AUTH_TOKEN").ok().map(|s| s.to_string());
+    match admin_auth_decision(bearer_token(header.as_deref()), configured.as_deref()) {
+        AdminAuth::Allow => Ok(()),
+        AdminAuth::NotConfigured => Err(err(503, "admin credential not configured")),
+        AdminAuth::Denied => Err(err(401, "admin credential invalid")),
+    }
+}
+
+async fn check_operator(req: &Request, env: &Env) -> ApiResult<Identity> {
+    let key_id = req
+        .headers()
+        .get("X-Operator-Key-Id")
+        .map_err(storage_err)?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| err(401, "operator key invalid"))?;
+    let header = req.headers().get("Authorization").map_err(storage_err)?;
+    let presented =
+        bearer_token(header.as_deref()).ok_or_else(|| err(401, "operator key invalid"))?;
+    let row = db(env)?
+        .prepare(
+            "SELECT k.operator_id AS operator_id, k.key_hash AS key_hash, \
+                    k.scopes AS scopes, k.revoked AS revoked, o.status AS status \
+             FROM operator_keys k JOIN operators o ON o.id = k.operator_id \
+             WHERE k.id = ?1",
+        )
+        .bind(&[key_id.trim().into()])
+        .map_err(storage_err)?
+        .first::<KeyRow>(None)
+        .await
+        .map_err(storage_err)?
+        .ok_or_else(|| err(401, "operator key invalid"))?;
+    operator_identity(&row, presented)
+}
+
+pub(crate) fn parse_body<T: for<'de> Deserialize<'de>>(body: &str) -> ApiResult<T> {
+    serde_json::from_str(body).map_err(|_| err(400, "invalid request body"))
+}
+
+async fn dispatch(
+    method: &str,
+    path: &str,
+    body: &str,
+    env: &Env,
+    identity: Option<&Identity>,
+) -> ApiResult<Response> {
+    let _ = (body, env, identity);
+    match (method, path) {
+        #[cfg(feature = "mod-admin-ui")]
+        ("GET", "/admin") => text_response(
+            "text/html; charset=utf-8",
+            sweeproute_cloud_shadow::ADMIN_HTML,
+        )
+        .map_err(storage_err),
+        #[cfg(feature = "mod-admin-ui")]
+        ("GET", "/admin.css") => text_response(
+            "text/css; charset=utf-8",
+            "body{font-family:system-ui,sans-serif;margin:2rem}\n",
+        )
+        .map_err(storage_err),
+        #[cfg(feature = "mod-admin-ui")]
+        ("GET", "/admin.js") => text_response(
+            "application/javascript; charset=utf-8",
+            "// Shadow admin shell. No token is stored in this page.\n",
+        )
+        .map_err(storage_err),
+        #[cfg(feature = "mod-operators")]
+        ("GET", "/admin/operators") => list_operators(env).await,
+        #[cfg(feature = "mod-operators")]
+        ("POST", "/admin/operators") => create_operator(body, env).await,
+        #[cfg(feature = "mod-keys")]
+        ("POST", "/admin/operators/keys") => issue_key(body, env).await,
+        #[cfg(feature = "mod-keys")]
+        ("DELETE", "/admin/operators/keys") => revoke_key(body, env).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("GET", "/operator/config") => operator_config(env, identity).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("POST", "/admin/signed-config") => publish_signed_config(body, env).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("POST", "/admin/licence/revoke") => revoke_licence(body, env).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("GET", "/admin/policies") => list_policies(env).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("PUT", "/admin/policies") => upsert_policy(body, env).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("GET", "/admin/audit-log") => list_audit(env).await,
+        #[cfg(feature = "mod-deployments")]
+        ("GET", "/admin/deployments") => list_deployments(env).await,
+        #[cfg(feature = "mod-deployments")]
+        ("PUT", "/admin/deployments") => upsert_deployment(body, env).await,
+        #[cfg(feature = "mod-heartbeat")]
+        ("POST", "/operator/heartbeat") => heartbeat(body, env, identity).await,
+        #[cfg(feature = "mod-heartbeat")]
+        ("POST", "/operator/catchup") => catchup(body, env, identity).await,
+        _ => Err(err(404, "route not found")),
+    }
+}
+
+pub(crate) fn ok<T: Serialize>(value: &T) -> ApiResult<Response> {
+    json_response(200, value).map_err(storage_err)
+}
+
+/// Audit row for an admin write, batched with the write itself so
+/// an admin change never lands without its audit entry. Detail
+/// carries ids and epochs only, never secret material.
+#[allow(dead_code)]
+pub(crate) fn audit_stmt(
+    database: &worker::d1::D1Database,
+    action: &str,
+    detail: String,
+) -> ApiResult<worker::d1::D1PreparedStatement> {
+    database
+        .prepare("INSERT INTO fee_policy_audit_log (actor, action, detail) VALUES (?1, ?2, ?3)")
+        .bind(&["admin-bearer".into(), action.into(), detail.into()])
+        .map_err(storage_err)
+}
+
+mod handlers;
+use handlers::*;
+
+#[cfg(test)]
+mod tests;

@@ -114,6 +114,14 @@ pub const GATEWAY_RULES: &[GatewayRule] = &[
     },
     GatewayRule {
         method: "POST",
+        path: "/admin/signed-config",
+        caller: Caller::Admin,
+        scope: None,
+        rate_limit_per_minute: 10,
+        max_body_bytes: 65_536,
+    },
+    GatewayRule {
+        method: "POST",
         path: "/admin/licence/revoke",
         caller: Caller::Admin,
         scope: None,

@@ -1,0 +1,271 @@
+{
+  "$comment": "Desired state only. Not applied. Source of truth for routes/rates/scopes is shadow/src/gateway.rs; scripts/validate_shadow_gateway.py fails on drift. No live DNS or Worker change is authorised by this file.",
+  "version": 1,
+  "status": "shadow-not-deployed",
+  "dryRunOnly": true,
+  "path": "merchant -> operator container -> Cloudflare API Gateway/native edge -> cloud control core",
+  "merchantsNeverDirect": true,
+  "host": {
+    "shadowPlaceholder": "__SHADOW_HOST__",
+    "liveHostMustNotBeUsed": "sweeproute-testnet.blackbyte.net",
+    "note": "Live wrangler.toml custom domain stays untouched. Shadow uses its own hostname only after separate approval."
+  },
+  "auth": {
+    "operator": {
+      "header": "Authorization: Bearer <operator key>",
+      "credentialType": "scoped revocable operator key, hash only in storage",
+      "scopes": [
+        "config-read",
+        "heartbeat-write",
+        "catchup-write"
+      ],
+      "edgeCheck": "presence and coarse format only; Cloudflare edge cannot verify the key hash against D1",
+      "coreCheck": "Worker/core resolves key hash to operator identity and enforces scope; operator identity never comes from request body"
+    },
+    "admin": {
+      "header": "Authorization: Bearer <admin credential>",
+      "credentialType": "distinct admin credential, never an operator key",
+      "edgeCheck": "presence only, strictest rate limits, WAF/bot log-first on /admin*",
+      "coreCheck": "Worker/core verifies admin credential on every admin request; no token stored in admin page"
+    },
+    "merchant": {
+      "credentialType": null,
+      "result": "410 on merchant tombstone paths, 403 on operator/admin paths"
+    }
+  },
+  "edgeProtections": [
+    "waf-managed-rules",
+    "bot-management",
+    "rate-limit-per-key",
+    "rate-limit-per-ip",
+    "request-body-size-limit",
+    "schema-validation",
+    "audit-log-every-admin-write",
+    "tls-only"
+  ],
+  "edgeLayers": [
+    {
+      "layer": "tls",
+      "setting": "HTTPS only, HTTP redirects or is refused at zone; HSTS after shadow hostname proof"
+    },
+    {
+      "layer": "waf-managed-rules",
+      "setting": "Cloudflare Managed Ruleset + OWASP core ruleset if entitled; log mode first on shadow host, block only after false-positive proof"
+    },
+    {
+      "layer": "bot-management",
+      "setting": "If entitled: log/block high-confidence automation on /admin* only. Never challenge operator-container API calls; machines cannot solve challenges"
+    },
+    {
+      "layer": "rate-limit-per-ip",
+      "setting": "Zone rate-limiting ruleset (cloudflare-rulesets.json), coarse flood guard by source IP"
+    },
+    {
+      "layer": "rate-limit-per-key",
+      "setting": "Exact per-key limits below enforced in Worker/core (gateway.rs). Advanced edge rate limiting by header only if plan entitles it; do not claim it until proven"
+    },
+    {
+      "layer": "request-body-size-limit",
+      "setting": "maxBodyBytes per route below; oversize answers 413 before core logic"
+    },
+    {
+      "layer": "schema-validation",
+      "setting": "API Shield schema validation from openapi.yaml if entitled; Worker/core validation is mandatory either way, edge is defence in depth"
+    },
+    {
+      "layer": "audit-log-every-admin-write",
+      "setting": "Core audit row for every admin write plus Cloudflare Logpush/Workers Logs if entitled; never log credential values"
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "caller": "public",
+      "scope": null,
+      "rateLimitPerMinute": 600,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
+      "path": "/operator/config",
+      "caller": "operator-container",
+      "scope": "config-read",
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "POST",
+      "path": "/operator/heartbeat",
+      "caller": "operator-container",
+      "scope": "heartbeat-write",
+      "rateLimitPerMinute": 120,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/operator/catchup",
+      "caller": "operator-container",
+      "scope": "catchup-write",
+      "rateLimitPerMinute": 120,
+      "maxBodyBytes": 65536
+    },
+    {
+      "method": "GET",
+      "path": "/admin/operators",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "POST",
+      "path": "/admin/operators",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 16384
+    },
+    {
+      "method": "POST",
+      "path": "/admin/operators/keys",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/operators/keys",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/admin/licence/revoke",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 10,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "GET",
+      "path": "/admin/policies",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/admin/policies",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 16384
+    },
+    {
+      "method": "GET",
+      "path": "/admin/audit-log",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
+      "path": "/admin/deployments",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/admin/deployments",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 16384
+    },
+    {
+      "method": "GET",
+      "path": "/admin",
+      "caller": "public",
+      "scope": null,
+      "rateLimitPerMinute": 120,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
+      "path": "/admin.css",
+      "caller": "public",
+      "scope": null,
+      "rateLimitPerMinute": 120,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
+      "path": "/admin.js",
+      "caller": "public",
+      "scope": null,
+      "rateLimitPerMinute": 120,
+      "maxBodyBytes": 0
+    }
+  ],
+  "merchantTombstones": [
+    {
+      "method": "POST",
+      "path": "/v1/invoices",
+      "status": 410
+    },
+    {
+      "method": "GET",
+      "path": "/v1/invoices",
+      "status": 410
+    },
+    {
+      "method": "GET",
+      "path": "/v1/sweeps",
+      "status": 410
+    },
+    {
+      "method": "POST",
+      "path": "/predict",
+      "status": 410
+    },
+    {
+      "method": "POST",
+      "path": "/fee-preview",
+      "status": 410
+    },
+    {
+      "method": "POST",
+      "path": "/calldata/sweep",
+      "status": 410
+    },
+    {
+      "method": "POST",
+      "path": "/calldata/sweep-many",
+      "status": 410
+    }
+  ],
+  "responses": {
+    "merchantDirect": 410,
+    "unknownOrDisabledModule": 404,
+    "wrongCallerOrScope": 403,
+    "oversizeBody": 413,
+    "rateLimited": 429,
+    "schemaInvalid": 400
+  },
+  "entitlementUnknowns": [
+    "API Shield schema validation / endpoint management on current zone plan",
+    "Bot Management availability (often Enterprise)",
+    "Advanced rate limiting counting by header",
+    "Logpush destination and retention",
+    "Managed WAF rulesets beyond free managed rules"
+  ],
+  "provisioning": "See README.md in this directory. Dry-run/validate only until Sohail approves shadow hostname and each live edge change."
+}

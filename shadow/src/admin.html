@@ -1,17 +1,62 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SweepRoute Cloud Control</title></head>
-<body>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>SweepRoute Cloud Control</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--surface:#fff;--text:#16181d;--muted:#5b6472;--border:#d8dde6;--accent:#0b5cad;--warn:#8a4b00;--warn-bg:#fff3df;--ok:#146c2e}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--surface:#1b1e26;--text:#f2f4f8;--muted:#a7b0bf;--border:#343b49;--accent:#7db8f0;--warn:#ffcf87;--warn-bg:#33270f;--ok:#7bd88f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 40px}h1{font-size:1.7rem;margin:0 0 8px}h2{font-size:1.15rem;margin:0 0 10px}
+.lede,.muted{color:var(--muted)}nav{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+nav a{color:var(--accent);border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:7px 13px;text-decoration:none}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:760px){.grid{grid-template-columns:1fr 1fr}}
+section{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:18px;min-width:0;overflow-wrap:anywhere}
+.badge{display:inline-block;border:1px solid var(--border);border-radius:999px;padding:2px 9px;font-size:.82rem;color:var(--muted)}
+.warn{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 12px}
+button{font:inherit;border:1px solid var(--border);border-radius:10px;padding:9px 14px;background:var(--surface);color:var(--muted)}
+code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:18px}
+</style></head>
+<body><main>
 <h1>SweepRoute Cloud Control</h1>
-<p>Operator control only. Merchants talk to their self-hosted operator container, never to this cloud.</p>
-<nav>
-<a href="/admin/operators">Operators</a>
-<a href="/admin/policies">Fee policies</a>
-<a href="/admin/audit-log">Audit log</a>
-<a href="/admin/deployments">Deployments</a>
+<p class="lede">Operator control only. Merchants talk to their self-hosted operator container, never to this cloud. Path: merchant &rarr; operator container &rarr; API Gateway &rarr; cloud control core.</p>
+<p><span class="badge">Shadow control plane</span> <span class="badge">Not deployed</span> <span class="badge">No token stored in this page</span></p>
+<nav aria-label="Admin">
+<a href="/admin/operators">Operators</a><a href="/admin/policies">Fee policies</a>
+<a href="/admin/audit-log">Audit log</a><a href="/admin/deployments">Deployments</a>
 </nav>
-<section><h2>Sweep fee</h2>
-<p>Platform fee default is USD 1.00 plus 1.00 percent, bounded by shared core. Weekly-volume tiers, per-operator override, and per-merchant override where the operator mapping allows it are edited as a draft, previewed with exact shared-core math, approved by a second admin, applied, and audited. The operator markup is separate and is set by the operator. The rate locks at invoice creation in the deposit salt, and old deposits are never repriced. This panel cannot move funds, trap deposits, or read secrets.</p></section>
-<p>No token is stored in this page. Admin routes require the admin credential on every request.</p>
-</body></html>
+<div class="grid">
+<section aria-labelledby="fee-h"><h2 id="fee-h">Sweep fee</h2>
+<p>Platform fee default is <strong>USD 1.00 plus 1.00 percent</strong>, bounded by shared core. Weekly-volume tiers, per-operator override, and per-merchant override where the operator mapping allows it are edited as a draft, previewed with exact shared-core math, approved by a second admin, applied, and audited.</p>
+<ul><li>Operator markup is separate and is set by the operator.</li>
+<li>The rate locks at invoice creation in the deposit salt. Old deposits are never repriced.</li>
+<li>This panel cannot move funds, trap deposits, or read secrets.</li></ul>
+<p class="muted">Route: <code>GET|PUT /admin/policies</code> &middot; admin credential required on every request.</p>
+<button type="button" disabled aria-disabled="true">Draft fee change (admin sign-in required)</button></section>
+
+<section aria-labelledby="licence-h"><h2 id="licence-h">Licence</h2>
+<p>Each operator licence carries an epoch, expiry, and grace window in the signed config. The operator enforces the cached signed config locally, so it keeps working through a cloud outage.</p>
+<ul><li><strong>Active:</strong> new invoices allowed.</li>
+<li><strong>Grace:</strong> expiry has passed, grace has not. New invoices still allowed.</li>
+<li><strong>Expired after grace:</strong> new invoices paused.</li>
+<li><strong>Existing paid deposits settle in every licence state.</strong></li></ul>
+<p class="muted">Signed config route: <code>GET /operator/config</code> &middot; scope <code>config-read</code>, operator container only.</p></section>
+
+<section aria-labelledby="revoke-h"><h2 id="revoke-h">Revocation: immediate, not grace</h2>
+<p class="warn"><strong>Signed revocation pauses new invoices immediately</strong> when the operator receives it. Revocation has no grace window. Grace applies only to ordinary licence expiry.</p>
+<ul><li>A cloud outage alone is not revocation.</li>
+<li>Revocation never traps or reprices existing paid deposits; they still settle.</li>
+<li>Every revocation is audited and bumps the licence epoch.</li></ul>
+<p class="muted">Route: <code>POST /admin/licence/revoke</code> &middot; admin only &middot; strictest rate limit.</p>
+<button type="button" disabled aria-disabled="true">Revoke licence (admin sign-in required)</button></section>
+
+<section aria-labelledby="keys-h"><h2 id="keys-h">Operators and scoped keys</h2>
+<p>Operator keys are scoped and revocable, and only their hashes are stored. A key can carry only <code>config-read</code>, <code>heartbeat-write</code>, or <code>catchup-write</code>. There is no merchant credential type.</p>
+<ul><li>Merchant paths answer <code>410</code> at the gateway.</li>
+<li>Wrong caller class or wrong scope answers <code>403</code>.</li>
+<li>Admin writes are audit-logged.</li></ul>
+<p class="muted">Routes: <code>/admin/operators</code> &middot; <code>/admin/operators/keys</code> &middot; <code>/admin/audit-log</code></p></section>
+</div>
+<footer>No token is stored in this page. Admin routes require the admin credential on every request. Disabled controls above are deliberate: this shadow page is not deployed and holds no credential.</footer>
+</main></body></html>
