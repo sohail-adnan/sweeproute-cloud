@@ -13,7 +13,7 @@ compatibility_date = "2026-01-01"
 workers_dev = true
 
 [build]
-command = "cargo install -q --locked --version 0.10.0 worker-build && (cd worker 2>/dev/null || cd shadow/worker) && worker-build --release"
+command = "cargo install -q --locked --version 0.10.0 worker-build && { cd worker 2>/dev/null || cd shadow/worker; } && worker-build --release"
 
 [vars]
 SHADOW_ENV = "shadow"

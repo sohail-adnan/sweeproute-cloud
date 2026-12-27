@@ -136,6 +136,15 @@ fn test_c25_worker_wrangler_shadow_env_no_deploy_surface() {
     // crate from either repo root or shadow/ (run 52092787201 failed
     // with "can't cd to worker" from repo root).
     assert!(wrangler.contains("cd shadow/worker"));
+    // The cd must run in the current shell, not a subshell: with
+    // `(cd shadow/worker) && worker-build` the directory change is
+    // lost and worker-build runs in the original directory (repo
+    // root), where there is no worker crate. Brace group keeps cd.
+    assert!(
+        !wrangler.contains("(cd "),
+        "build cd must not be in a subshell"
+    );
+    assert!(wrangler.contains("{ cd worker 2>/dev/null || cd shadow/worker; }"));
     let lower = wrangler.to_lowercase();
     for forbidden in [
         "crons",
