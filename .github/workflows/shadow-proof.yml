@@ -117,8 +117,8 @@ jobs:
               return open(os.path.join(os.environ["PROOF_TMP"],"sig.bin"),"rb").read().hex()
 
           check("health", call("GET","/health")[0], 200)
-          for p in ["/v1/invoices","/v1/sweeps","/predict","/fee-preview","/calldata/sweep","/calldata/sweep-many"]:
-              check(f"merchant 410 {p}", call("POST",p,{})[0], 410)
+          for method,p in [("POST","/v1/invoices"),("GET","/v1/invoices"),("GET","/v1/sweeps"),("POST","/predict"),("POST","/fee-preview"),("POST","/calldata/sweep"),("POST","/calldata/sweep-many")]:
+              check(f"merchant 410 {method} {p}", call(method,p,{} if method == "POST" else None)[0], 410)
           check("admin no credential 401", call("GET","/admin/operators")[0], 401)
           check("admin page 200", call("GET","/admin")[0], 200)
           st, op = call("POST","/admin/operators",{"id":OP,"name":"Proof Operator","collector":"0x1111111111111111111111111111111111111111","status":"active"},admin=True)
