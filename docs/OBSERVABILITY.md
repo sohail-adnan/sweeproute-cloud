@@ -16,8 +16,11 @@ uptime checker, and the operator's cron are enough for the MVP.
 One JSON object per line, e.g.
 `{"event":"d1_export","result":"ok","database":"sweeproute-testnet","file":"d1-export-....sql"}`.
 Event + result + identifiers only; never secret values, tokens, RPC URLs
-with keys, or webhook secrets (C15). Worker logs: `wrangler tail` /
-dashboard; alert on repeated cron (watcher) failures.
+with keys, or pre-existing per-invoice webhook secrets (C15). Worker logs:
+`wrangler tail` / dashboard. The scheduled handler is drain-only for
+pre-existing D1 invoices, webhooks and sweeps, so alert only on drain
+failures for those pre-existing rows; new-invoice watching, webhooks and
+sweeps belong to the self-hosted operator container.
 
 ## D1 backup and restore drill
 
@@ -26,8 +29,9 @@ dashboard; alert on repeated cron (watcher) failures.
   `.sha256` sidecar, structured log line. Credentials only from the
   GitHub Environment vault / operator wrangler login; token scope is
   least-privilege D1 edit (see `docs/CLOUDFLARE-TEST-PLAN.md`).
-- The export contains table data, including per-invoice webhook secrets
-  stored in D1: treat the file as a secret. Encrypt before off-host
+- The export includes per-invoice webhook secrets for pre-existing D1
+  rows (pending the later deletion slice): treat the file as a secret.
+  Encrypt before off-host
   transfer (age/gpg, key in the operator's secret manager), never commit
   it, never paste it into a prompt or log.
 - Restore drill: import the export into a **scratch** D1 database
@@ -81,10 +85,14 @@ dashboard; alert on repeated cron (watcher) failures.
 
 ## Alert list (MVP)
 
+The cloud scheduled handler is drain-only for pre-existing D1 invoices,
+webhooks and sweeps; new-invoice watching, webhooks and sweeps belong to
+the self-hosted operator container.
+
 | Signal | Source | Action |
 |---|---|---|
 | `/health` non-200 x2 | uptime checker | check Worker + D1 binding |
-| watcher cron failing | Worker logs | check RPC/factory config, secrets present (names only) |
+| watcher cron failing (drain-only, pre-existing D1 invoices) | Worker logs | check RPC/factory config, secrets present (names only); new-invoice watching is in the operator container |
 | D1 export age > 26h / job fail | cron + file mtime | rerun export, check token scope |
-| dead-lettered webhooks > 0 | admin/API | fix endpoint, manual retry |
-| sweep `submission_unknown` | admin/logs | reconcile on-chain before any requeue |
+| dead-lettered webhooks > 0 (drain-only, pre-existing webhooks) | admin/API | fix endpoint, manual retry; new webhooks are sent by the operator container |
+| sweep `submission_unknown` (drain-only, pre-existing sweeps) | admin/logs | reconcile on-chain before any requeue; new sweeps belong to the operator container |
