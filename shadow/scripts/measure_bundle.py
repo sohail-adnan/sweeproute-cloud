@@ -3,7 +3,7 @@
 
 Measures only what exists in the shadow tree today: lock package count,
 source file and line counts under src/, and the release binary size proxy.
-There is no shadow Worker adapter yet, so the Worker bundle fields stay null
+There is worker bundle not measured yet yet, so the Worker bundle fields stay null
 with status "unknown" and an explicit reason; no bundle size is invented.
 """
 
@@ -15,7 +15,7 @@ import sys
 SCHEMA_VERSION = 1
 RELEASE_BINARY_REL = pathlib.Path("target/release/sweeproute-cloud-shadow")
 WORKER_BUNDLE_STATUS = "unknown"
-WORKER_BUNDLE_REASON = "no shadow Worker adapter"
+WORKER_BUNDLE_REASON = "worker bundle not measured yet"
 
 
 def parse_lock_package_count(lock_text):

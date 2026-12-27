@@ -2,7 +2,7 @@
 
 The harness measures only what exists in the shadow tree: lock package count,
 source file/line counts under src/, and an optional release binary size proxy.
-There is no shadow Worker adapter yet, so Worker bundle size must stay null
+There is worker bundle not measured yet yet, so Worker bundle size must stay null
 with an explicit unknown status and reason, never an invented number.
 """
 
@@ -99,7 +99,7 @@ class TestMeasureShadowRoot(unittest.TestCase):
 
             self.assertIsNone(report["worker_bundle_bytes"])
             self.assertEqual(report["worker_bundle_status"], "unknown")
-            self.assertEqual(report["worker_bundle_reason"], "no shadow Worker adapter")
+            self.assertEqual(report["worker_bundle_reason"], "worker bundle not measured yet")
 
 
 class TestDeterministicOutput(unittest.TestCase):
