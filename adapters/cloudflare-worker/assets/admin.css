@@ -131,6 +131,14 @@ input:focus-visible, select:focus-visible, .btn:focus-visible {
 }
 .btn-primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.btn-danger { background: var(--err); color: var(--bg); font-weight: 600; }
+.btn[disabled], input[disabled], select[disabled] { opacity: 0.55; cursor: not-allowed; }
+.notice {
+  border: 1px solid var(--warn-border); background: var(--warn-bg);
+  color: var(--warn); border-radius: 8px; padding: 10px 12px;
+}
+.card h4 { margin: 18px 0 8px; overflow-wrap: anywhere; }
+.checkbox-row input { width: auto; flex: none; }
 .btn-sm { padding: 6px 10px; font-size: 12px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .muted { color: var(--muted); }

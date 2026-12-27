@@ -96,6 +96,70 @@
         </div>
       </div>
 
+      <div class="card" id="revocation-card">
+        <h3>Operator Revocation Policy</h3>
+        <p class="muted small">Revocation only pauses <strong>new</strong> invoices for the chosen operator. Existing invoices, sweeps, and webhooks always settle, so funds are never trapped. This panel cannot change old terms, enable a module that was compiled out, or access any secret.</p>
+        <p id="rev-api-note" class="notice small hidden">Revocation API is not available on this deployment yet. This panel is built against the documented contract and is unproven against a live backend.</p>
+        <form id="revocation-form">
+          <div class="grid two-col">
+            <label>Operator
+              <select id="rev-operator" name="operatorId" required></select>
+            </label>
+            <label>Current state
+              <input id="rev-state" type="text" readonly value="unknown" />
+            </label>
+            <label>Revocation mode
+              <select id="rev-mode" name="mode">
+                <option value="grace">Grace period first</option>
+                <option value="immediate">Immediate (needs second approval)</option>
+              </select>
+            </label>
+            <label>Grace days (1–90, grace mode only)
+              <input id="rev-grace-days" name="graceDays" type="number" min="1" max="90" value="30" />
+            </label>
+            <label>Reason code
+              <select id="rev-reason" name="reasonCode">
+                <option value="security">Security</option>
+                <option value="fraud">Fraud</option>
+                <option value="abuse">Abuse</option>
+                <option value="nonpayment">Non-payment</option>
+                <option value="legal">Legal</option>
+                <option value="operator_request">Operator request</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label>Effective time
+              <input id="rev-effective" name="effectiveAt" type="datetime-local" />
+            </label>
+            <label>Signed config version (server assigns)
+              <input id="rev-version" type="text" readonly value="—" />
+            </label>
+          </div>
+          <p id="rev-preview" class="muted small wrap"></p>
+          <div class="btn-row">
+            <button id="rev-load-btn" class="btn btn-ghost" type="button">Load Policy</button>
+            <button id="rev-submit-btn" class="btn btn-danger" type="submit">Request Revocation</button>
+            <button id="rev-reactivate-btn" class="btn btn-ghost" type="button">Reactivate Operator</button>
+          </div>
+          <p id="rev-msg" class="muted small wrap"></p>
+        </form>
+        <form id="rev-approve-form" class="hidden">
+          <h4>Second approval required</h4>
+          <p class="muted small">Immediate revocation needs a second approver. The second token is sent once for this approval and is never stored in browser storage.</p>
+          <label>Second approver token
+            <input id="rev-second-token" type="password" autocomplete="off" placeholder="Second approver token" />
+          </label>
+          <label class="checkbox-row">
+            <input id="rev-confirm" type="checkbox" />
+            I confirm this pauses new invoices only, and existing invoices still settle.
+          </label>
+          <button id="rev-approve-btn" class="btn btn-danger" type="submit">Approve Immediate Revocation</button>
+          <p id="rev-approve-msg" class="muted small wrap"></p>
+        </form>
+        <h4>Revocation Audit Trail</h4>
+        <div id="rev-audit-list" class="list muted">No revocation entries yet.</div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h3>Append-Only Audit Log</h3>

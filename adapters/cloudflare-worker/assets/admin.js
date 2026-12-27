@@ -68,6 +68,16 @@
     const box = document.getElementById("operators-list");
     clear(box);
     document.getElementById("st-operators").textContent = String(list.length);
+    const revSelect = document.getElementById("rev-operator");
+    const keep = revSelect.value;
+    clear(revSelect);
+    for (const op of list) {
+      revSelect.appendChild(el("option", {
+        value: op.id || op.operatorCollector,
+        text: `${op.name} (${op.operatorCollector})`,
+      }));
+    }
+    if (keep) revSelect.value = keep;
     if (!list.length) { box.textContent = "No operators yet."; return; }
     for (const op of list) {
       box.appendChild(el("div", { class: "list-row" }, [
@@ -145,6 +155,7 @@
     try {
       await loadAll();
       setUnlocked(true);
+      loadRevPolicy();
       document.getElementById("admin-token-input").value = "";
     } catch (ex) {
       adminToken = "";
@@ -222,6 +233,158 @@
     }
   });
 
+  // --- Operator revocation policy (SR-GAP-09 follow-up) ---
+  // Contract (Lane B signed-config design; backend may not be deployed yet):
+  //   GET  /admin/revocation-policy?operatorId=...
+  //   POST /admin/revocation-policy {operatorId, mode, graceDays, reasonCode, effectiveAt}
+  //   POST /admin/revocation-policy/approve {operatorId, signedConfigVersion}
+  //        with X-Second-Approver-Token header for immediate mode
+  //   POST /admin/revocation-policy/reactivate {operatorId, reasonCode}
+  // Responses carry {policy:{state,mode,graceDays,reasonCode,effectiveAt,
+  // signedConfigVersion}, auditTrail:[...]}. The server signs the config and
+  // assigns the version; this UI only requests. Revocation pauses new
+  // invoices only: no control here can trap funds, rewrite old terms,
+  // enable a compiled-out module, or read a secret.
+  let revPolicy = null;
 
+  function revMsg(text) { document.getElementById("rev-msg").textContent = text; }
+
+  function renderRevAudit(list) {
+    const box = document.getElementById("rev-audit-list");
+    clear(box);
+    if (!list || !list.length) { box.textContent = "No revocation entries yet."; return; }
+    for (const a of list) {
+      box.appendChild(el("div", { class: "list-row" }, [
+        el("div", {}, [
+          el("strong", { text: `${a.action} · ${a.mode || ""}`.trim() }),
+          el("div", {
+            class: "muted small wrap",
+            text: `reason ${a.reasonCode || "-"} · effective ${a.effectiveAt || "-"} · signed config v${a.signedConfigVersion ?? "-"} · actor ${a.actor || "-"}`,
+          }),
+        ]),
+        el("span", { class: "muted small", text: a.at || "" }),
+      ]));
+    }
+  }
+
+  function revPreview() {
+    const mode = document.getElementById("rev-mode").value;
+    const days = Number(document.getElementById("rev-grace-days").value || 0);
+    const eff = document.getElementById("rev-effective").value;
+    document.getElementById("rev-grace-days").disabled = mode === "immediate";
+    document.getElementById("rev-preview").textContent = mode === "immediate"
+      ? "Immediate mode pauses new invoices at the effective time, only after a second approver confirms. Existing invoices still settle."
+      : `Grace mode keeps new invoices running for ${days} day(s), then pauses new invoices only${eff ? ` from ${eff}` : ""}. Existing invoices still settle.`;
+  }
+
+  function applyRevPolicy(data) {
+    revPolicy = (data && data.policy) || null;
+    document.getElementById("rev-api-note").classList.add("hidden");
+    if (revPolicy) {
+      document.getElementById("rev-state").value = revPolicy.state || "unknown";
+      if (revPolicy.mode) document.getElementById("rev-mode").value = revPolicy.mode;
+      if (revPolicy.graceDays != null) document.getElementById("rev-grace-days").value = revPolicy.graceDays;
+      if (revPolicy.reasonCode) document.getElementById("rev-reason").value = revPolicy.reasonCode;
+      document.getElementById("rev-version").value =
+        revPolicy.signedConfigVersion != null ? `v${revPolicy.signedConfigVersion}` : "—";
+      const pending = revPolicy.state === "pending_second_approval";
+      document.getElementById("rev-approve-form").classList.toggle("hidden", !pending);
+    }
+    renderRevAudit(data && data.auditTrail);
+    revPreview();
+  }
+
+  async function loadRevPolicy() {
+    const operatorId = document.getElementById("rev-operator").value;
+    if (!operatorId) { revMsg("No operator to load yet."); return; }
+    try {
+      applyRevPolicy(await api(`/admin/revocation-policy?operatorId=${encodeURIComponent(operatorId)}`));
+      revMsg("Revocation policy loaded.");
+    } catch (ex) {
+      // Backend not deployed yet: say so plainly, keep the rest of the
+      // console working, and never claim the panel is proven live.
+      document.getElementById("rev-api-note").classList.remove("hidden");
+      revMsg(`Revocation policy unavailable: ${ex.message}`);
+    }
+  }
+
+  document.getElementById("rev-mode").addEventListener("change", revPreview);
+  document.getElementById("rev-grace-days").addEventListener("input", revPreview);
+  document.getElementById("rev-effective").addEventListener("input", revPreview);
+  document.getElementById("rev-operator").addEventListener("change", loadRevPolicy);
+  document.getElementById("rev-load-btn").addEventListener("click", loadRevPolicy);
+
+  document.getElementById("revocation-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mode = document.getElementById("rev-mode").value;
+    const eff = document.getElementById("rev-effective").value;
+    const body = {
+      operatorId: document.getElementById("rev-operator").value,
+      mode,
+      graceDays: mode === "grace" ? Number(document.getElementById("rev-grace-days").value) : 0,
+      reasonCode: document.getElementById("rev-reason").value,
+      effectiveAt: eff ? new Date(eff).toISOString() : null,
+    };
+    if (mode === "grace" && !(body.graceDays >= 1 && body.graceDays <= 90)) {
+      revMsg("Grace days must be between 1 and 90.");
+      return;
+    }
+    try {
+      const data = await api("/admin/revocation-policy", { method: "POST", body: JSON.stringify(body) });
+      applyRevPolicy(data);
+      revMsg(revPolicy && revPolicy.state === "pending_second_approval"
+        ? "Immediate revocation requested. A second approver must confirm below before it takes effect."
+        : `Revocation policy saved at signed config v${revPolicy ? revPolicy.signedConfigVersion : "?"}.`);
+    } catch (ex) {
+      document.getElementById("rev-api-note").classList.remove("hidden");
+      revMsg(`Revocation request failed: ${ex.message}`);
+    }
+  });
+
+  document.getElementById("rev-approve-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("rev-approve-msg");
+    const secondToken = document.getElementById("rev-second-token").value.trim();
+    if (!secondToken) { msg.textContent = "Enter the second approver token."; return; }
+    if (!document.getElementById("rev-confirm").checked) {
+      msg.textContent = "Tick the confirmation first.";
+      return;
+    }
+    try {
+      const data = await api("/admin/revocation-policy/approve", {
+        method: "POST",
+        headers: { "X-Second-Approver-Token": secondToken },
+        body: JSON.stringify({
+          operatorId: document.getElementById("rev-operator").value,
+          signedConfigVersion: revPolicy ? revPolicy.signedConfigVersion : null,
+        }),
+      });
+      document.getElementById("rev-second-token").value = "";
+      document.getElementById("rev-confirm").checked = false;
+      applyRevPolicy(data);
+      msg.textContent = "Immediate revocation approved. New invoices pause at the effective time; existing invoices still settle.";
+    } catch (ex) {
+      msg.textContent = `Approval failed: ${ex.message}`;
+    }
+  });
+
+  document.getElementById("rev-reactivate-btn").addEventListener("click", async () => {
+    try {
+      const data = await api("/admin/revocation-policy/reactivate", {
+        method: "POST",
+        body: JSON.stringify({
+          operatorId: document.getElementById("rev-operator").value,
+          reasonCode: document.getElementById("rev-reason").value,
+        }),
+      });
+      applyRevPolicy(data);
+      revMsg(`Operator reactivated at signed config v${revPolicy ? revPolicy.signedConfigVersion : "?"}. New invoices are allowed again.`);
+    } catch (ex) {
+      document.getElementById("rev-api-note").classList.remove("hidden");
+      revMsg(`Reactivation failed: ${ex.message}`);
+    }
+  });
+
+  revPreview();
   refreshHealth();
 })();
