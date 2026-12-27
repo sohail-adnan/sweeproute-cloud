@@ -167,6 +167,19 @@ jobs:
           done
           cargo build --locked --release --manifest-path shadow/Cargo.toml
           ls -l shadow/target/release/sweeproute-cloud-shadow
+          # Shadow Worker adapter: built and tested, never deployed by CI.
+          cargo test --locked --manifest-path shadow/worker/Cargo.toml
+          cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features
+          for feature in mod-operators mod-keys mod-signed-config mod-heartbeat mod-deployments mod-fee-policy mod-admin-ui mod-gateway; do
+            cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features --features "$feature"
+          done
+          cargo check --locked --target wasm32-unknown-unknown --manifest-path shadow/worker/Cargo.toml
+          grep -q '\[env.shadow\]' shadow/wrangler.toml
+          grep -q 'binding = "DB"' shadow/wrangler.toml
+          if grep -nE 'crons|custom_domain' shadow/wrangler.toml; then
+            echo "FAIL: shadow wrangler must have no cron or custom domain before shadow proof"
+            exit 1
+          fi
           if grep -rnE 'webhook_secret|CREATE TABLE (invoices|sweep_batches|watcher_cursors|webhook_deliveries|deposit_events)' shadow/migrations/; then
             echo "FAIL: merchant table or credential column in shadow schema (C25.R1)"
             exit 1
