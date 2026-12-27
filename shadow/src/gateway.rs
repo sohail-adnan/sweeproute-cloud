@@ -42,6 +42,14 @@ pub enum Caller {
 pub const GATEWAY_RULES: &[GatewayRule] = &[
     GatewayRule {
         method: "GET",
+        path: "/",
+        caller: Caller::Public,
+        scope: None,
+        rate_limit_per_minute: 600,
+        max_body_bytes: 0,
+    },
+    GatewayRule {
+        method: "GET",
         path: "/health",
         caller: Caller::Public,
         scope: None,

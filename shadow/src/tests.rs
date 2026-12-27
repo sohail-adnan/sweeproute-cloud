@@ -430,6 +430,90 @@ fn test_c27_gateway_path_merchant_never_calls_cloud() {
     }
 }
 
+#[cfg(feature = "mod-gateway")]
+#[test]
+fn test_c27_gateway_rules_complete_consistent_and_edge_protections() {
+    use crate::gateway::*;
+    use std::collections::BTreeSet;
+    let mut expected: BTreeSet<(&str, &str)> = MODULES
+        .iter()
+        .flat_map(|module| module.routes.iter().copied())
+        .collect();
+    expected.insert(("GET", "/health"));
+    expected.insert(("GET", "/"));
+    let actual: BTreeSet<(&str, &str)> = GATEWAY_RULES
+        .iter()
+        .map(|rule| (rule.method, rule.path))
+        .collect();
+    assert_eq!(actual, expected, "rules must cover core routes exactly");
+    assert_eq!(
+        actual.len(),
+        GATEWAY_RULES.len(),
+        "duplicate method and path gateway rule"
+    );
+    for (method, path) in MERCHANT_TOMBSTONES {
+        assert!(
+            !actual.contains(&(*method, *path)),
+            "merchant path {method} {path} must have no gateway rule"
+        );
+    }
+    for rule in GATEWAY_RULES {
+        assert!(
+            rule.rate_limit_per_minute > 0,
+            "{} {} missing rate limit",
+            rule.method,
+            rule.path
+        );
+        if rule.caller == Caller::OperatorContainer {
+            assert!(
+                rule.scope.is_some(),
+                "{} {} missing operator scope",
+                rule.method,
+                rule.path
+            );
+        } else {
+            assert!(
+                rule.scope.is_none(),
+                "{} {} should not require an operator scope",
+                rule.method,
+                rule.path
+            );
+        }
+        if rule.method == "GET" {
+            assert_eq!(rule.max_body_bytes, 0, "{} {}", rule.method, rule.path);
+        } else {
+            assert!(
+                rule.max_body_bytes > 0,
+                "{} {} missing body limit",
+                rule.method,
+                rule.path
+            );
+        }
+    }
+    let required_edge = [
+        "waf-managed-rules",
+        "bot-management",
+        "rate-limit-per-key",
+        "rate-limit-per-ip",
+        "request-body-size-limit",
+        "schema-validation",
+        "audit-log-every-admin-write",
+        "tls-only",
+    ];
+    for protection in required_edge {
+        assert!(
+            EDGE_PROTECTIONS.contains(&protection),
+            "missing edge protection {protection}"
+        );
+    }
+    let unique: BTreeSet<&str> = EDGE_PROTECTIONS.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        EDGE_PROTECTIONS.len(),
+        "duplicate edge protection"
+    );
+}
+
 #[test]
 fn test_c27_minimal_schema_exact_tables() {
     let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
