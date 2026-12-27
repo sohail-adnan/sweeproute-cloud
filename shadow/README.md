@@ -21,8 +21,8 @@
 - Scripts, workflows, docs, README, and clauses alone carry 146 such references.
 - The cleanup slice already prepared in lane I deleted 3,921 lines in one branch, and it still had the wrangler validator, deploy gates, migration probes, docs, and superseded clauses left to rewrite before it could go green.
 - That is the honest basis for the comparison: cleanup deletes more lines than the shadow contains, but every deletion is coupled to a live gate, a live clause, or a live deploy path.
-- This shadow is 887 lines in total, including 197 lines of tests and a 59-line schema.
-- It has seven flagged modules, 75 lock packages, and a measured release binary of 292,920 bytes.
+- This shadow is 1,915 lines in total, including 500 lines of tests and a 79-line schema, after the fee model and gateway slices.
+- It has eight flagged modules, 75 lock packages, and a measured release binary of 292,936 bytes.
 - That binary is a size proxy only, not a Worker bundle, and the Worker adapter slice must measure the real bundle before cutover.
 - The shadow reached five passing clause tests in one bounded slice because no live gate had to be rewritten to make room for it.
 - The verdict is that the clean rebuild is faster to a correct control plane, and cleanup of the old cloud becomes a deletion after cutover instead of surgery on the live path.
@@ -41,6 +41,16 @@
 - The rate locks at invoice creation in the deposit salt terms, and old deposits are never repriced.
 - The operator enforces the cached signed schedule locally during a cloud outage.
 - Admin cannot move funds, trap deposits, or access secrets, and no such route, table, or credential column exists.
+
+## Native libraries, minimal database, gateway front (C27)
+
+- Only native maintained Rust libraries are used, and no cryptography, authentication, or encoding is hand-rolled where a maintained library exists.
+- The libraries are ed25519-dalek for signed config verification, sha2 for key and export hashing, subtle for constant-time comparison, hex for encoding, serde and serde_json for wire shapes and canonical bytes, thiserror for typed errors, and shared sweeproute-core for fee math, caps, and the chain registry.
+- The database is minimal and exact: operators, operator key metadata with no secret values, signed config versions, fee policies and overrides, licence and revocation, heartbeat and audit, and deployments.
+- There are no merchant tables, no secrets, no master wallet, no funds, and no signing keys in the cloud.
+- The interface is the Cloudflare API Gateway and native edge front, owning operator authentication, scoped keys, rate limits, WAF and bot rules where Cloudflare provides them, request validation, and audit.
+- The only path is merchant to operator container to API Gateway to Cloud Control Core, for control, config, heartbeat, and audit only.
+- Merchants never call the cloud directly, and local enforcement during an outage comes from the cached signed config.
 
 ## Migration, cutover, and rollback plan
 

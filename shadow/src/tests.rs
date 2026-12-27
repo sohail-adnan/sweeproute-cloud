@@ -347,3 +347,154 @@ fn test_c26_admin_cannot_move_funds_trap_or_read_secrets() {
         assert!(!schema.contains(forbidden), "schema contains {forbidden}");
     }
 }
+
+#[cfg(feature = "mod-gateway")]
+#[test]
+fn test_c27_gateway_path_merchant_never_calls_cloud() {
+    use crate::gateway::*;
+    // Merchant paths are denied at the gateway in every case.
+    for (method, path) in MERCHANT_TOMBSTONES {
+        assert_eq!(
+            decide(
+                method,
+                path,
+                Caller::OperatorContainer,
+                &[Scope::ConfigRead],
+                0
+            ),
+            GatewayDecision::MerchantDirectDenied
+        );
+    }
+    // Operator container with the right scope is allowed.
+    assert!(matches!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::OperatorContainer,
+            &[Scope::HeartbeatWrite],
+            100
+        ),
+        GatewayDecision::Allow(_)
+    ));
+    // Wrong caller class or missing scope is forbidden.
+    assert_eq!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::Admin,
+            &[Scope::HeartbeatWrite],
+            100
+        ),
+        GatewayDecision::Forbidden
+    );
+    assert_eq!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::OperatorContainer,
+            &[Scope::ConfigRead],
+            100
+        ),
+        GatewayDecision::Forbidden
+    );
+    // Oversized bodies and unknown routes never reach the core.
+    assert_eq!(
+        decide(
+            "POST",
+            "/operator/heartbeat",
+            Caller::OperatorContainer,
+            &[Scope::HeartbeatWrite],
+            99_999
+        ),
+        GatewayDecision::TooLarge
+    );
+    assert_eq!(
+        decide("GET", "/nope", Caller::Admin, &[], 0),
+        GatewayDecision::NotFound
+    );
+    // Every rule carries caller, rate limit, and a body limit, and
+    // operator routes carry a scope.
+    for rule in GATEWAY_RULES {
+        assert!(rule.rate_limit_per_minute > 0, "{}", rule.path);
+        if rule.caller == Caller::OperatorContainer {
+            assert!(rule.scope.is_some(), "{}", rule.path);
+        }
+    }
+    for protection in [
+        "waf-managed-rules",
+        "bot-management",
+        "rate-limit-per-key",
+        "audit-log-every-admin-write",
+    ] {
+        assert!(EDGE_PROTECTIONS.contains(&protection));
+    }
+}
+
+#[test]
+fn test_c27_minimal_schema_exact_tables() {
+    let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
+    let mut tables: Vec<&str> = schema
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("create table "))
+        .map(|rest| rest.split_whitespace().next().unwrap_or(""))
+        .collect();
+    tables.sort_unstable();
+    assert_eq!(
+        tables,
+        [
+            "catchup_events",
+            "factory_deployments",
+            "fee_drafts",
+            "fee_policies",
+            "fee_policy_audit_log",
+            "fee_schedule",
+            "heartbeats",
+            "licence_state",
+            "operator_keys",
+            "operators",
+            "signed_config_versions",
+        ]
+    );
+    for forbidden in [
+        "wallet",
+        "funds",
+        "private_key",
+        "webhook",
+        "invoice",
+        "sweep",
+        "merchant",
+    ] {
+        assert!(!schema.contains(forbidden), "schema contains {forbidden}");
+    }
+}
+
+#[cfg(feature = "mod-gateway")]
+#[test]
+fn test_c27_native_libraries_only_and_measured() {
+    use crate::gateway::NATIVE_LIBRARIES;
+    let cargo = include_str!("../Cargo.toml");
+    for (name, _purpose) in NATIVE_LIBRARIES {
+        assert!(cargo.contains(name), "native library {name} not declared");
+    }
+    // No hand-rolled crypto or encoding primitives in shadow source.
+    for source in [
+        include_str!("lib.rs"),
+        include_str!("fee.rs"),
+        include_str!("gateway.rs"),
+    ] {
+        for forbidden in [
+            "fn sha256(",
+            "fn hmac",
+            "fn hex_encode",
+            "wrapping_add(0x",
+            "SBOX",
+            "fn sign(",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "hand-rolled primitive: {forbidden}"
+            );
+        }
+    }
+    assert!(cargo.contains(SHARED_CORE_REV));
+}

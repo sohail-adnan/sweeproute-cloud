@@ -684,6 +684,8 @@ pub const ADMIN_HTML: &str = include_str!("admin.html");
 
 #[cfg(feature = "mod-fee-policy")]
 pub mod fee;
+#[cfg(feature = "mod-gateway")]
+pub mod gateway;
 
 #[cfg(test)]
 mod tests;

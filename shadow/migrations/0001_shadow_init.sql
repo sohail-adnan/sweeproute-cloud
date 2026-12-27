@@ -1,5 +1,5 @@
 -- Shadow clean cloud schema (C25). Operator control only.
--- No merchant tables. No credential values: operator keys are
+-- No payment-plane tables. No credential values: operator keys are
 -- stored as SHA-256 hashes only, signing keys never enter cloud.
 CREATE TABLE operators (
   id TEXT PRIMARY KEY,
@@ -69,4 +69,11 @@ CREATE TABLE fee_drafts (
   schedule_json TEXT NOT NULL,
   status TEXT NOT NULL,
   approver TEXT
+);
+CREATE TABLE signed_config_versions (
+  operator_id TEXT NOT NULL REFERENCES operators(id),
+  epoch INTEGER NOT NULL,
+  config_json TEXT NOT NULL,
+  signature_hex TEXT NOT NULL,
+  PRIMARY KEY (operator_id, epoch)
 );
