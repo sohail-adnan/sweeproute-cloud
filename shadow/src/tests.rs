@@ -21,6 +21,20 @@ fn policy(epoch: u64) -> FeePolicy {
     }
 }
 
+fn wire_config(epoch: u64) -> SignedConfig {
+    serde_json::from_value(serde_json::json!({
+      "keyId":"platform-1","operatorId":"op-a","epoch":epoch,
+      "issuedAt":500,"expiresAt":1000,"graceSecs":2592000,
+      "revokedAt":0,"revocationMode":"immediate","revocationGraceDays":0,
+      "revocationReasonCode":0,"revocationEffectiveAt":0,
+      "revocationRequestedBy":"","revocationSecondApprover":"",
+      "feePolicy":{"defaultTerms":{"flatMicros":1000000,"platformBps":100},
+        "tiers":[],"operatorOverride":null,"merchantOverrides":[],
+        "operatorMarkupBps":0,"operatorBpsCap":1500},
+      "flags":127,"signatureHex":""}))
+    .unwrap()
+}
+
 #[test]
 fn test_c25_shadow_proof_workflow_uses_exact_tombstone_methods() {
     // Regression: the proof workflow POSTed every merchant path, but
@@ -127,21 +141,19 @@ fn test_c25_signed_config_tamper_epoch_revocation_and_grace() {
         expires_at: 1_000,
         grace_secs: 2_592_000,
         revoked_at: None,
+        revocation_mode: "immediate".into(),
+        revocation_grace_days: 0,
+        revocation_effective_at: 0,
     };
-    let mut config = SignedConfig {
-        licence: licence.clone(),
-        policy: policy(1),
-        fee_schedule: crate::fee::FeeSchedule::default_schedule(),
-        signature_hex: String::new(),
-    };
+    let mut config = wire_config(5);
     config.signature_hex = hex::encode(signing.sign(&config.canonical_bytes()).to_bytes());
-    assert!(config.verify(&public, 5).is_ok());
+    assert!(config.verify(&public, 4).is_ok());
     // Epoch rollback refused even with a valid signature.
     assert!(config.verify(&public, 6).is_err());
     // Tamper refused.
     let mut tampered = config.clone();
-    tampered.policy.platform_fee_bps = 0;
-    assert!(tampered.verify(&public, 5).is_err());
+    tampered.fee_policy.default_terms.platform_bps = 99;
+    assert!(tampered.verify(&public, 4).is_err());
     // Outage is not revocation: grace keeps new invoices open, then
     // expiry pauses only new invoices; settling always continues.
     assert_eq!(licence.state_at(1_000), LicenceState::Active);
@@ -339,18 +351,21 @@ fn test_c26_fee_locked_at_invoice_and_enforced_from_cache_offline() {
         expires_at: 1_000,
         grace_secs: 2_592_000,
         revoked_at: None,
+        revocation_mode: "immediate".into(),
+        revocation_grace_days: 0,
+        revocation_effective_at: 0,
     };
+    let _ = schedule;
     let cached = CachedConfig {
-        config: SignedConfig {
-            licence: licence.clone(),
-            policy: policy(1),
-            fee_schedule: schedule,
-            signature_hex: String::new(),
-        },
+        config: wire_config(1),
     };
     assert!(cached.resolve_new_invoice_fee(2_000, None, 0).is_ok());
     let mut revoked = cached.clone();
-    revoked.config.licence.revoked_at = Some(1_500);
+    revoked.config.revoked_at = 1_500;
+    revoked.config.revocation_reason_code = 1;
+    revoked.config.revocation_effective_at = 1_500;
+    revoked.config.revocation_requested_by = "a".into();
+    revoked.config.revocation_second_approver = "b".into();
     assert!(revoked.resolve_new_invoice_fee(2_000, None, 0).is_err());
     assert!(licence.state_at(2_000).can_settle_existing());
 }
@@ -634,6 +649,9 @@ fn test_c25_export_excludes_keys_licence_heartbeat_catchup() {
             expires_at: 1_000,
             grace_secs: 60,
             revoked_at: None,
+            revocation_mode: "immediate".into(),
+            revocation_grace_days: 0,
+            revocation_effective_at: 0,
         },
     );
     let identity = store.authenticate("k1", &[7u8; 32]).unwrap();
@@ -677,6 +695,9 @@ fn test_c25_export_excludes_keys_licence_heartbeat_catchup() {
         expires_at: 10_000,
         grace_secs: 60,
         revoked_at: Some(500),
+        revocation_mode: "immediate".into(),
+        revocation_grace_days: 0,
+        revocation_effective_at: 500,
     };
     assert_eq!(licence.state_at(499), LicenceState::Active);
     assert_eq!(licence.state_at(500), LicenceState::RevokedPausedNew);
@@ -690,4 +711,55 @@ fn test_c25_export_excludes_keys_licence_heartbeat_catchup() {
     };
     assert_eq!(grace.state_at(1_060), LicenceState::Grace);
     assert_eq!(grace.state_at(1_061), LicenceState::ExpiredPausedNew);
+}
+
+#[cfg(feature = "mod-signed-config")]
+#[test]
+fn test_c25_wire_config_core_canonical_grace_revocation_golden() {
+    use ed25519_dalek::{Signer, SigningKey};
+    // Node wire format, signed over shared-core canonical bytes.
+    let signing = SigningKey::from_bytes(&[3u8; 32]);
+    let public = signing.verifying_key().to_bytes();
+    let mut config: SignedConfig = serde_json::from_str(
+        r#"{
+      "keyId":"platform-1","operatorId":"op-a","epoch":7,
+      "issuedAt":1000,"expiresAt":9000,"graceSecs":2592000,
+      "revokedAt":2000,"revocationMode":"grace","revocationGraceDays":2,
+      "revocationReasonCode":7,"revocationEffectiveAt":174800,
+      "revocationRequestedBy":"admin-a","revocationSecondApprover":"",
+      "feePolicy":{"defaultTerms":{"flatMicros":1000000,"platformBps":100},
+        "tiers":[],"operatorOverride":null,"merchantOverrides":[],
+        "operatorMarkupBps":0,"operatorBpsCap":1500},
+      "flags":127,"signatureHex":""}"#,
+    )
+    .unwrap();
+    // Golden vector: canonical bytes come from sweeproute-core only.
+    let core = config.to_core().unwrap();
+    assert_eq!(
+        config.canonical_bytes(),
+        sweeproute_core::signedconfig::canonical_bytes(&core)
+    );
+    assert!(config
+        .canonical_bytes()
+        .starts_with(b"sweeproute:signed-config:v1"));
+    config.signature_hex = hex::encode(signing.sign(&config.canonical_bytes()).to_bytes());
+    assert!(config.verify(&public, 6).is_ok());
+    assert!(config.verify(&public, 7).is_err());
+    // Grace revocation: new invoices until effective, then pause;
+    // existing deposits always settle.
+    assert_eq!(
+        config.licence_state_at(174_799),
+        LicenceState::RevocationGrace
+    );
+    assert!(config.licence_state_at(174_799).can_create_new_invoice());
+    assert_eq!(
+        config.licence_state_at(174_800),
+        LicenceState::RevokedPausedNew
+    );
+    assert!(!config.licence_state_at(174_800).can_create_new_invoice());
+    assert!(config.licence_state_at(174_800).can_settle_existing());
+    // Tamper of grace days breaks core signature.
+    let mut tampered = config.clone();
+    tampered.revocation_grace_days = 90;
+    assert!(tampered.verify(&public, 6).is_err());
 }

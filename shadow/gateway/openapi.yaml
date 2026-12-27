@@ -77,7 +77,7 @@ paths:
   /admin/licence/revoke:
     post:
       operationId: adminRevokeLicence
-      summary: Signed revocation. Pauses new invoices immediately, no grace. Existing deposits still settle.
+      summary: Signed revocation, immediate or grace mode. Existing deposits still settle.
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
