@@ -45,6 +45,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SHADOW_ADMIN_AUTH_TOKEN: ${{ secrets.SHADOW_ADMIN_AUTH_TOKEN }}
         run: |
+          set -euo pipefail
           missing=0
           for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SHADOW_ADMIN_AUTH_TOKEN; do
             if [ -z "${!name:-}" ]; then
@@ -53,12 +54,14 @@ jobs:
             fi
           done
           if [ "$missing" -ne 0 ]; then exit 1; fi
-          grep -q 'database_name = "sweeproute-shadow"' shadow/wrangler.toml
+          test "$(grep -c 'name = "sweeproute-cloud-shadow"' shadow/wrangler.toml)" = "2"
+          test "$(grep -c 'database_name = "sweeproute-shadow"' shadow/wrangler.toml)" = "2"
+          test "$(grep -c 'database_id = "17036cae-8576-4aef-97af-a51534c488c1"' shadow/wrangler.toml)" = "2"
+          if grep -nE '^routes|\[triggers\]|route *=|custom_domain|crons' shadow/wrangler.toml; then
+            echo "FAIL: shadow must have no routes, triggers, custom domain, or cron"; exit 1
+          fi
           if grep -q '00000000-0000-0000-0000-000000000000' shadow/wrangler.toml; then
             echo "FAIL: placeholder D1 id still in shadow wrangler.toml"; exit 1
-          fi
-          if grep -nE 'crons|custom_domain' shadow/wrangler.toml; then
-            echo "FAIL: shadow must have no cron or custom domain"; exit 1
           fi
           echo "OK: secret names present, shadow config guards pass"
 
