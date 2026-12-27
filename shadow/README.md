@@ -3,6 +3,7 @@
 - This is a clean rebuild in shadow, beside the live cloud.
 - The live cloud stays deployed and untouched while this is built.
 - Nothing here is deployed, and no live merchant data is deleted by this slice.
+- The Worker adapter in `worker/` plus `wrangler.toml` (shadow environment, D1 binding `DB`, placeholder database id) is built and tested but not deployed; provisioning replaces the placeholder id and sets the admin credential as a Worker secret before any shadow deploy.
 - Merchants talk only to the self-hosted operator container, never to this cloud.
 - This cloud is operator control only: operator registry and identity, scoped revocable keys stored as hashes only, signed config and licence, heartbeat and catch-up audit, factory deployment registry, fee policy, and the admin panel.
 - There is no merchant invoice, watcher, sweep, or webhook capability here.
@@ -55,7 +56,7 @@
 ## Migration, cutover, and rollback plan
 
 - Step one is this shadow slice: logic, schema, flags, and tests, with the old cloud live.
-- Step two is the Worker adapter slice: D1 binding, admin authentication, and the real bundle measurement, deployed only to a shadow Worker name.
+- Step two is the Worker adapter slice: D1 binding, admin authentication, and the real bundle measurement, deployed only to a shadow Worker name. The adapter code is in `worker/` with fail-closed admin authentication, hash-only operator keys, signed-config publish verified against the pinned platform public key, and merchant paths answering 410 before authentication; it is not deployed and the real bundle measurement still belongs to the shadow proof step.
 - Step three is data migration proof: export operator, policy, audit, and deployment rows from the live database through the gated backup path, record only size and hash, restore into a scratch database, and prove kept-table counts by name and count only.
 - Operator keys, licences, heartbeats, and catch-up state are re-issued or re-synced at cutover, never copied as credential material.
 - Step four is shadow proof: health, admin, operator key isolation, signed config, revocation, heartbeat, and catch-up against the shadow Worker, plus the operator settling through a cloud outage.
