@@ -66,3 +66,12 @@
 - Rollback after cutover is pointing the name back to the previous Worker version, because no live table or secret was deleted yet.
 - Step six, only after cutover proof, is deleting the old merchant code, tables, and secrets with name-only proof, including the plaintext webhook secret column, after the export and scratch-restore proof exists.
 - Clause C24 stays open until that deletion and the cloud-outage proof pass, and clause C25 stays open until cutover proof passes.
+
+## Shadow bundle measurement harness (C27 step 2 preparation)
+
+- Run the harness with `python3 shadow/scripts/measure_bundle.py --root shadow`.
+- Add `--output <path>` to also write the same deterministic JSON to a file.
+- Run its tests with `python3 -m unittest discover -s shadow/tests -v`.
+- It measures the lock package count from `shadow/Cargo.lock`, source file and line counts under `shadow/src/`, and the release binary size in bytes when `shadow/target/release/sweeproute-cloud-shadow` exists (null otherwise).
+- The release binary is a size proxy only, not a Worker bundle.
+- It does not measure a real Worker bundle yet: there is still no shadow Worker adapter. Worker bundle bytes stay null, with status `unknown` and reason `no shadow Worker adapter`, and the harness never invents a bundle size.
