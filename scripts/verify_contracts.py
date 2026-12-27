@@ -23,7 +23,7 @@ Rules enforced
   listed.  ``--allow-open`` exists for local inspection only; if the CI
   workflow invokes this checker with ``--allow-open`` that itself FAILS.
 * Rust sources are scanned only under ``crates/``, ``src/``, ``tests/`` and
-  ``adapters/`` (never ``target/`` or vendored trees), after stripping Rust
+  ``adapters/`` and ``shadow/src/`` (never ``target/`` or vendored trees), after stripping Rust
   comments and string/char literals.  Only ``#[test]`` / ``#[tokio::test]``
   functions count (``#[ignore]`` tests do not), and only when a non-trivial
   assertion macro (``assert!`` / ``assert_eq!`` / ``assert_ne!`` /
@@ -58,7 +58,7 @@ import re
 import subprocess
 import sys
 
-SCAN_DIRS = ("crates", "src", "tests", "adapters")
+SCAN_DIRS = ("crates", "src", "tests", "adapters", "shadow/src")
 SKIP_PARTS = {"target", "vendor", "vendored", "node_modules", ".git"}
 CLAUSE_ID_RE = re.compile(r"(?:C\d+(?:\.[A-Z]\d+)?|STD-\d+)")
 DEFINED_ID_RE = re.compile(r"`(C\d+(?:\.[A-Z]\d+)?|STD-\d+)`\s*:")

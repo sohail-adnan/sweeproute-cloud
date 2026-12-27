@@ -147,6 +147,23 @@ jobs:
           cargo check --locked -p sweeproute-cf-worker
           echo "OK: operator module feature matrix builds (C24.E2)"
 
+      - name: ci_shadow_cloud_probe
+        run: |
+          # C25: shadow clean control plane. Live cloud untouched;
+          # shadow is not deployed and not a live workspace member.
+          cargo test --locked --manifest-path shadow/Cargo.toml
+          cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features
+          for feature in mod-operators mod-keys mod-signed-config mod-heartbeat mod-deployments mod-fee-policy mod-admin-ui; do
+            cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features --features "$feature"
+          done
+          cargo build --locked --release --manifest-path shadow/Cargo.toml
+          ls -l shadow/target/release/sweeproute-cloud-shadow
+          if grep -rnE 'webhook_secret|CREATE TABLE (invoices|sweep_batches|watcher_cursors|webhook_deliveries|deposit_events)' shadow/migrations/; then
+            echo "FAIL: merchant table or credential column in shadow schema (C25.R1)"
+            exit 1
+          fi
+          echo "OK: shadow control plane green (C25)"
+
       - name: ci_cargo_test
         run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-cf-worker
 
