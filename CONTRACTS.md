@@ -440,7 +440,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
   (`bf3ae91dcc56a7e398f45e8f833721ed43a81538`, paired bump from
-  `d16c732435c3d237abff9c838d54ad27505642f1` (before that `dd1706a9197ff4fc12a17537076bd577720315e2`) with the matching node PR
+  `d16c732435c3d237abff9c838d54ad27505642f1`, before that `dd1706a9197ff4fc12a17537076bd577720315e2` with the matching node PR
   at the identical rev; core `main`
   may move ahead, the pin moves only in a coordinated node+cloud bump
   in paired PRs (core review PASS at this pin), never one side alone,
