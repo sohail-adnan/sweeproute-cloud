@@ -22,6 +22,24 @@ fn policy(epoch: u64) -> FeePolicy {
 }
 
 #[test]
+fn test_c25_shadow_proof_workflow_uses_exact_tombstone_methods() {
+    // Regression: the proof workflow POSTed every merchant path, but
+    // /v1/sweeps is a GET-only tombstone, so the deployed proof got
+    // 404 instead of 410 and exited before any later check.
+    let workflow = include_str!("../../.github/workflows/shadow-proof.yml");
+    for (method, path) in MERCHANT_TOMBSTONES {
+        assert!(
+            workflow.contains(&format!("(\"{method}\",\"{path}\")")),
+            "proof workflow must check exact tombstone {method} {path}"
+        );
+    }
+    assert!(
+        !workflow.contains("call(\"POST\",p,{})"),
+        "proof workflow must not POST every merchant path"
+    );
+}
+
+#[test]
 fn test_c25_shadow_has_no_merchant_surface_or_credential_columns() {
     for module in MODULES {
         for forbidden in ["merchant", "invoice", "watcher", "sweep", "webhook"] {
