@@ -212,6 +212,43 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         ):
             self.assertNotIn(stale, self.readme)
 
+    def test_c24_remaining_docs_name_merchant_ops_drain_only(self) -> None:
+        observability = (ROOT / "docs/OBSERVABILITY.md").read_text()
+        relayer = (ROOT / "docs/RELAYER-TESTNET.md").read_text()
+        # C24.E12: both remaining docs name merchant watcher, webhook and
+        # sweep capability as drain-only for pre-existing rows, owned by
+        # the operator container for all new work.
+        for name, doc in (
+            ("docs/OBSERVABILITY.md", observability),
+            ("docs/RELAYER-TESTNET.md", relayer),
+        ):
+            for phrase in ("drain-only", "pre-existing", "operator container"):
+                self.assertIn(phrase, doc, f"{name} must contain {phrase!r}")
+        # OBSERVABILITY.md: no unqualified watcher/webhook/sweep alert or
+        # log line, and webhook secrets are pre-existing rows only.
+        for stale in (
+            "alert on repeated cron (watcher) failures",
+            "| watcher cron failing |",
+            "| dead-lettered webhooks > 0 |",
+        ):
+            self.assertNotIn(stale, observability)
+        for line in observability.splitlines():
+            if "webhook secret" in line:
+                self.assertTrue(
+                    "pre-existing" in line or "drain" in line,
+                    f"OBSERVABILITY.md webhook-secret line not qualified: {line}",
+                )
+        # RELAYER-TESTNET.md: stale no-relayer-server sentence gone, and
+        # the cloud sweep route is labelled drain-only legacy.
+        self.assertNotIn(
+            "No relayer server exists in any SweepRoute repo today", relayer
+        )
+        for line in relayer.splitlines():
+            if "Chosen MVP route" in line:
+                self.assertIn("drain-only", line)
+            if "Cloud Worker cron sweep phase" in line:
+                self.assertIn("drain-only", line)
+
     def test_open_contracts_remain_open_and_stale_limiter_notes_are_gone(self) -> None:
         contracts = (ROOT / "CONTRACTS.md").read_text()
         # C6/C7 closed 2026-12-26 only with the deployed proof recorded
