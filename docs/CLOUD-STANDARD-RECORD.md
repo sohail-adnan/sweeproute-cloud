@@ -15,11 +15,14 @@ same as clause weakening.
 
 ## Pinned revision (C13.R1)
 
-- Shared core pin: `4bd2e5e58d844e5e774d5f4e640a256bab314b49`
+- Shared core pin: `ed8ff9cf2060b2e491ac1adf41b412d7008647bf`
   (`sweeproute-shared-core` alias in workspace `Cargo.toml`, exact rev).
 - Node must pin the identical revision. Core `main` moving ahead does
   not move the pin: bumps happen in one coordinated node+cloud train
   after core review passes, with golden vectors green in both CIs.
+- Drift gate (C13.E6): `scripts/check_core_pin_drift.py` runs in CI on
+  every PR/push and daily via `core-pin-drift.yml`; it fails when the
+  pin is behind core `main` or Cargo.lock disagrees with Cargo.toml.
 - Contracts constants/vectors are the source core pins from
   (init-code hash, caps, golden salt/calldata/deposit).
 

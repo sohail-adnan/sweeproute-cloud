@@ -439,8 +439,8 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `.github/workflows/ci.yml`
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
-  (`4bd2e5e58d844e5e774d5f4e640a256bab314b49`, paired bump from
-  `cc2d87caf95ee239d817da146a20d73dc539a291` with the matching node PR
+  (`ed8ff9cf2060b2e491ac1adf41b412d7008647bf`, paired bump from
+  `4bd2e5e58d844e5e774d5f4e640a256bab314b49` with the matching node PR
   at the identical rev; core `main`
   may move ahead, the pin moves only in a coordinated node+cloud bump
   in paired PRs (core review PASS at this pin), never one side alone,
@@ -475,14 +475,22 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   idempotency-replay response blocks) are extracted to one helper each,
   behaviour unchanged
   → `ci_rust_quality_gate`, `ci_cargo_test`
+- **Ensures:** `C13.E6`: core pin drift is a red build, never silent:
+  `scripts/check_core_pin_drift.py` (`ci_core_pin_drift`) runs on
+  every PR/push and daily on `main` (`core-pin-drift.yml`), reads
+  core `main` head, and fails when the pinned rev is behind it or
+  Cargo.lock disagrees with the Cargo.toml pin; network failure
+  fails closed and there is no CI override flag. Golden vectors run
+  as the named `ci_golden_vectors` step in both consumer CIs
+  → `ci_core_pin_drift`, `ci_golden_vectors`
 
 ### STD. Cross-repo standard adoption (STD-1..STD-10, contracts#30, cloud#65)
 - **Path:** `docs/STANDARD.md` (verbatim), `docs/CLOUD-STANDARD-RECORD.md`
   (cloud pin/waiver record), `scripts/check_core_duplication.py`,
   `scripts/verify_contracts.py`
 - **Ensures:** `STD-1`: cloud consumes `sweeproute-core` pinned to the
-  exact revision `4bd2e5e58d844e5e774d5f4e640a256bab314b49`, the same rev
-  node pins (paired bump from `cc2d87caf95ee239d817da146a20d73dc539a291`); core main moving ahead is a paired node+cloud bump
+  exact revision `ed8ff9cf2060b2e491ac1adf41b412d7008647bf`, the same rev
+  node pins (paired bump from `4bd2e5e58d844e5e774d5f4e640a256bab314b49`); core main moving ahead is a paired node+cloud bump
   lane, not a one-sided move here; adapters contain no money rules (C13.E1)
   → `ci_shared_core_consumption_probe`
 - **Ensures:** `STD-2`: constants and the init-code hash pin come only
@@ -524,8 +532,13 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   → `ci_rust_quality_gate`, `ci_clippy_pedantic`, `ci_cargo_audit`
 - **Ensures:** `STD-10`: revision bumps follow contracts to core to
   node/cloud paired consumption PRs at the same rev with independent
-  review at the exact head; this PR moves no pin and no golden value
-  → `ci_shared_core_consumption_probe`
+  review at the exact head; this PR records the paired bump core
+  `4bd2e5e` to `ed8ff9c` (core PRs #15 to #17: u128 boundary test,
+  native-library evaluation, shared-verifier plan, vocabulary and
+  CORE-16 signedconfig; no golden salt/calldata/deposit value moved) with the matching node PR at the identical rev, and adds
+  the drift gate (C13.E6) so the next core move turns CI red until
+  the paired bump lands
+  → `ci_shared_core_consumption_probe`, `ci_core_pin_drift`
 
 ### C14. Native `subtle`, `secrecy`, and `zeroize` secret handling
 - **Ensures:** `C14.E1`: bearer-token comparison in the Cloudflare Worker and webhook HMAC sign/verify use shared core's

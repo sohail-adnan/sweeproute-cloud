@@ -99,7 +99,7 @@ for base in ["crates", "adapters"]:
     for f in (ROOT / base).rglob("*.rs"):
         rel = str(f.relative_to(ROOT))
         text = f.read_text()
-        if re.search(r"const (VERIFIED_INIT_CODE_HASH|MAX_PLATFORM_FLAT_USD_MICROS|MAX_PLATFORM_FEE_BPS|MAX_OPERATOR_FEE_BPS|MAX_BATCH_SIZE)\s*:", text):
+        if re.search(r"const (VERIFIED_INIT_CODE_HASH|VERIFIED_INIT_CODE_HASH_BYTES|MAX_PLATFORM_FLAT_USD_MICROS|MAX_PLATFORM_FEE_BPS|MAX_OPERATOR_FEE_BPS|MAX_BATCH_SIZE|BPS_DENOMINATOR|USD_MICROS_SCALE|BASE_MAINNET_USDC|BASE_SEPOLIA_USDC|BSC_MAINNET_USDT|BSC_TESTNET_USDT)\s*:", text):
             errors.append(f"{rel}: re-declares a shared-core constant (C12.R1)")
         # 4. Core symbol definitions outside facade re-export files.
         if rel not in FACADE:
@@ -109,6 +109,23 @@ for base in ["crates", "adapters"]:
             # Fee arithmetic outside facade/tests is a money rule in an adapter.
             if "tests" not in f.parts and re.search(r"/\s*(10_000|BPS_DENOMINATOR)\b", text):
                 errors.append(f"{rel}: bps fee arithmetic outside facade/core (C13.E1)")
+
+# 4b. Pinned token addresses are core constants (CORE-7): the literal
+# may appear only in test assertions, never in production code.
+TOKEN_LITERALS = [
+    "833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "036cbd53842c5426634e7929541ec2318f3dcf7e",
+    "55d398326f99059ff775485246999027b3197955",
+    "337610d27c682e347c9cd60bd4b3b107c9d34ddd",
+]
+for base in ["crates", "adapters"]:
+    for f in (ROOT / base).rglob("*.rs"):
+        if "tests" in f.parts or f.name.endswith("_tests.rs") or f.name == "tests.rs":
+            continue
+        prod = f.read_text().split("#[cfg(test)]")[0].lower()
+        for lit in TOKEN_LITERALS:
+            if lit in prod:
+                errors.append(f"{f.relative_to(ROOT)}: pinned token address literal in production code (single source is shared core, CORE-7)")
 
 # 5. Facade actually re-exports core (not a local copy in disguise).
 for rel, needle in [
