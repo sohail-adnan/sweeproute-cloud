@@ -42,6 +42,14 @@ pub enum Caller {
 pub const GATEWAY_RULES: &[GatewayRule] = &[
     GatewayRule {
         method: "GET",
+        path: "/",
+        caller: Caller::Public,
+        scope: None,
+        rate_limit_per_minute: 600,
+        max_body_bytes: 0,
+    },
+    GatewayRule {
+        method: "GET",
         path: "/health",
         caller: Caller::Public,
         scope: None,
@@ -103,6 +111,14 @@ pub const GATEWAY_RULES: &[GatewayRule] = &[
         scope: None,
         rate_limit_per_minute: 30,
         max_body_bytes: 4_096,
+    },
+    GatewayRule {
+        method: "POST",
+        path: "/admin/signed-config",
+        caller: Caller::Admin,
+        scope: None,
+        rate_limit_per_minute: 10,
+        max_body_bytes: 65_536,
     },
     GatewayRule {
         method: "POST",

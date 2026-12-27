@@ -38,7 +38,7 @@ check(all(r["status"] == 410 for r in doc["merchantTombstones"]), "merchant tomb
 check(not any(r["caller"] == "merchant" for r in doc["routes"]), "merchant caller route present")
 
 openapi = (GW / "openapi.yaml").read_text()
-api_paths = set(re.findall(r"^  (/[^\s:]+):$", openapi, re.M))
+api_paths = set(re.findall(r"^  (/[^\s:]*):$", openapi, re.M))
 want_paths = {r["path"] for r in rust_rules if not r["path"].endswith((".css", ".js"))}
 check(api_paths == want_paths, f"openapi paths {sorted(api_paths)} != gateway paths {sorted(want_paths)}")
 for tomb in doc["merchantTombstones"]:
