@@ -159,16 +159,23 @@ pub(crate) fn module_enabled(env: &Env, module: &OperatorModule) -> bool {
     enabled(compiled_in(module), runtime_value.as_deref())
 }
 
-/// Whether a route belongs to a disabled operator module, in which
-/// case the router answers `404` before authentication or D1 access.
-pub(crate) fn route_disabled(env: &Env, method: &Method, path: &str) -> bool {
-    let method = match method {
+/// Convert a worker::Method to its canonical uppercase string (GET/POST/PUT)
+/// or "" for any other variant. Single source of truth for the method-to-string
+/// conversion used by both handle_request and route_disabled.
+pub(crate) fn method_str(method: &Method) -> &'static str {
+    match method {
         Method::Get => "GET",
         Method::Post => "POST",
         Method::Put => "PUT",
         _ => "",
-    };
-    route_module(method, path).is_some_and(|module| !module_enabled(env, module))
+    }
+}
+
+/// Whether a route belongs to a disabled operator module, in which
+/// case the router answers `404` before authentication or D1 access.
+pub(crate) fn route_disabled(env: &Env, method: &Method, path: &str) -> bool {
+    let method_label = method_str(method);
+    route_module(method_label, path).is_some_and(|module| !module_enabled(env, module))
 }
 
 /// The operator module that owns a route, if any. Merchant removal
@@ -182,11 +189,12 @@ pub(crate) fn route_module(method: &str, path: &str) -> Option<&'static Operator
 #[cfg(test)]
 mod tests {
     use super::{
-        compiled_in, enabled, merchant_write_frozen, route_module, runtime_allows,
+        compiled_in, enabled, merchant_write_frozen, method_str, route_module, runtime_allows,
         MERCHANT_WRITE_FROZEN_MESSAGE, MERCHANT_WRITE_FROZEN_STATUS,
     };
     use super::{MERCHANT_REMOVAL_TARGETS, MERCHANT_WRITE_TOMBSTONES, OPERATOR_MODULES};
     use std::collections::BTreeSet;
+    use worker::Method;
 
     #[test]
     fn test_c24_registry_has_only_operator_modules_no_merchant_flag() {
@@ -346,5 +354,14 @@ mod tests {
         ] {
             assert!(!lib.contains(gone), "merchant write code remains: {gone}");
         }
+    }
+
+    #[test]
+    fn test_method_str_single_source_mapping() {
+        assert_eq!(method_str(&Method::Get), "GET");
+        assert_eq!(method_str(&Method::Post), "POST");
+        assert_eq!(method_str(&Method::Put), "PUT");
+        // Every other variant (e.g. Options) maps to "".
+        assert_eq!(method_str(&Method::Options), "");
     }
 }

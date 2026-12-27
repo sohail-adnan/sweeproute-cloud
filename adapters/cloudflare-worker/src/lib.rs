@@ -135,13 +135,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     // authentication, body parsing, RPC, or D1 access, so no new
     // merchant work can be created in cloud. Merchant reads and the
     // scheduled handler remain only to drain existing work.
-    let method_str = match req.method() {
-        Method::Get => "GET",
-        Method::Post => "POST",
-        Method::Put => "PUT",
-        _ => "",
-    };
-    if modules::merchant_write_frozen(method_str, req.path().as_str()) {
+    if modules::merchant_write_frozen(modules::method_str(&req.method()), req.path().as_str()) {
         return err_json(
             &env,
             modules::MERCHANT_WRITE_FROZEN_STATUS,
