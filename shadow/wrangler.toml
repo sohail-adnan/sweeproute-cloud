@@ -1,6 +1,6 @@
 # Shadow clean cloud control plane Worker (CONTRACTS.md C25).
-# NOT DEPLOYED. This config exists so the shadow Worker adapter can
-# be built, measured, and later proved on a shadow Worker name only.
+# Shadow deploy approved by Sohail 2026-12-27. Deployed only to the
+# shadow Worker name on workers.dev; proved there before any cutover.
 # The live cloud Worker, its routes, and its database are untouched.
 # No custom domain, no cron trigger, no merchant route, no secret
 # value in this file. The admin credential is set only with:
@@ -19,15 +19,14 @@ command = "cargo install -q --locked --version 0.10.0 worker-build && cd worker 
 SHADOW_ENV = "shadow"
 # Public key for signed-config verification, hex encoded. Empty means
 # signed-config publishing fails closed until provisioning sets it.
-PLATFORM_PUBLIC_KEY_HEX = ""
+PLATFORM_PUBLIC_KEY_HEX = "23ecbbc2b8fd25ab938d004b588af1779a4d30830ea4baa0e5744715f2730466"
 
-# Placeholder database id: provisioning replaces it with the shadow
-# D1 database id before any deploy. It must never point at the live
+# Shadow D1 created 2026-12-27. It must never point at the live
 # database. Migrations are the minimal shadow schema only.
 [[d1_databases]]
 binding = "DB"
 database_name = "sweeproute-shadow"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "17036cae-8576-4aef-97af-a51534c488c1"
 migrations_dir = "migrations"
 
 [env.shadow]
@@ -36,10 +35,10 @@ workers_dev = true
 
 [env.shadow.vars]
 SHADOW_ENV = "shadow"
-PLATFORM_PUBLIC_KEY_HEX = ""
+PLATFORM_PUBLIC_KEY_HEX = "23ecbbc2b8fd25ab938d004b588af1779a4d30830ea4baa0e5744715f2730466"
 
 [[env.shadow.d1_databases]]
 binding = "DB"
 database_name = "sweeproute-shadow"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "17036cae-8576-4aef-97af-a51534c488c1"
 migrations_dir = "migrations"

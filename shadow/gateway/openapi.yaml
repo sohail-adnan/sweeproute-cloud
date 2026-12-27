@@ -74,13 +74,6 @@ paths:
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
-  /admin/signed-config:
-    post:
-      operationId: adminPublishSignedConfig
-      summary: Publish a signed config version for operators.
-      security: [{ adminCredential: [] }]
-      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/licence/revoke:
     post:
       operationId: adminRevokeLicence
@@ -114,6 +107,13 @@ paths:
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/signed-config:
+    post:
+      operationId: adminPublishSignedConfig
+      summary: Publish signed config verified against pinned platform public key. Signing key never enters cloud.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "201": { description: Published }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "409": { description: Epoch not increasing }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
 components:
   securitySchemes:
     operatorKey:

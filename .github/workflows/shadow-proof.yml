@@ -1,0 +1,210 @@
+# Shadow deployed proof (CONTRACTS.md C25/C26/C27).
+# Dispatch only, main only, typed confirmation, cloudflare-testnet
+# environment gate. Proves the deployed shadow Worker only:
+# health, merchant 410 tombstones, admin fail-closed, operator +
+# scoped key, signed config publish/read/tamper/epoch, fee default
+# USD 1 + 1% and override schedule, heartbeat, catch-up dedupe,
+# cross-operator refusal, immediate revocation publish, admin page,
+# shadow D1 table inventory, export + scratch-restore counts.
+# Grace-mode revocation and shared-core binary signed-config format
+# are known gaps recorded in the proof report; this workflow does
+# not claim them. Secret values are never printed: operator secret
+# lives only in runner memory, admin/signing secrets only in vault.
+name: Shadow proof (testnet, gated)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type prove-shadow-testnet to confirm this dispatch"
+        required: true
+        type: string
+      shadow_url:
+        description: "Shadow workers.dev URL"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shadow-deploy
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: guard (main + exact confirmation, fail closed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless main and exact confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$CONFIRM" = "prove-shadow-testnet"
+  prove-shadow:
+    needs: [guard]
+    name: prove shadow Worker (testnet, gated)
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'prove-shadow-testnet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: cloudflare-testnet
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install wrangler (pinned)
+        run: npm install --global wrangler@4.136.3
+
+      - name: Deployed shadow proof (secret values never printed)
+        env:
+          SHADOW_URL: ${{ inputs.shadow_url }}
+          SHADOW_ADMIN_AUTH_TOKEN: ${{ secrets.SHADOW_ADMIN_AUTH_TOKEN }}
+          SHADOW_PLATFORM_SIGNING_KEY_HEX: ${{ secrets.SHADOW_PLATFORM_SIGNING_KEY_HEX }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          PROOF_TMP=$(mktemp -d); export PROOF_TMP; trap 'shred -u "$PROOF_TMP"/* 2>/dev/null || true; rm -rf "$PROOF_TMP"' EXIT
+          if ! printf %s "$SHADOW_URL" | grep -Eq '^https://sweeproute-cloud-shadow\.[a-z0-9-]+\.workers\.dev$'; then
+            echo "FAIL: shadow_url must be exactly the shadow workers.dev URL"; exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, subprocess, time, urllib.request, urllib.error
+
+          BASE = os.environ["SHADOW_URL"].rstrip("/")
+          ADMIN = os.environ["SHADOW_ADMIN_AUTH_TOKEN"]
+          SIGN_HEX = os.environ["SHADOW_PLATFORM_SIGNING_KEY_HEX"].strip()
+          OP = f"op-proof-{os.environ['RUN_ID']}"
+          results = []
+          def call(method, path, body=None, admin=False, key_id=None, secret=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(BASE + path, data=data, method=method)
+              req.add_header("content-type", "application/json")
+              if admin: req.add_header("Authorization", f"Bearer {ADMIN}")
+              if key_id: req.add_header("X-Operator-Key-Id", key_id)
+              if secret: req.add_header("Authorization", f"Bearer {secret}")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      raw = r.read().decode()
+                      return r.status, (json.loads(raw) if raw.startswith("{") else raw)
+              except urllib.error.HTTPError as e:
+                  raw = e.read().decode()
+                  try: return e.code, json.loads(raw)
+                  except Exception: return e.code, raw
+          def check(name, got, want):
+              ok = got == want
+              results.append((name, got, want, ok))
+              print(f"{'PASS' if ok else 'FAIL'} {name}: got {got} want {want}")
+              if not ok: raise SystemExit(f"proof failed: {name}")
+          def sign(payload_obj):
+              canonical = json.dumps(payload_obj, sort_keys=True, separators=(",", ":")).encode()
+              der = bytes.fromhex("302e020100300506032b657004220420") + bytes.fromhex(SIGN_HEX)
+              open(os.path.join(os.environ["PROOF_TMP"],"sign.der"),"wb").write(der)
+              open(os.path.join(os.environ["PROOF_TMP"],"canonical.bin"),"wb").write(canonical)
+              subprocess.run(["openssl","pkey","-inform","DER","-in",os.path.join(os.environ["PROOF_TMP"],"sign.der"),"-out",os.path.join(os.environ["PROOF_TMP"],"sign.pem")],check=True,capture_output=True)
+              subprocess.run(["openssl","pkeyutl","-sign","-inkey",os.path.join(os.environ["PROOF_TMP"],"sign.pem"),"-rawin","-in",os.path.join(os.environ["PROOF_TMP"],"canonical.bin"),"-out",os.path.join(os.environ["PROOF_TMP"],"sig.bin")],check=True,capture_output=True)
+              return open(os.path.join(os.environ["PROOF_TMP"],"sig.bin"),"rb").read().hex()
+
+          check("health", call("GET","/health")[0], 200)
+          for p in ["/v1/invoices","/v1/sweeps","/predict","/fee-preview","/calldata/sweep","/calldata/sweep-many"]:
+              check(f"merchant 410 {p}", call("POST",p,{})[0], 410)
+          check("admin no credential 401", call("GET","/admin/operators")[0], 401)
+          check("admin page 200", call("GET","/admin")[0], 200)
+          st, op = call("POST","/admin/operators",{"id":OP,"name":"Proof Operator","collector":"0x1111111111111111111111111111111111111111","status":"active"},admin=True)
+          check("create operator 201", st, 201)
+          st, key = call("POST","/admin/operators/keys",{"keyId":f"key-{OP}","operatorId":OP,"scopes":["config-read","heartbeat-write","catchup-write"]},admin=True)
+          check("issue key 201", st, 201)
+          secret = key["secretHex"]
+          st, key2 = call("POST","/admin/operators/keys",{"keyId":f"key-ro-{OP}","operatorId":OP,"scopes":["config-read"]},admin=True)
+          check("issue read-only key 201", st, 201)
+          secret_ro = key2["secretHex"]
+
+          def config(epoch, schedule, revoked=None):
+              return {
+                "licence":{"operatorId":OP,"epoch":epoch,"expiresAt":1893456000,"graceSecs":2592000,"revokedAt":revoked},
+                "policy":{"chainId":84532,"operatorCollector":"0x1111111111111111111111111111111111111111","recipient":"0x2222222222222222222222222222222222222222","flatFeeUsdMicros":1000000,"platformFeeBps":100,"operatorFeeBps":0,"epoch":epoch},
+                "feeSchedule":schedule}
+          default_sched = {"epoch":0,"default":{"flatFeeUsdMicros":1000000,"platformFeeBps":100},"operatorOverride":None,"merchantOverrides":{},"merchantOverridesAllowed":False,"mappedMerchants":[],"operatorMarkupBps":0}
+          c1 = config(1, default_sched)
+          body = dict(c1); body["signatureHex"] = sign(c1)
+          check("publish signed config epoch1 default USD1+1% 201", call("POST","/admin/signed-config",body,admin=True)[0], 201)
+          check("republish same epoch 409", call("POST","/admin/signed-config",body,admin=True)[0], 409)
+          tampered = json.loads(json.dumps(body)); tampered["policy"]["platformFeeBps"] = 99; tampered["licence"]["epoch"] = 9
+          check("tampered config 403", call("POST","/admin/signed-config",tampered,admin=True)[0], 403)
+          st, read = call("GET","/operator/config",key_id=f"key-{OP}",secret=secret)
+          check("operator read config 200", st, 200)
+          check("read epoch matches", read.get("epoch"), 1)
+
+          override_sched = {"epoch":1,"default":{"flatFeeUsdMicros":1000000,"platformFeeBps":100},"operatorOverride":{"flatFeeUsdMicros":500000,"platformFeeBps":50},"merchantOverrides":{"m-proof-1":{"flatFeeUsdMicros":0,"platformFeeBps":10}},"merchantOverridesAllowed":True,"mappedMerchants":["m-proof-1"],"operatorMarkupBps":200}
+          c2 = config(2, override_sched)
+          body2 = dict(c2); body2["signatureHex"] = sign(c2)
+          check("publish override schedule epoch2 201", call("POST","/admin/signed-config",body2,admin=True)[0], 201)
+
+          check("fee policy upsert 200", call("PUT","/admin/policies",c2["policy"],admin=True)[0], 200)
+          check("fee policy list 200", call("GET","/admin/policies",admin=True)[0], 200)
+
+          hb = {"operatorId":OP,"nodeVersion":"0.1.0","configEpoch":2,"licenceState":"active","healthy":True,"settledCount":0}
+          check("heartbeat 200", call("POST","/operator/heartbeat",hb,key_id=f"key-{OP}",secret=secret)[0], 200)
+          check("heartbeat missing scope 403", call("POST","/operator/heartbeat",hb,key_id=f"key-ro-{OP}",secret=secret_ro)[0], 403)
+          cross = dict(hb); cross["operatorId"] = "op-other"
+          check("heartbeat cross-operator 403", call("POST","/operator/heartbeat",cross,key_id=f"key-{OP}",secret=secret)[0], 403)
+
+          ev = {"operatorId":OP,"seq":1,"kind":"settled","detail":"count 1"}
+          st, first = call("POST","/operator/catchup",ev,key_id=f"key-{OP}",secret=secret)
+          check("catchup first 200", st, 200); check("catchup first applied", first.get("applied"), True)
+          st, second = call("POST","/operator/catchup",ev,key_id=f"key-{OP}",secret=secret)
+          check("catchup replay applied false", second.get("applied"), False)
+
+          now = int(time.time())
+          check("revoke immediate 200", call("POST","/admin/licence/revoke",{"operatorId":OP,"revokedAt":now},admin=True)[0], 200)
+          c3 = config(3, override_sched, revoked=now)
+          body3 = dict(c3); body3["signatureHex"] = sign(c3)
+          check("publish revoked config epoch3 201", call("POST","/admin/signed-config",body3,admin=True)[0], 201)
+          st, read3 = call("GET","/operator/config",key_id=f"key-{OP}",secret=secret)
+          check("operator reads revoked epoch3", read3.get("epoch"), 3)
+          check("audit log 200", call("GET","/admin/audit-log",admin=True)[0], 200)
+          print(f"OK shadow proof: {len(results)} checks pass, operator {OP}")
+          PY
+
+      - name: Shadow D1 inventory, export, scratch restore (counts only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler d1 execute sweeproute-shadow --remote --config shadow/wrangler.toml --env shadow \
+            --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;" --json > /tmp/tables.json
+          python3 - <<'PY'
+          import json
+          data = json.load(open("/tmp/tables.json"))
+          rows = data[0]["results"]
+          names = sorted(r["name"] for r in rows if not r["name"].startswith(("sqlite_","_cf_","d1_")))
+          print("shadow tables:", ",".join(names))
+          forbidden = {"invoices","deposit_events","sweep_batches","watcher_cursors","webhook_deliveries"}
+          assert not (set(names) & forbidden), "merchant table in shadow"
+          print(f"OK: {len(names)} shadow tables, zero merchant tables")
+          PY
+          umask 077
+          SCRATCH="sweeproute-shadow-scratch-${GITHUB_RUN_ID}"
+          trap 'wrangler d1 delete "$SCRATCH" --skip-confirmation >/dev/null 2>&1 || true; shred -u /tmp/shadow-export.sql 2>/dev/null || rm -f /tmp/shadow-export.sql' EXIT
+          wrangler d1 export sweeproute-shadow --remote --config shadow/wrangler.toml --env shadow --output /tmp/shadow-export.sql
+          wc -c /tmp/shadow-export.sql
+          wrangler d1 create "$SCRATCH"
+          wrangler d1 execute "$SCRATCH" --remote --file /tmp/shadow-export.sql --yes
+          wrangler d1 execute "$SCRATCH" --remote \
+            --command "SELECT (SELECT COUNT(*) FROM operators) AS operators, (SELECT COUNT(*) FROM signed_config_versions) AS configs, (SELECT COUNT(*) FROM fee_policy_audit_log) AS audit;" --json
+          wrangler d1 delete "$SCRATCH" --skip-confirmation
+          shred -u /tmp/shadow-export.sql
+          trap - EXIT
+          echo "OK: export scratch-restore counts proven, scratch deleted, export shredded"
