@@ -8,7 +8,7 @@ license = "LicenseRef-Proprietary"
 description = "Shadow clean SweepRoute cloud control plane. Operator control only; not deployed; live cloud untouched until cutover proof (CONTRACTS.md C25)."
 
 [features]
-default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway"]
+default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway", "mod-module-registry"]
 mod-operators = []
 mod-keys = []
 mod-signed-config = ["dep:ed25519-dalek"]
@@ -17,6 +17,7 @@ mod-deployments = []
 mod-fee-policy = []
 mod-admin-ui = []
 mod-gateway = []
+mod-module-registry = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -22,8 +22,7 @@
 - Scripts, workflows, docs, README, and clauses alone carry 146 such references.
 - The cleanup slice already prepared in lane I deleted 3,921 lines in one branch, and it still had the wrangler validator, deploy gates, migration probes, docs, and superseded clauses left to rewrite before it could go green.
 - That is the honest basis for the comparison: cleanup deletes more lines than the shadow contains, but every deletion is coupled to a live gate, a live clause, or a live deploy path.
-- This shadow is 1,977 lines in total, including 500 lines of tests and a 79-line schema, after the fee model, gateway, and admin-panel slices. Gateway config as code under `shadow/gateway/` is not counted as Rust.
-- It has eight flagged modules, 75 lock packages, and a measured release binary of 292,936 bytes.
+- This shadow has nine flagged modules and 90 lock packages after the fee model, gateway, admin-panel, and module-registry slices. Gateway config as code under `shadow/gateway/` is not counted as Rust.
 - That binary is a size proxy only, not a Worker bundle, and the Worker adapter slice must measure the real bundle before cutover.
 - The shadow reached five passing clause tests in one bounded slice because no live gate had to be rewritten to make room for it.
 - The verdict is that the clean rebuild is faster to a correct control plane, and cleanup of the old cloud becomes a deletion after cutover instead of surgery on the live path.
@@ -67,3 +66,13 @@
 - Rollback after cutover is pointing the name back to the previous Worker version, because no live table or secret was deleted yet.
 - Step six, only after cutover proof, is deleting the old merchant code, tables, and secrets with name-only proof, including the plaintext webhook secret column, after the export and scratch-restore proof exists.
 - Clause C24 stays open until that deletion and the cloud-outage proof pass, and clause C25 stays open until cutover proof passes.
+
+## Module registry view (C25/C27 flags)
+
+- The module registry view lists each entry in `MODULES` with its name, feature flag, whether it is compiled in from `compiled_in`, and its route and table counts.
+- `enabled_modules()` and `disabled_modules()` partition the registry names with no overlap, and `lookup(name)` and `lookup_feature(feature)` match exactly with no case or separator normalization.
+- `validate_registry(&[Module])` rejects duplicate names, features, routes, or tables, and any feature that is not exactly `mod-<name>`.
+- The view is behind the `mod-module-registry` feature flag and is not itself in `MODULES`, because it owns no routes or tables.
+- Gateway and worker layers that own no routes or tables stay out of `MODULES`.
+- Run its tests with `cargo test --manifest-path shadow/Cargo.toml --no-default-features --features mod-module-registry`.
+- Nothing in this slice is deployed; the shadow remains beside the live cloud.
