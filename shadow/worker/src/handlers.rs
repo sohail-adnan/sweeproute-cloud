@@ -1,6 +1,7 @@
 // Admin and operator handlers for the shadow control plane.
 // Split from lib.rs to satisfy the 800-line quality gate; no behaviour change.
 use super::*;
+use sweeproute_cloud_shadow::SignedConfigExt as _;
 
 // ------------------------------------------------------------ operators
 
