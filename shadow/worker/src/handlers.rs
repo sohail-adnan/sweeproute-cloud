@@ -229,6 +229,12 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         .ok()
         .map(|v| v.to_string());
     let public_key = platform_public_key(configured.as_deref())?;
+    let pinned_key_id = env
+        .var("PLATFORM_KEY_ID")
+        .ok()
+        .map(|v| v.to_string())
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| err(503, "platform key id not configured"))?;
     let latest = db(env)?
         .prepare(
             "SELECT epoch FROM signed_config_versions WHERE operator_id = ?1 \
@@ -248,7 +254,7 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
     }
     let last_epoch = last_epoch.unwrap_or(0);
     config
-        .verify(&public_key, last_epoch)
+        .verify(pinned_key_id.trim(), &public_key, last_epoch)
         .map_err(|_| err(403, "config signature verification failed"))?;
     // Core verify_config above validates the signed fee policy.
     let operator = db(env)?
@@ -279,7 +285,7 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
     let upsert_licence = database
         .prepare(
             "INSERT INTO licence_state (operator_id, epoch, expires_at, grace_secs, revoked_at, revocation_mode, revocation_grace_days, revocation_effective_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT (operator_id) DO UPDATE SET epoch = excluded.epoch, \
                expires_at = excluded.expires_at, grace_secs = excluded.grace_secs, \
                revoked_at = excluded.revoked_at, revocation_mode = excluded.revocation_mode, revocation_grace_days = excluded.revocation_grace_days, revocation_effective_at = excluded.revocation_effective_at",
@@ -343,6 +349,9 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
     }
     if request.revocation_grace_days > 90 {
         return Err(err(400, "revocation grace exceeds 90 days"));
+    }
+    if request.revocation_mode == "grace" && request.revocation_grace_days == 0 {
+        return Err(err(400, "grace revocation needs at least 1 grace day"));
     }
     let effective_at = if request.revocation_mode == "grace" {
         request.revoked_at.saturating_add(u64::from(request.revocation_grace_days) * 86_400)
