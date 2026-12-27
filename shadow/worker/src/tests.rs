@@ -235,3 +235,14 @@ fn test_c25_licence_upsert_placeholder_count_matches_columns() {
         "licence_state upsert lists 8 columns and binds 8 values"
     );
 }
+
+#[test]
+fn test_tour_no_auth_shadow_only() {
+    assert!(tour_no_auth(Some("shadow"), Some("true")));
+    assert!(tour_no_auth(Some("shadow"), Some("TRUE")));
+    assert!(!tour_no_auth(Some("shadow"), Some("false")));
+    assert!(!tour_no_auth(Some("shadow"), None));
+    assert!(!tour_no_auth(Some("production"), Some("true")));
+    assert!(!tour_no_auth(Some("testnet"), Some("true")));
+    assert!(!tour_no_auth(None, Some("true")));
+}

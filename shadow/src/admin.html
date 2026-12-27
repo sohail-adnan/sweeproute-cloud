@@ -21,7 +21,7 @@ code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:
 <body><main>
 <h1>SweepRoute Cloud Control</h1>
 <p class="lede">Operator control only. Merchants talk to their self-hosted operator container, never to this cloud. Path: merchant &rarr; operator container &rarr; API Gateway &rarr; cloud control core.</p>
-<p><span class="badge">Shadow control plane</span> <span class="badge">Not deployed</span> <span class="badge">No token stored in this page</span></p>
+<p><span class="badge">TEST SHADOW</span> <span class="badge">Token disabled for tour</span> <span class="badge">No real money</span></p>
 <nav aria-label="Admin">
 <a href="/admin/operators">Operators</a><a href="/admin/policies">Fee policies</a>
 <a href="/admin/audit-log">Audit log</a><a href="/admin/deployments">Deployments</a>
@@ -32,8 +32,8 @@ code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:
 <ul><li>Operator markup is separate and is set by the operator.</li>
 <li>The rate locks at invoice creation in the deposit salt. Old deposits are never repriced.</li>
 <li>This panel cannot move funds, trap deposits, or read secrets.</li></ul>
-<p class="muted">Route: <code>GET|PUT /admin/policies</code> &middot; admin credential required on every request.</p>
-<button type="button" disabled aria-disabled="true">Draft fee change (admin sign-in required)</button></section>
+<p class="muted">Route: <code>GET|PUT /admin/policies</code> &middot; tour mode: no token on shadow only.</p>
+<a href="/admin/policies"><button type="button">View fee policies</button></a></section>
 
 <section aria-labelledby="licence-h"><h2 id="licence-h">Licence</h2>
 <p>Each operator licence carries an epoch, expiry, and grace window in the signed config. The operator enforces the cached signed config locally, so it keeps working through a cloud outage.</p>
@@ -49,7 +49,7 @@ code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:
 <li>Revocation never traps or reprices existing paid deposits; they still settle.</li>
 <li>Every revocation is audited and bumps the licence epoch.</li></ul>
 <p class="muted">Route: <code>POST /admin/licence/revoke</code> &middot; admin only &middot; strictest rate limit.</p>
-<button type="button" disabled aria-disabled="true">Revoke licence (admin sign-in required)</button></section>
+<a href="/admin/audit-log"><button type="button">View audit log</button></a></section>
 
 <section aria-labelledby="keys-h"><h2 id="keys-h">Operators and scoped keys</h2>
 <p>Operator keys are scoped and revocable, and only their hashes are stored. A key can carry only <code>config-read</code>, <code>heartbeat-write</code>, or <code>catchup-write</code>. There is no merchant credential type.</p>
@@ -57,6 +57,28 @@ code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:
 <li>Wrong caller class or wrong scope answers <code>403</code>.</li>
 <li>Admin writes are audit-logged.</li></ul>
 <p class="muted">Routes: <code>/admin/operators</code> &middot; <code>/admin/operators/keys</code> &middot; <code>/admin/audit-log</code></p></section>
+
+<section aria-labelledby="live-h" style="grid-column:1/-1"><h2 id="live-h">Live shadow tour</h2>
+<p class="warn"><strong>Test shadow only. Token is disabled for this tour. Production stays locked.</strong> Changes here are audit logged. Restore plan: turn tour flag off and redeploy shadow.</p>
+<p>Operators onboarded: <strong id="op-count">loading</strong> &middot; Fee policies: <strong id="pol-count">loading</strong> &middot; Audit rows: <strong id="audit-count">loading</strong> &middot; Deployments: <strong id="dep-count">loading</strong></p>
+<h3>Operators</h3><pre id="operators">loading</pre>
+<h3>Fee per operator / policy</h3><pre id="policies">loading</pre>
+<h3>Audit log</h3><pre id="audit">loading</pre>
+</section>
+<section aria-labelledby="tx-h" style="grid-column:1/-1"><h2 id="tx-h">Example transactions and commission</h2>
+<p class="muted">Real testnet proof, orders 3328 and 3329. Cloud holds no merchant transaction table by design; merchant transactions live in operator node. Shown here for tour.</p>
+<table style="width:100%;border-collapse:collapse"><tr><th align="left">Order</th><th align="left">Paid</th><th align="left">Merchant</th><th align="left">Operator</th><th align="left">Platform commission</th><th align="left">Status</th></tr>
+<tr><td>3328</td><td>10.00 test USDC</td><td>8.70</td><td>0.20</td><td>1.10</td><td>Processing, sweep done, deposit zero</td></tr>
+<tr><td>3329 outage</td><td>10.00 test USDC</td><td>8.70</td><td>0.20</td><td>1.10</td><td>Processing during cloud block, sweep done</td></tr></table>
+<p>Platform commission rule: <strong>USD 1.00 plus 1.00 percent</strong>. On 10.00, commission is 1.10. Totals: paid 20.00, merchant 17.40, operator 0.40, platform 2.20 test USDC.</p>
+</section>
+<script>
+async function load(id,countId,url,key){try{const r=await fetch(url);const j=await r.json();const rows=j[key]||j;document.getElementById(id).textContent=JSON.stringify(j,null,2);document.getElementById(countId).textContent=Array.isArray(rows)?rows.length:JSON.stringify(rows).length;}catch(e){document.getElementById(id).textContent='load failed: '+e;}}
+load('operators','op-count','/admin/operators','operators');
+load('policies','pol-count','/admin/policies','policies');
+load('audit','audit-count','/admin/audit-log','auditLog');
+fetch('/admin/deployments').then(r=>r.json()).then(j=>{const rows=j.deployments||j;document.getElementById('dep-count').textContent=Array.isArray(rows)?rows.length:'see deployments';}).catch(()=>{document.getElementById('dep-count').textContent='unknown';});
+</script>
 </div>
-<footer>No token is stored in this page. Admin routes require the admin credential on every request. Disabled controls above are deliberate: this shadow page is not deployed and holds no credential.</footer>
+<footer>Test shadow tour: token disabled by Sohail approval 2026-12-27. Production token stays on. Restore by turning tour flag off and redeploying shadow.</footer>
 </main></body></html>

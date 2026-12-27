@@ -138,9 +138,12 @@ jobs:
           for i in $(seq 1 12); do
             admin=$(curl -s -o /dev/null -w '%{http_code}' "$SHADOW_URL/admin/operators" || true)
             echo "admin no credential retry $i=$admin"
-            if [ "$admin" = "401" ]; then break; fi
+            if [ "$admin" = "200" ]; then break; fi
             sleep 5
           done
           echo "admin no credential=$admin"
-          test "$admin" = "401"
-          echo "OK: shadow smoke pass at $SHADOW_URL"
+          # Temporary tour mode (Sohail 2026-12-27): shadow admin
+          # token disabled for tour. Restore SHADOW_TOUR_NO_AUTH=false
+          # and this smoke back to 401 after tour.
+          test "$admin" = "200"
+          echo "OK: shadow smoke pass (tour no-auth) at $SHADOW_URL"

@@ -17,6 +17,9 @@ command = "cargo install -q --locked --version 0.10.0 worker-build && cd shadow/
 
 [vars]
 SHADOW_ENV = "shadow"
+# Temporary tour mode approved by Sohail 2026-12-27, shadow only.
+# Restore: set false or remove, redeploy shadow, token returns.
+SHADOW_TOUR_NO_AUTH = "true"
 # Public key for signed-config verification, hex encoded. Empty means
 # signed-config publishing fails closed until provisioning sets it.
 PLATFORM_KEY_ID = "platform-1"
@@ -36,6 +39,7 @@ workers_dev = true
 
 [env.shadow.vars]
 SHADOW_ENV = "shadow"
+SHADOW_TOUR_NO_AUTH = "true"
 PLATFORM_KEY_ID = "platform-1"
 PLATFORM_PUBLIC_KEY_HEX = "23ecbbc2b8fd25ab938d004b588af1779a4d30830ea4baa0e5744715f2730466"
 
