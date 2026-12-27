@@ -1,0 +1,207 @@
+use super::*;
+
+#[test]
+fn test_c25_worker_admin_auth_fails_closed() {
+    assert_eq!(
+        admin_auth_decision(Some("anything"), None),
+        AdminAuth::NotConfigured
+    );
+    assert_eq!(
+        admin_auth_decision(Some("anything"), Some("")),
+        AdminAuth::NotConfigured
+    );
+    assert_eq!(
+        admin_auth_decision(None, Some("admin-token")),
+        AdminAuth::Denied
+    );
+    assert_eq!(
+        admin_auth_decision(Some("wrong"), Some("admin-token")),
+        AdminAuth::Denied
+    );
+    assert_eq!(
+        admin_auth_decision(Some("admin-token"), Some("admin-token")),
+        AdminAuth::Allow
+    );
+    assert_eq!(bearer_token(Some("Bearer abc")), Some("abc"));
+    assert_eq!(bearer_token(Some("abc")), None);
+    assert_eq!(bearer_token(None), None);
+}
+
+#[test]
+fn test_c25_worker_merchant_tombstone_and_unknown_before_auth() {
+    for (method, path) in sweeproute_cloud_shadow::MERCHANT_TOMBSTONES {
+        assert_eq!(
+            pre_auth(method, path, 0, false),
+            PreAuth::MerchantTombstone,
+            "{method} {path}"
+        );
+    }
+    assert_eq!(pre_auth("GET", "/health", 0, false), PreAuth::Health);
+    assert_eq!(pre_auth("GET", "/nope", 0, false), PreAuth::NotFound);
+    // A runtime flag can disable a compiled module, never enable one.
+    assert!(runtime_disabled(Some("false")));
+    assert!(runtime_disabled(Some("0")));
+    assert!(!runtime_disabled(Some("true")));
+    assert!(!runtime_disabled(None));
+    assert_eq!(
+        module_env_var("signed-config"),
+        "SHADOW_MODULE_SIGNED_CONFIG_ENABLED"
+    );
+    #[cfg(feature = "mod-operators")]
+    assert_eq!(
+        pre_auth("GET", "/admin/operators", 0, true),
+        PreAuth::NotFound
+    );
+}
+
+#[cfg(feature = "mod-heartbeat")]
+#[test]
+fn test_c27_worker_body_limit_and_caller_scope() {
+    assert_eq!(
+        pre_auth("POST", "/operator/heartbeat", 99_999, false),
+        PreAuth::TooLarge
+    );
+    assert_eq!(
+        required_caller("POST", "/operator/heartbeat"),
+        Some((CallerKind::Operator, Some(Scope::HeartbeatWrite)))
+    );
+    assert_eq!(
+        required_caller("GET", "/operator/config"),
+        Some((CallerKind::Operator, Some(Scope::ConfigRead)))
+    );
+    assert_eq!(
+        required_caller("POST", "/admin/operators/keys"),
+        Some((CallerKind::Admin, None))
+    );
+    assert_eq!(
+        required_caller("GET", "/admin"),
+        Some((CallerKind::Public, None))
+    );
+    assert_eq!(max_body_bytes("GET", "/health"), 0);
+}
+
+#[test]
+fn test_c25_worker_operator_key_hash_only_scoped_revocable() {
+    let secret = [7u8; 32];
+    let row = KeyRow {
+        operator_id: "op-a".into(),
+        key_hash: sha256_hex(&secret),
+        scopes: scopes_json(&[Scope::HeartbeatWrite]).unwrap(),
+        revoked: 0,
+        status: "active".into(),
+    };
+    // Stored row holds a hash, never the secret material.
+    assert_eq!(row.key_hash.len(), 64);
+    assert_ne!(row.key_hash, hex::encode(secret));
+    let identity = operator_identity(&row, &hex::encode(secret)).unwrap();
+    assert_eq!(identity.operator_id, "op-a");
+    assert!(identity.require(Scope::HeartbeatWrite).is_ok());
+    assert!(identity.require(Scope::CatchupWrite).is_err());
+    assert!(operator_identity(&row, &hex::encode([9u8; 32])).is_err());
+    assert!(operator_identity(&row, "not-hex").is_err());
+    assert!(operator_identity(&row, &hex::encode([7u8; 16])).is_err());
+    let mut revoked = row.clone();
+    revoked.revoked = 1;
+    assert!(operator_identity(&revoked, &hex::encode(secret)).is_err());
+    let mut suspended = row;
+    suspended.status = "suspended".into();
+    assert!(operator_identity(&suspended, &hex::encode(secret)).is_err());
+    assert!(parse_scopes(r#"["config-read"]"#).is_ok());
+    assert!(parse_scopes(r#"["merchant-write"]"#).is_err());
+}
+
+#[test]
+fn test_c25_worker_signed_config_publish_fails_closed_without_public_key() {
+    assert!(platform_public_key(None).is_err());
+    assert!(platform_public_key(Some("")).is_err());
+    assert!(platform_public_key(Some("zz")).is_err());
+    assert!(platform_public_key(Some(&hex::encode([1u8; 16]))).is_err());
+    assert_eq!(
+        platform_public_key(Some(&hex::encode([1u8; 32]))).unwrap(),
+        [1u8; 32]
+    );
+}
+
+#[test]
+fn test_c25_worker_wrangler_shadow_env_no_deploy_surface() {
+    let wrangler = include_str!("../../wrangler.toml");
+    assert!(wrangler.contains("[env.shadow]"));
+    assert!(wrangler.contains("[[env.shadow.d1_databases]]"));
+    assert!(wrangler.contains("binding = \"DB\""));
+    assert!(wrangler.contains("database_name = \"sweeproute-shadow\""));
+    assert!(wrangler.contains("migrations_dir = \"migrations\""));
+    assert!(wrangler.contains("worker/build/worker/shim.mjs"));
+    let lower = wrangler.to_lowercase();
+    for forbidden in [
+        "crons",
+        "custom_domain",
+        "routes =",
+        "webhook",
+        "invoice",
+        "sweep_batches",
+        "private_key",
+        "master_wallet",
+        "api_auth_token",
+    ] {
+        assert!(!lower.contains(forbidden), "wrangler contains {forbidden}");
+    }
+    // Placeholder id only: provisioning must replace it, and it can
+    // never silently point at the live database.
+    assert!(wrangler.contains("00000000-0000-0000-0000-000000000000"));
+}
+
+#[test]
+fn test_c27_worker_native_libraries_and_no_merchant_code() {
+    let cargo = include_str!("../Cargo.toml");
+    for library in [
+        "worker",
+        "serde",
+        "serde_json",
+        "sha2",
+        "hex",
+        "subtle",
+        "getrandom",
+        "sweeproute-cloud-shadow",
+    ] {
+        assert!(cargo.contains(library), "native library {library} missing");
+    }
+    for feature in [
+        "mod-operators",
+        "mod-keys",
+        "mod-signed-config",
+        "mod-heartbeat",
+        "mod-deployments",
+        "mod-fee-policy",
+        "mod-admin-ui",
+        "mod-gateway",
+    ] {
+        assert!(cargo.contains(feature), "feature flag {feature} missing");
+    }
+    let source = format!("{}\n{}", include_str!("lib.rs"), include_str!("handlers.rs")).to_lowercase();
+    for forbidden in [
+        "create table",
+        "from invoices",
+        "webhook_secret",
+        "master_wallet",
+        "private_key",
+        "signing_key",
+    ] {
+        assert!(!source.contains(forbidden), "adapter contains {forbidden}");
+    }
+    // Every control route family is wired in the dispatch table.
+    for route_path in [
+        "/admin/operators",
+        "/admin/operators/keys",
+        "/operator/config",
+        "/admin/signed-config",
+        "/admin/licence/revoke",
+        "/admin/policies",
+        "/admin/audit-log",
+        "/admin/deployments",
+        "/operator/heartbeat",
+        "/operator/catchup",
+        "/admin",
+    ] {
+        assert!(source.contains(route_path), "route {route_path} missing");
+    }
+}

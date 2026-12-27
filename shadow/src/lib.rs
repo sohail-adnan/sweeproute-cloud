@@ -39,7 +39,9 @@ pub enum ShadowError {
 
 pub type Result<T> = std::result::Result<T, ShadowError>;
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+/// SHA-256 hex digest, for operator key hashes and export hashes.
+/// The Worker adapter reuses this instead of reimplementing it.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
@@ -72,9 +74,10 @@ pub const MODULES: &[Module] = &[
         feature: "mod-signed-config",
         routes: &[
             ("GET", "/operator/config"),
+            ("POST", "/admin/signed-config"),
             ("POST", "/admin/licence/revoke"),
         ],
-        tables: &["licence_state"],
+        tables: &["licence_state", "signed_config_versions"],
     },
     Module {
         name: "heartbeat",
