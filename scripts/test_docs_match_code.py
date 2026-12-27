@@ -148,6 +148,29 @@ class RepositoryDocsMatchCode(unittest.TestCase):
             self.assertIn(f'("POST", "{path}")', modules)
             self.assertNotIn(("POST", path), worker_routes(self.worker_source))
 
+    def test_c24_test_plan_names_merchant_writes_as_tombstones(self) -> None:
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        plan = self.test_plan
+        # C24.E10: every deleted merchant POST path is a 410 tombstone in
+        # modules.rs, never a dispatch arm, and the test plan may name it
+        # only on lines that call it a 410 tombstone.
+        for path in ("/predict", "/fee-preview", "/calldata/sweep",
+                     "/calldata/sweep-many", "/v1/invoices"):
+            self.assertIn(f'("POST", "{path}")', modules)
+            self.assertNotIn(("POST", path), worker_routes(self.worker_source))
+            matching = [
+                line for line in plan.splitlines() if f"POST {path}" in line
+            ]
+            self.assertTrue(
+                matching, f"test plan must name POST {path} as a tombstone"
+            )
+            for line in matching:
+                self.assertIn("410", line)
+                self.assertIn("tombstone", line)
+        # The scheduled handler stays drain-only for pre-existing rows.
+        self.assertIn("drain-only", plan)
+        self.assertRegex(plan, r"scheduled\s+handler[^.]{0,120}drain-only")
+
     def test_open_contracts_remain_open_and_stale_limiter_notes_are_gone(self) -> None:
         contracts = (ROOT / "CONTRACTS.md").read_text()
         # C6/C7 closed 2026-12-26 only with the deployed proof recorded
