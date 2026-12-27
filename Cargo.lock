@@ -819,7 +819,7 @@ dependencies = [
 [[package]]
 name = "sweeproute-core"
 version = "0.1.0"
-source = "git+https://github.com/sohail-adnan/sweeproute-core?rev=ed8ff9cf2060b2e491ac1adf41b412d7008647bf#ed8ff9cf2060b2e491ac1adf41b412d7008647bf"
+source = "git+https://github.com/sohail-adnan/sweeproute-core?rev=53dabb4bf34e63d4b0dbe0be48e70ced2e2d06ec#53dabb4bf34e63d4b0dbe0be48e70ced2e2d06ec"
 dependencies = [
  "ed25519-dalek",
  "hex",
