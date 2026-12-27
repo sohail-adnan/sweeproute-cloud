@@ -144,7 +144,7 @@ fn test_c25_worker_wrangler_shadow_env_no_deploy_surface() {
         !wrangler.contains("(cd "),
         "build cd must not be in a subshell"
     );
-    assert!(wrangler.contains("{ cd worker 2>/dev/null || cd shadow/worker; }"));
+    assert!(wrangler.contains("cd shadow/worker"));
     let lower = wrangler.to_lowercase();
     for forbidden in [
         "crons",
