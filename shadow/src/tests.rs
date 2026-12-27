@@ -55,6 +55,10 @@ fn test_c25_shadow_proof_workflow_uses_exact_tombstone_methods() {
     // Python-urllib user agent while curl got 200. Proof must send an
     // explicit user agent.
     assert!(workflow.contains("sweeproute-shadow-proof"));
+    // Regression run 52105603749: fee policy upsert got 409 because
+    // the proof used fixed epoch 2 and a prior proof run had already
+    // stored epoch 2 for the same slot; epoch must increase per run.
+    assert!(workflow.contains("\"epoch\":int(os.environ['RUN_ID'])"));
 }
 
 #[test]
