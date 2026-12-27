@@ -79,7 +79,7 @@ jobs:
             echo "FAIL: shadow_url must be exactly the shadow workers.dev URL"; exit 1
           fi
           python3 - <<'PY'
-          import hashlib, json, os, subprocess, time, urllib.request, urllib.error
+          import json, os, subprocess, time, urllib.request, urllib.error
 
           BASE = os.environ["SHADOW_URL"].rstrip("/")
           ADMIN = os.environ["SHADOW_ADMIN_AUTH_TOKEN"]
@@ -171,9 +171,7 @@ jobs:
           override_fee={"defaultTerms":{"flatMicros":1000000,"platformBps":100},"tiers":[{"minWeeklyVolumeUsdMicros":70000000000,"terms":{"flatMicros":1000000,"platformBps":90}}],"operatorOverride":{"flatMicros":500000,"platformBps":50},"merchantOverrides":[{"merchantId":"m-proof-1","terms":{"flatMicros":0,"platformBps":10}}],"operatorMarkupBps":200,"operatorBpsCap":1500}
           c2=config(2,override_fee); body2=dict(c2); body2["signatureHex"]=sign(c2)
           check("publish override fee epoch2 201",call("POST","/admin/signed-config",body2,admin=True)[0],201)
-          collector="0x"+hashlib.sha256(f"{OP}-collector".encode()).hexdigest()[:40]
-          recipient="0x"+hashlib.sha256(f"{OP}-recipient".encode()).hexdigest()[:40]
-          policy={"chainId":84532,"operatorCollector":collector,"recipient":recipient,"flatFeeUsdMicros":1000000,"platformFeeBps":100,"operatorFeeBps":0,"epoch":2}
+          policy={"chainId":84532,"operatorCollector":"0x1111111111111111111111111111111111111111","recipient":"0x2222222222222222222222222222222222222222","flatFeeUsdMicros":1000000,"platformFeeBps":100,"operatorFeeBps":0,"epoch":int(os.environ['RUN_ID'])}
           check("fee policy upsert 200", call("PUT","/admin/policies",policy,admin=True)[0], 200)
           check("fee policy list 200", call("GET","/admin/policies",admin=True)[0], 200)
 
