@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use sweeproute_core::FeePolicyConfig;
-use sweeproute_fee_terms::{fee_policy_from_storage, PersistedInvoiceTerms};
+use sweeproute_fee_terms::fee_policy_from_storage;
 use worker::Env;
 
 #[derive(Deserialize)]
@@ -59,55 +59,6 @@ pub(crate) async fn load_policy(
     })
     .transpose()
 }
-
-#[derive(Deserialize)]
-pub(crate) struct InvoiceRow {
-    chain_id: i64,
-    order_id: String,
-    deposit_address: String,
-    recipient: String,
-    operator_collector: String,
-    token_address: String,
-    token_decimals: i64,
-    expected_amount: String,
-    received_amount: String,
-    status: String,
-    flat_fee_usd_micros: i64,
-    platform_fee_bps: i64,
-    operator_fee_bps: i64,
-    policy_epoch: i64,
-    policy_source: String,
-    salt: String,
-}
-
-impl From<InvoiceRow> for PersistedInvoiceTerms {
-    fn from(r: InvoiceRow) -> Self {
-        PersistedInvoiceTerms {
-            chain_id: r.chain_id as u64,
-            order_id: r.order_id,
-            recipient: r.recipient,
-            operator_collector: r.operator_collector,
-            token_address: r.token_address,
-            token_decimals: r.token_decimals as u8,
-            flat_fee_usd_micros: r.flat_fee_usd_micros as u32,
-            platform_fee_bps: r.platform_fee_bps as u16,
-            operator_fee_bps: r.operator_fee_bps as u16,
-            policy_epoch: r.policy_epoch as u64,
-            policy_source: r.policy_source,
-            min_gross_amount: r.expected_amount,
-            salt: r.salt,
-            deposit_address: r.deposit_address,
-            status: r.status,
-            received_amount: r.received_amount,
-        }
-    }
-}
-
-pub(crate) const INVOICE_COLUMNS: &str =
-    "chain_id, order_id, deposit_address, recipient, operator_collector, \
-    token_address, token_decimals, expected_amount, received_amount, status, \
-    flat_fee_usd_micros, platform_fee_bps, operator_fee_bps, policy_epoch, policy_source, salt, \
-    request_fingerprint";
 
 /// Atomically upsert a fee policy and append its audit row (C22.E2),
 /// validated against protocol
