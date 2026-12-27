@@ -80,6 +80,14 @@
   "routes": [
     {
       "method": "GET",
+      "path": "/",
+      "caller": "public",
+      "scope": null,
+      "rateLimitPerMinute": 600,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
       "path": "/health",
       "caller": "public",
       "scope": null,
@@ -141,6 +149,14 @@
       "scope": null,
       "rateLimitPerMinute": 30,
       "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/admin/signed-config",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 10,
+      "maxBodyBytes": 65536
     },
     {
       "method": "POST",
