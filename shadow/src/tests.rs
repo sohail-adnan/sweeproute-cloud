@@ -37,6 +37,10 @@ fn test_c25_shadow_proof_workflow_uses_exact_tombstone_methods() {
         !workflow.contains("call(\"POST\",p,{})"),
         "proof workflow must not POST every merchant path"
     );
+    // Run 52096732846: health got 403 from the runner with the default
+    // Python-urllib user agent while curl got 200. Proof must send an
+    // explicit user agent.
+    assert!(workflow.contains("sweeproute-shadow-proof"));
 }
 
 #[test]
