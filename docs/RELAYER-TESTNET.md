@@ -47,8 +47,10 @@ container) -> Base Sepolia RPC -> SweepFactory.sweepMany(...)
   Worker secrets, small `HttpRelayer` change). Bearer auth below is the
   required wall either way; Access is defence in depth, not a substitute.
 - Availability is honestly mini-PC-grade: if alphaminds or the tunnel is
-  down, confirmed invoices stay confirmed and unswept, visible via
-  `/v1/invoices` + `/v1/sweeps` (fail-visible, never falsely swept).
+  down, confirmed invoices stay confirmed and unswept, visible in D1
+  (`/v1/invoices` and `/v1/sweeps` are 410 Gone tombstones; the operator
+  container owns merchant reads; the scheduled handler still drains)
+  (fail-visible, never falsely swept).
   That is acceptable for testnet MVP, not for production.
 
 ## 3. Endpoint contract (matches the existing clients byte-for-byte)

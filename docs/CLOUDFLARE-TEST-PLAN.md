@@ -177,8 +177,9 @@ from section 1a. The gate fails until all of that is true.
    (`wrangler d1 migrations apply sweeproute-testnet --local`; files
    `0001`–`0005` in `adapters/cloudflare-worker/migrations/`).
    Pass: `GET /health` returns `status: ok`, `signingKeysHeld: 0`;
-   an unauthenticated `GET /v1/invoices` returns 401; with the local
-   bearer token it returns an empty list. Evidence: terminal transcript
+   `GET /v1/invoices` and `GET /v1/sweeps` answer 410 Gone tombstones
+   before auth (the operator container owns merchant reads); only the
+   scheduled handler remains drain-only. Evidence: terminal transcript
    with tokens redacted (names only).
 2. **Negative config tests.** Point the deploy-profile gate at the
    committed config. Pass: it fails naming all-zero factories, empty
@@ -220,10 +221,12 @@ from section 1a. The gate fails until all of that is true.
    invoice on Base Sepolia (84532) via `POST /v1/invoices` with an
    idempotency key and a test webhook receiver; pay the exact amount to
    the returned CREATE2 deposit address from a testnet wallet; wait for
-   confirmations. Pass: invoice moves to confirmed in
-   `GET /v1/invoices`; the receiver gets one HMAC-signed webhook whose
-   signature verifies against the per-invoice secret; a duplicate
-   invoice POST with the same idempotency key returns the same invoice.
+   confirmations. Pass: `GET /v1/invoices` answers 410 Gone (tombstone;
+   the operator container owns merchant reads) and the invoice moves to
+   confirmed as the scheduled handler drains it; the receiver gets one
+   HMAC-signed webhook whose signature verifies against the per-invoice
+   secret; a duplicate invoice POST with the same idempotency key
+   returns the same invoice.
 8. **Cron watcher.** The `*/5 * * * *` trigger drives the scheduled
    handler. Pass: within two cron periods after payment, the watcher —
    not a manual call — is what confirms the invoice (timestamps in D1 /
@@ -236,7 +239,9 @@ from section 1a. The gate fails until all of that is true.
    the same terms; the cron sweep phase submits through `RELAYER_URL`
    with `RELAYER_AUTH_TOKEN` and an idempotency key. Pass: testnet sweep
    transaction succeeds, funds split exactly per the invoice fee terms,
-   `GET /v1/sweeps` shows the batch completed (not `stuck`); a forced
+   `GET /v1/sweeps` answers 410 Gone (tombstone; the operator container
+   owns merchant reads) and the batch is completed (not `stuck`) in D1;
+   a forced
    retry reuses the same idempotency key and returns the same tx hash;
    an ambiguous relayer outcome lands in `submission_unknown`, never
    double-submitted. Without the relayer configured, confirmed invoices
@@ -244,7 +249,9 @@ from section 1a. The gate fails until all of that is true.
 10. **Rollback drill.** Record the previous version id
     (`wrangler deployments list`), deploy, then
     `wrangler rollback <previous-version-id>` and re-check `/health`
-    and `GET /v1/invoices`. D1: take a Time Travel restore point before
+    plus `GET /v1/invoices` returning 410 Gone (tombstone; the operator
+    container owns merchant reads, the scheduled handler still drains).
+    D1: take a Time Travel restore point before
     migrations (`wrangler d1 time-travel info sweeproute-testnet`) and
     record the bookmark; migrations are forward-only, so schema rollback
     means Time Travel restore to that bookmark, tested on a throwaway

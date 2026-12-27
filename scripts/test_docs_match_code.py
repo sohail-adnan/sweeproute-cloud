@@ -69,7 +69,13 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         route_map = self.readme.split("## HTTP Routes", 1)[1]
         worker_line = route_map.split("**Cloudflare Worker:**", 1)[1].splitlines()[0]
         self.assertEqual(documented_routes(worker_line), worker_routes(self.worker_source))
-        self.assertIn(("GET", "/v1/sweeps"), worker_routes(self.worker_source))
+        self.assertIn(("GET", "/health"), worker_routes(self.worker_source))
+        # C24.E8/E9: both drain reads are 410 tombstones in modules.rs,
+        # never dispatch arms in lib.rs.
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        for path in ("/v1/sweeps", "/v1/invoices"):
+            self.assertNotIn(("GET", path), worker_routes(self.worker_source))
+            self.assertIn(f'("GET", "{path}")', modules)
         # Cloud is Worker-only (owner-approved Axum removal, 2026-12-26).
         for rel in ("crates/api-http", "crates/db-postgres", "adapters/server"):
             self.assertFalse((ROOT / rel).exists(), rel)
@@ -117,16 +123,26 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         self.assertEqual(variables["BSC_RPC_URL"], "")
         self.assertIn("Empty in `[vars]`", plan)
         self.assertNotIn("API_AUTH_TOKEN", variables)
-        for method, path in (
-            ("GET", "/health"),
-            ("GET", "/v1/invoices"),
-            ("GET", "/v1/sweeps"),
-        ):
-            self.assertIn(f"{method} {path}", plan)
-            self.assertIn((method, path), worker_routes(self.worker_source))
+        self.assertIn("GET /health", plan)
+        self.assertIn(("GET", "/health"), worker_routes(self.worker_source))
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        # C24.E8/E9: both drain reads are 410 tombstones in modules.rs,
+        # never dispatch arms in lib.rs, and the plan names them as 410
+        # tombstones rather than live reads.
+        for path in ("/v1/sweeps", "/v1/invoices"):
+            self.assertIn(f'("GET", "{path}")', modules)
+            self.assertNotIn(("GET", path), worker_routes(self.worker_source))
+            matching = [
+                line for line in plan.splitlines() if f"GET {path}" in line
+            ]
+            self.assertTrue(
+                matching, f"test plan must name GET {path} as a tombstone"
+            )
+            for line in matching:
+                self.assertIn("410", line)
+                self.assertIn("tombstone", line)
         # C24.E7: merchant write handlers are deleted; their paths are
         # 410 tombstones in modules.rs, never dispatch arms in lib.rs.
-        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
         for path in ("/predict", "/fee-preview", "/calldata/sweep",
                      "/calldata/sweep-many", "/v1/invoices"):
             self.assertIn(f'("POST", "{path}")', modules)

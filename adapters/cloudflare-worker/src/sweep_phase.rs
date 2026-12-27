@@ -501,7 +501,7 @@ pub(crate) async fn run_sweep_phase(env: &Env, db: &D1Database, now_unix: u64) {
         // invoices stay confirmed and listed until a relayer is configured.
         console_log!(
             "sweep phase skipped: RELAYER_URL / RELAYER_AUTH_TOKEN not configured; \
-             confirmed invoices remain unswept and visible via /v1/invoices"
+             confirmed invoices remain unswept and visible in D1"
         );
         return;
     };

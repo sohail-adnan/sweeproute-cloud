@@ -1,8 +1,8 @@
 //! Thin Cloudflare Workers adapter — ZERO private keys, pinned factories, bearer auth,
 //! strict CORS. Cloud is operator-control only (C24): merchant write handlers and
-//! GET /v1/sweeps are deleted and their paths answer 410 tombstones; the GET
-//! /v1/invoices read and the scheduled handler remain only to drain existing work
-//! until their deletion slices.
+//! both drain reads (GET /v1/sweeps, GET /v1/invoices) are deleted and their paths
+//! answer 410 tombstones; only the scheduled handler remains to drain existing work
+//! until its deletion slice.
 
 use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 #[cfg(feature = "mod-admin-policies")]
@@ -13,9 +13,7 @@ use sweeproute_core::{
     find_chain, SUPPORTED_CHAINS,
 };
 #[allow(unused_imports)]
-use sweeproute_fee_terms::{
-    invoice_response, volume_tier_policy, PersistedInvoiceTerms, UpsertPolicyReq,
-};
+use sweeproute_fee_terms::{volume_tier_policy, UpsertPolicyReq};
 use worker::*;
 
 // Strict CORS (CONTRACTS.md C4.R4/C4.E3) is applied once, in the fetch
@@ -68,7 +66,7 @@ use validation::read_json_body;
 mod d1_store;
 
 #[allow(unused_imports)]
-use d1_store::{load_policy, upsert_policy, InvoiceRow, INVOICE_COLUMNS};
+use d1_store::{load_policy, upsert_policy};
 
 #[event(fetch)]
 pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
@@ -132,10 +130,10 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         return err_json(&env, 404, format!("route not found: {}", req.path()));
     }
 
-    // C24.E6/E8: merchant write and deleted drain-read tombstones answer
-    // 410 before authentication, body parsing, RPC, or D1 access, so no
-    // new merchant work can be created in cloud. The remaining GET
-    // /v1/invoices read and the scheduled handler stay drain-only.
+    // C24.E6/E8/E9: merchant write and both deleted drain-read tombstones
+    // answer 410 before authentication, body parsing, RPC, or D1 access,
+    // so no new merchant work can be created in cloud. Only the scheduled
+    // handler stays drain-only.
     let method_str = match req.method() {
         Method::Get => "GET",
         Method::Post => "POST",
@@ -273,20 +271,6 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 ),
                 Err((code, msg)) => err_json(&env, code, msg),
             }
-        }
-
-        (Method::Get, "/v1/invoices") => {
-            let db = env.d1("DB")?;
-            let stmt = db.prepare(&format!(
-                "SELECT {INVOICE_COLUMNS} FROM invoices ORDER BY created_at DESC LIMIT 100"
-            ));
-            let res = stmt.all().await?;
-            let rows = res.results::<InvoiceRow>()?;
-            let invoices: Vec<_> = rows
-                .into_iter()
-                .map(|r| invoice_response(&PersistedInvoiceTerms::from(r)))
-                .collect();
-            ok_json(&env, &serde_json::json!({ "invoices": invoices }))
         }
 
         _ => err_json(&env, 404, format!("route not found: {}", req.path())),

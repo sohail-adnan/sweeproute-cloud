@@ -97,18 +97,21 @@ pub(crate) const MERCHANT_WRITE_TOMBSTONES: &[(&str, &str)] = &[
     ("POST", "/v1/invoices"),
 ];
 
-/// Merchant drain-read tombstone deleted in Slice 2 (C24.E8).
-/// `GET /v1/sweeps` (and its `list_sweeps` handler) is gone; the path
-/// remains only as a `410 Gone` tombstone.
-pub(crate) const MERCHANT_DRAIN_READ_TOMBSTONES: &[(&str, &str)] = &[("GET", "/v1/sweeps")];
+/// Merchant drain-read tombstones deleted in Slice 2 (C24.E8) and
+/// Slice 3 (C24.E9). `GET /v1/sweeps` and `GET /v1/invoices` (and
+/// their handlers) are gone; the paths remain only as `410 Gone`
+/// tombstones.
+pub(crate) const MERCHANT_DRAIN_READ_TOMBSTONES: &[(&str, &str)] =
+    &[("GET", "/v1/sweeps"), ("GET", "/v1/invoices")];
 
 /// Merchant routes still present only to drain existing work.
 /// Each deletion slice shrinks this list together with the code,
-/// its tests, and the superseded clause text. The scheduled
-/// handler (webhook outbox, sweep phase, payment watcher) and its
-/// cron trigger are removed with the last of these routes.
-#[allow(dead_code)] // Drain inventory asserted by tests (C24.E4/E8).
-pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] = &[("GET", "/v1/invoices")];
+/// its tests, and the superseded clause text. Empty since Slice 3
+/// (C24.E9); the scheduled handler (webhook outbox, sweep phase,
+/// payment watcher) and its cron trigger remain drain-only and are
+/// removed with the last of the inventory.
+#[allow(dead_code)] // Drain inventory asserted by tests (C24.E4/E8/E9).
+pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] = &[];
 
 /// HTTP status for a frozen merchant route (C24.E6/E8).
 pub(crate) const MERCHANT_WRITE_FROZEN_STATUS: u16 = 410;
@@ -117,9 +120,8 @@ pub(crate) const MERCHANT_WRITE_FROZEN_MESSAGE: &str =
     "merchant capability has moved to the self-hosted operator container; cloud no longer serves removed merchant routes";
 
 /// Whether a route is a deleted merchant tombstone: a merchant write
-/// frozen by Slice 1 (C24.E6) or a drain read deleted by Slice 2
-/// (C24.E8). Remaining merchant GET reads stay only to drain existing
-/// work until their deletion slice.
+/// frozen by Slice 1 (C24.E6) or a drain read deleted by Slice 2/3
+/// (C24.E8/E9).
 pub(crate) fn merchant_write_frozen(method: &str, path: &str) -> bool {
     MERCHANT_WRITE_TOMBSTONES.contains(&(method, path))
         || MERCHANT_DRAIN_READ_TOMBSTONES.contains(&(method, path))
@@ -290,10 +292,10 @@ mod tests {
 
     #[test]
     fn test_c24_merchant_removal_targets_are_frozen_inventory() {
-        // Slice 2: write handlers and GET /v1/sweeps deleted; only the
-        // GET /v1/invoices drain read remains. Growing this inventory is
-        // a C24 defect.
-        assert_eq!(MERCHANT_REMOVAL_TARGETS, [("GET", "/v1/invoices")]);
+        // Slice 3: write handlers and both drain reads deleted; the
+        // merchant route removal-target inventory is empty. Growing this
+        // inventory is a C24 defect.
+        assert_eq!(MERCHANT_REMOVAL_TARGETS, &[] as &[(&str, &str)]);
         // Every registered module reports a compile-time state; the
         // default build compiles all of them in.
         #[cfg(feature = "mod-admin-ui")]
@@ -362,6 +364,36 @@ mod tests {
     }
 
     #[test]
+    fn test_c24_invoices_drain_read_deleted_tombstone() {
+        // Slice 3 (C24.E9): GET /v1/invoices is a 410 tombstone, no
+        // longer a drain read, and its handler/row helpers are gone.
+        assert_eq!(MERCHANT_WRITE_FROZEN_STATUS, 410);
+        assert!(MERCHANT_WRITE_FROZEN_MESSAGE.contains("operator container"));
+        assert!(
+            merchant_write_frozen("GET", "/v1/invoices"),
+            "GET /v1/invoices must be a frozen 410 tombstone"
+        );
+        assert!(
+            MERCHANT_REMOVAL_TARGETS.is_empty(),
+            "merchant removal-target inventory must be empty after Slice 3"
+        );
+        assert!(route_module("GET", "/v1/invoices").is_none());
+        assert_eq!(
+            MERCHANT_DRAIN_READ_TOMBSTONES,
+            [("GET", "/v1/sweeps"), ("GET", "/v1/invoices")]
+        );
+        let lib = include_str!("lib.rs");
+        assert!(
+            !lib.contains(r#"(Method::Get, "/v1/invoices")"#),
+            "GET /v1/invoices dispatch arm remains in lib.rs"
+        );
+        assert!(
+            !lib.contains("INVOICE_COLUMNS"),
+            "INVOICE_COLUMNS reference remains in lib.rs"
+        );
+    }
+
+    #[test]
     fn test_c24_sweeps_drain_read_deleted_tombstone() {
         // Slice 2 (C24.E8): GET /v1/sweeps is a 410 tombstone, no
         // longer a drain read, and its handler code is gone.
@@ -375,7 +407,7 @@ mod tests {
             !MERCHANT_REMOVAL_TARGETS.contains(&("GET", "/v1/sweeps")),
             "GET /v1/sweeps must not remain a drain target"
         );
-        assert_eq!(MERCHANT_REMOVAL_TARGETS, [("GET", "/v1/invoices")]);
+        assert!(MERCHANT_REMOVAL_TARGETS.is_empty());
         assert!(route_module("GET", "/v1/sweeps").is_none());
         for source in [include_str!("lib.rs"), include_str!("sweep_phase.rs")] {
             assert!(
