@@ -145,9 +145,16 @@ fn test_c25_worker_wrangler_shadow_env_no_deploy_surface() {
     ] {
         assert!(!lower.contains(forbidden), "wrangler contains {forbidden}");
     }
-    // Placeholder id only: provisioning must replace it, and it can
-    // never silently point at the live database.
-    assert!(wrangler.contains("00000000-0000-0000-0000-000000000000"));
+    // Provisioned shadow id only (Sohail approval 2026-12-27): the
+    // placeholder is gone and it can never point at the live database.
+    assert_eq!(
+        wrangler
+            .matches("17036cae-8576-4aef-97af-a51534c488c1")
+            .count(),
+        2
+    );
+    assert!(!wrangler.contains("00000000-0000-0000-0000-000000000000"));
+    assert!(!wrangler.contains("858473cf-c0f8-4725-aafa-a70bc43853d6"));
 }
 
 #[test]
