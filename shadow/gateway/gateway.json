@@ -213,6 +213,14 @@
       "scope": null,
       "rateLimitPerMinute": 120,
       "maxBodyBytes": 0
+    },
+    {
+      "method": "POST",
+      "path": "/admin/signed-config",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 10,
+      "maxBodyBytes": 65536
     }
   ],
   "merchantTombstones": [
