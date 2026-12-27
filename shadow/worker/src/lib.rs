@@ -265,6 +265,12 @@ pub(crate) fn text_response(content_type: &str, body: &str) -> Result<Response> 
     resp.headers_mut().set("Cache-Control", "no-store")?;
     resp.headers_mut()
         .set("X-Content-Type-Options", "nosniff")?;
+    resp.headers_mut().set(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
+    )?;
+    resp.headers_mut().set("X-Frame-Options", "DENY")?;
+    resp.headers_mut().set("Referrer-Policy", "no-referrer")?;
     Ok(resp)
 }
 
@@ -418,13 +424,13 @@ async fn dispatch(
         #[cfg(feature = "mod-admin-ui")]
         ("GET", "/admin.css") => text_response(
             "text/css; charset=utf-8",
-            "body{font-family:system-ui,sans-serif;margin:2rem}\n",
+            sweeproute_cloud_shadow::ADMIN_CSS,
         )
         .map_err(storage_err),
         #[cfg(feature = "mod-admin-ui")]
         ("GET", "/admin.js") => text_response(
             "application/javascript; charset=utf-8",
-            "// Shadow admin shell. No token is stored in this page.\n",
+            sweeproute_cloud_shadow::ADMIN_JS,
         )
         .map_err(storage_err),
         #[cfg(feature = "mod-operators")]

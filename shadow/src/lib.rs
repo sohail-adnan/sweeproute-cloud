@@ -737,6 +737,10 @@ impl Store {
 
 #[cfg(feature = "mod-admin-ui")]
 pub const ADMIN_HTML: &str = include_str!("admin.html");
+#[cfg(feature = "mod-admin-ui")]
+pub const ADMIN_CSS: &str = include_str!("admin.css");
+#[cfg(feature = "mod-admin-ui")]
+pub const ADMIN_JS: &str = include_str!("admin.js");
 
 #[cfg(feature = "mod-fee-policy")]
 pub mod fee;
