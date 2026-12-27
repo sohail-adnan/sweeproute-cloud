@@ -59,14 +59,15 @@ w_active = "\n".join(l for l in wrangler.splitlines() if not l.strip().startswit
 check("routes" not in w_active and "custom_domain" not in w_active, "shadow wrangler must have no route/custom domain")
 check("[triggers]" not in w_active and "crons" not in w_active, "shadow wrangler must have no cron")
 
-admin = (ROOT / "shadow/src/admin.html").read_text()
+admin = "\n".join((ROOT / f"shadow/src/admin.{ext}").read_text() for ext in ("html", "css", "js"))
 for needle in ["Sweep fee", "Licence", "Revocation: immediate or grace", "grace",
                "Existing paid deposits settle in every licence state",
-               "No token is stored in this page", "prefers-color-scheme:dark",
-               "color-scheme:light dark", "@media(min-width:760px)",
-               "merchant", "operator container", "API Gateway"]:
-    check(needle in admin, f"admin.html missing: {needle}")
-check("localStorage" not in admin and "sessionStorage" not in admin, "admin.html must not store tokens")
+               "No token is stored in this page", "prefers-color-scheme: dark",
+               'content="light dark"', "@media (max-width:760px)",
+               "merchant", "operator container", "API Gateway", "Log out",
+               "Testnet", "split-rail", "bottom-nav", "menu-sheet"]:
+    check(needle in admin, f"admin assets missing: {needle}")
+check("localStorage" not in admin and "sessionStorage" not in admin, "admin assets must not store tokens")
 
 blob = "\n".join((GW / f).read_text() for f in
                  ["gateway.json", "openapi.yaml", "cloudflare-rulesets.json", "wrangler.shadow.toml.example"])

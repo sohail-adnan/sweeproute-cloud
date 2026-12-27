@@ -1,84 +1,330 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:,">
 <title>SweepRoute Cloud Control</title>
-<style>
-:root{color-scheme:light dark;--bg:#f6f7f9;--surface:#fff;--text:#16181d;--muted:#5b6472;--border:#d8dde6;--accent:#0b5cad;--warn:#8a4b00;--warn-bg:#fff3df;--ok:#146c2e}
-@media (prefers-color-scheme:dark){:root{--bg:#111318;--surface:#1b1e26;--text:#f2f4f8;--muted:#a7b0bf;--border:#343b49;--accent:#7db8f0;--warn:#ffcf87;--warn-bg:#33270f;--ok:#7bd88f}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1080px;margin:0 auto;padding:24px 16px 40px}h1{font-size:1.7rem;margin:0 0 8px}h2{font-size:1.15rem;margin:0 0 10px}
-.lede,.muted{color:var(--muted)}nav{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
-nav a{color:var(--accent);border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:7px 13px;text-decoration:none}
-.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:760px){.grid{grid-template-columns:1fr 1fr}}
-section{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:18px;min-width:0;overflow-wrap:anywhere}
-.badge{display:inline-block;border:1px solid var(--border);border-radius:999px;padding:2px 9px;font-size:.82rem;color:var(--muted)}
-.warn{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 12px}
-button{font:inherit;border:1px solid var(--border);border-radius:10px;padding:9px 14px;background:var(--surface);color:var(--muted)}
-code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:18px}
-</style></head>
-<body><main>
-<h1>SweepRoute Cloud Control</h1>
-<p class="lede">Operator control only. Merchants talk to their self-hosted operator container, never to this cloud. Path: merchant &rarr; operator container &rarr; API Gateway &rarr; cloud control core.</p>
-<p><span class="badge">TEST SHADOW</span> <span class="badge">Token disabled for tour</span> <span class="badge">No real money</span></p>
-<nav aria-label="Admin">
-<a href="/admin/operators">Operators</a><a href="/admin/policies">Fee policies</a>
-<a href="/admin/audit-log">Audit log</a><a href="/admin/deployments">Deployments</a>
-</nav>
-<div class="grid">
-<section aria-labelledby="fee-h"><h2 id="fee-h">Sweep fee</h2>
-<p>Platform fee default is <strong>USD 1.00 plus 1.00 percent</strong>, bounded by shared core. Weekly-volume tiers, per-operator override, and per-merchant override where the operator mapping allows it are edited as a draft, previewed with exact shared-core math, approved by a second admin, applied, and audited.</p>
-<ul><li>Operator markup is separate and is set by the operator.</li>
-<li>The rate locks at invoice creation in the deposit salt. Old deposits are never repriced.</li>
-<li>This panel cannot move funds, trap deposits, or read secrets.</li></ul>
-<p class="muted">Route: <code>GET|PUT /admin/policies</code> &middot; tour mode: no token on shadow only.</p>
-<a href="/admin/policies"><button type="button">View fee policies</button></a></section>
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark" aria-hidden="true">S</span>
+    <span><strong>SweepRoute Cloud Control</strong>
+    <span class="brand-sub">Operators, fees, licence and audit. Cloud holds no money and no merchant data.</span></span>
+  </div>
+  <div class="topbar-actions">
+    <span class="pill">Testnet · no real money</span>
+    <span id="health-pill" class="pill">Checking cloud</span>
+    <span id="session-pill" class="pill">Signed out</span>
+    <button id="logout-btn" class="btn btn-danger-outline" type="button">Log out</button>
+  </div>
+</header>
 
-<section aria-labelledby="licence-h"><h2 id="licence-h">Licence</h2>
-<p>Each operator licence carries an epoch, expiry, and grace window in the signed config. The operator enforces the cached signed config locally, so it keeps working through a cloud outage.</p>
-<ul><li><strong>Active:</strong> new invoices allowed.</li>
-<li><strong>Grace:</strong> expiry has passed, grace has not. New invoices still allowed.</li>
-<li><strong>Expired after grace:</strong> new invoices paused.</li>
-<li><strong>Existing paid deposits settle in every licence state.</strong></li></ul>
-<p class="muted">Signed config route: <code>GET /operator/config</code> &middot; scope <code>config-read</code>, operator container only.</p></section>
-
-<section aria-labelledby="revoke-h"><h2 id="revoke-h">Revocation: immediate or grace</h2>
-<p class="warn"><strong>Immediate revocation pauses new invoices on receipt. Grace revocation pauses at the signed effective time.</strong> Existing paid deposits always settle. Admin chooses mode and grace days per operator.</p>
-<ul><li>A cloud outage alone is not revocation.</li>
-<li>Revocation never traps or reprices existing paid deposits; they still settle.</li>
-<li>Every revocation is audited and bumps the licence epoch.</li></ul>
-<p class="muted">Route: <code>POST /admin/licence/revoke</code> &middot; admin only &middot; strictest rate limit.</p>
-<a href="/admin/audit-log"><button type="button">View audit log</button></a></section>
-
-<section aria-labelledby="keys-h"><h2 id="keys-h">Operators and scoped keys</h2>
-<p>Operator keys are scoped and revocable, and only their hashes are stored. A key can carry only <code>config-read</code>, <code>heartbeat-write</code>, or <code>catchup-write</code>. There is no merchant credential type.</p>
-<ul><li>Merchant paths answer <code>410</code> at the gateway.</li>
-<li>Wrong caller class or wrong scope answers <code>403</code>.</li>
-<li>Admin writes are audit-logged.</li></ul>
-<p class="muted">Routes: <code>/admin/operators</code> &middot; <code>/admin/operators/keys</code> &middot; <code>/admin/audit-log</code></p></section>
-
-<section aria-labelledby="live-h" style="grid-column:1/-1"><h2 id="live-h">Live shadow tour</h2>
-<p class="warn"><strong>Test shadow only. Token is disabled for this tour. Production stays locked.</strong> Changes here are audit logged. Restore plan: turn tour flag off and redeploy shadow.</p>
-<p>Operators onboarded: <strong id="op-count">loading</strong> &middot; Fee policies: <strong id="pol-count">loading</strong> &middot; Audit rows: <strong id="audit-count">loading</strong> &middot; Deployments: <strong id="dep-count">loading</strong></p>
-<h3>Operators</h3><pre id="operators">loading</pre>
-<h3>Fee per operator / policy</h3><pre id="policies">loading</pre>
-<h3>Audit log</h3><pre id="audit">loading</pre>
+<section id="login-view" class="login-wrap" aria-labelledby="login-h">
+  <h1 id="login-h">Cloud admin sign in</h1>
+  <p class="muted">Merchants talk only to their self-hosted operator container, never to this cloud.
+  Path: merchant, then operator container, then API Gateway, then cloud control core.</p>
+  <form id="login-form">
+    <label>Admin token (<code>ADMIN_AUTH_TOKEN</code>)
+      <input id="admin-token-input" type="password" autocomplete="off" placeholder="Paste the admin token">
+    </label>
+    <p class="muted small">The token stays in memory in this tab only. No token is stored in this page.</p>
+    <div class="btn-row">
+      <button class="btn btn-primary" type="submit">Sign in</button>
+      <button id="tour-btn" class="btn btn-ghost" type="button">Continue test shadow tour without a token</button>
+    </div>
+    <p class="muted small">Test shadow tour works only on the test shadow. Production stays locked and still needs the admin token.</p>
+    <p id="login-err" class="err" role="alert"></p>
+  </form>
 </section>
-<section aria-labelledby="tx-h" style="grid-column:1/-1"><h2 id="tx-h">Example transactions and commission</h2>
-<p class="muted">Real testnet proof, orders 3328 and 3329. Cloud holds no merchant transaction table by design; merchant transactions live in operator node. Shown here for tour.</p>
-<table style="width:100%;border-collapse:collapse"><tr><th align="left">Order</th><th align="left">Paid</th><th align="left">Merchant</th><th align="left">Operator</th><th align="left">Platform commission</th><th align="left">Status</th></tr>
-<tr><td>3328</td><td>10.00 test USDC</td><td>8.70</td><td>0.20</td><td>1.10</td><td>Processing, sweep done, deposit zero</td></tr>
-<tr><td>3329 outage</td><td>10.00 test USDC</td><td>8.70</td><td>0.20</td><td>1.10</td><td>Processing during cloud block, sweep done</td></tr></table>
-<p>Platform commission rule: <strong>USD 1.00 plus 1.00 percent</strong>. On 10.00, commission is 1.10. Totals: paid 20.00, merchant 17.40, operator 0.40, platform 2.20 test USDC.</p>
-</section>
-<script>
-async function load(id,countId,url,key){try{const r=await fetch(url);const j=await r.json();const rows=j[key]||j;document.getElementById(id).textContent=JSON.stringify(j,null,2);document.getElementById(countId).textContent=Array.isArray(rows)?rows.length:JSON.stringify(rows).length;}catch(e){document.getElementById(id).textContent='load failed: '+e;}}
-load('operators','op-count','/admin/operators','operators');
-load('policies','pol-count','/admin/policies','policies');
-load('audit','audit-count','/admin/audit-log','auditLog');
-fetch('/admin/deployments').then(r=>r.json()).then(j=>{const rows=j.deployments||j;document.getElementById('dep-count').textContent=Array.isArray(rows)?rows.length:'see deployments';}).catch(()=>{document.getElementById('dep-count').textContent='unknown';});
-</script>
+
+<div id="app-view" class="shell hidden">
+  <nav class="left-rail" aria-label="Cloud admin">
+    <p class="rail-group">Dashboard</p>
+    <a href="#dashboard" data-nav="dashboard">Overview</a>
+    <a href="#dashboard" data-nav="dashboard">Alerts</a>
+    <p class="rail-group">Operators</p>
+    <a href="#operators" data-nav="operators">All operators</a>
+    <a href="#operators" data-nav="operators">Add operator</a>
+    <a href="#keys" data-nav="keys">Scoped keys</a>
+    <a href="#licence" data-nav="licence">Licence</a>
+    <a href="#revoke" data-nav="revoke">Revoke licence</a>
+    <p class="rail-group">Fees</p>
+    <a href="#fees" data-nav="fees">Default fee</a>
+    <a href="#fees" data-nav="fees">Weekly tiers</a>
+    <a href="#fees" data-nav="fees">Fee per operator</a>
+    <a href="#safety" data-nav="safety">Collector change</a>
+    <p class="rail-group">Safety</p>
+    <a href="#safety" data-nav="safety">Heartbeat</a>
+    <a href="#safety" data-nav="safety">Secret health</a>
+    <a href="#revoke" data-nav="revoke">Revocation</a>
+    <p class="rail-group">Records</p>
+    <a href="#audit" data-nav="audit">Audit log</a>
+    <a href="#deployments" data-nav="deployments">Deployments</a>
+    <p class="rail-group">Settings</p>
+    <a href="#settings" data-nav="settings">Session</a>
+    <a href="#settings" data-nav="settings">Theme</a>
+    <button class="rail-logout" type="button" data-logout>Log out</button>
+  </nav>
+
+  <main class="content">
+    <section data-page="dashboard" aria-labelledby="dash-h">
+      <div class="page-head"><h1 id="dash-h">Dashboard</h1>
+      <button id="refresh-btn" class="btn btn-ghost" type="button">Refresh</button></div>
+      <p id="dash-note" class="muted">Loading counts from the cloud.</p>
+      <div class="counts">
+        <div class="count"><strong id="count-onboarded">Unknown</strong><span>Operators onboarded</span></div>
+        <div class="count"><strong id="count-active">Unknown</strong><span>Active</span></div>
+        <div class="count"><strong id="count-suspended">Unknown</strong><span>Suspended</span></div>
+        <div class="count"><strong id="count-revoked">Unknown</strong><span>Revoked</span></div>
+        <div class="count"><strong id="count-policies">Unknown</strong><span>Fee policies</span></div>
+        <div class="count"><strong id="count-audit">Unknown</strong><span>Audit rows</span></div>
+        <div class="count"><strong id="count-deployments">Unknown</strong><span>Deployments</span></div>
+      </div>
+      <p class="muted small">Revoked stays unknown when the operators list does not carry licence state. Unknown is shown honestly, never as zero.</p>
+      <h2>How every payment splits</h2>
+      <div class="split-rail" id="dash-rail" aria-label="Example split of a 10 dollar payment">
+        <span class="rail-merchant">Merchant 8.70</span><span class="rail-operator">0.20</span><span class="rail-platform">1.10</span>
+      </div>
+      <div class="rail-legend"><span>Paid 10.00 test USDC</span><span>Operator 0.20</span><span>Platform USD 1.00 + 1%</span></div>
+      <div class="ledger-row"><span><strong>Default platform fee</strong><small>Weekly tiers lower the percent as volume grows</small></span><strong>USD 1.00 + 1.00%</strong></div>
+      <div class="ledger-row"><span><strong>Example order 3328</strong><small>Merchant 8.70, operator 0.20, platform 1.10. Swept, deposit zero.</small></span><strong>10.00 test USDC</strong></div>
+      <div class="ledger-row"><span><strong>Example order 3329, cloud outage</strong><small>Same split. The order finished during the cloud block.</small></span><strong>10.00 test USDC</strong></div>
+      <h2>Alerts</h2>
+      <div id="alerts-list"><p class="muted">No alerts loaded yet.</p></div>
+    </section>
+
+    <section data-page="operators" aria-labelledby="ops-h" hidden>
+      <div class="page-head"><h1 id="ops-h">Operators</h1></div>
+      <label>Search operators<input id="operator-search" type="search" placeholder="Name, id or collector"></label>
+      <div id="operators-list"><p class="muted">No operators loaded yet.</p></div>
+      <h2>Add operator</h2>
+      <form id="operator-form">
+        <label>Operator name<input name="name" required placeholder="Example operator"></label>
+        <label>Operator id, test shadow only<input name="operatorId" placeholder="operator-1"></label>
+        <label>Fee collector wallet<input name="collector" required placeholder="0x..."></label>
+        <label>Status
+          <select name="status"><option value="active">Active</option><option value="suspended">Suspended</option></select>
+        </label>
+        <button class="btn btn-primary" type="submit">Add operator</button>
+        <p id="operator-msg" class="muted" role="status"></p>
+      </form>
+    </section>
+
+    <section data-page="keys" aria-labelledby="keys-h" hidden>
+      <h1 id="keys-h">Scoped keys</h1>
+      <p class="muted">Keys are scoped and can be revoked. Only the key hash is stored. A key can carry only
+      <code>config-read</code>, <code>heartbeat-write</code> or <code>catchup-write</code>. There is no merchant key.</p>
+      <p id="keys-planned" class="notice hidden">Scoped keys are planned on this deployment. The key service answered that it is not available here, so nothing was created.</p>
+      <form id="key-form">
+        <label>Operator<select id="key-operator" required></select></label>
+        <label>Key id<input id="key-id" required placeholder="operator-1-key-1"></label>
+        <fieldset><legend>What this key can do</legend>
+          <label class="check"><input type="checkbox" name="scope" value="config-read" checked> Read signed config</label>
+          <label class="check"><input type="checkbox" name="scope" value="heartbeat-write" checked> Send heartbeat</label>
+          <label class="check"><input type="checkbox" name="scope" value="catchup-write" checked> Send catch-up events</label>
+        </fieldset>
+        <button class="btn btn-primary" type="submit">Create key</button>
+        <p id="key-msg" class="muted" role="status"></p>
+      </form>
+      <div id="key-secret-wrap" class="hidden">
+        <label>New key secret, shown once. Give it to the operator container now.
+          <input id="key-secret" readonly></label>
+        <button id="key-secret-clear" class="btn btn-ghost" type="button">Clear secret from this page</button>
+      </div>
+      <h2>Revoke a key</h2>
+      <form id="key-revoke-form">
+        <label>Key id<input id="key-revoke-id" required placeholder="operator-1-key-1"></label>
+        <button class="btn btn-danger-outline" type="submit">Revoke key</button>
+        <p id="key-revoke-msg" class="muted" role="status"></p>
+      </form>
+      <p class="muted small">There is no key list service yet, so past keys cannot be listed here. That list is planned.</p>
+    </section>
+
+    <section data-page="licence" aria-labelledby="licence-h" hidden>
+      <h1 id="licence-h">Licence</h1>
+      <p>Each operator licence carries a version, expiry and grace window in the signed config.
+      The operator checks the cached signed config on its own container, so it keeps working through a cloud outage.</p>
+      <div class="ledger-row"><span><strong>Active</strong><small>New invoices allowed</small></span><span class="badge">Active</span></div>
+      <div class="ledger-row"><span><strong>Grace</strong><small>Expiry has passed, grace has not. New invoices still allowed.</small></span><span class="badge">Grace</span></div>
+      <div class="ledger-row"><span><strong>Expired after grace</strong><small>New invoices paused</small></span><span class="badge">Paused</span></div>
+      <p><strong>Existing paid deposits settle in every licence state.</strong> A cloud outage alone is not revocation.</p>
+      <p class="muted">There is no admin licence list service yet, so current licence state per operator is unknown here. That list is planned.</p>
+      <h2>Publish signed config</h2>
+      <p class="muted">Signing stays outside this page. Paste a signed config made by the signing tool. The cloud checks the signature before it saves anything.</p>
+      <p id="licence-planned" class="notice hidden">Signed config publishing is planned on this deployment. The service answered that it is not available here, so nothing was saved.</p>
+      <form id="signed-config-form">
+        <label>Signed config<textarea id="signed-config-input" rows="6" required placeholder="Paste the signed config here"></textarea></label>
+        <button class="btn btn-primary" type="submit">Publish signed config</button>
+        <p id="signed-config-msg" class="muted" role="status"></p>
+      </form>
+    </section>
+
+    <section data-page="revoke" aria-labelledby="revoke-h" hidden>
+      <h1 id="revoke-h">Revocation: immediate or grace</h1>
+      <p class="notice"><strong>Immediate revocation pauses new invoices on receipt. Grace revocation pauses at the signed effective time.</strong>
+      Existing paid deposits always settle. Old paid deposits still sweep.</p>
+      <p id="revoke-planned" class="notice hidden">Revocation is planned on this deployment. The service answered that it is not available here, so nothing was changed.</p>
+      <form id="revoke-form">
+        <label>Operator<select id="revoke-operator" required></select></label>
+        <label>Mode
+          <select id="revoke-mode"><option value="grace">Grace period first</option><option value="immediate">Immediate</option></select>
+        </label>
+        <label>Grace days, 1 to 90 in grace mode<input id="revoke-days" type="number" min="0" max="90" value="30"></label>
+        <p id="revoke-preview" class="muted"></p>
+        <label class="check"><input id="revoke-confirm" type="checkbox"> I confirm this pauses new invoices only, and existing paid deposits still settle.</label>
+        <button class="btn btn-danger-outline" type="submit">Revoke licence</button>
+        <p id="revoke-msg" class="muted" role="status"></p>
+      </form>
+    </section>
+
+    <section data-page="fees" aria-labelledby="fees-h" hidden>
+      <h1 id="fees-h">Fees</h1>
+      <p class="muted">Sweep fee default is <strong>USD 1.00 plus 1.00 percent</strong>.
+      The rate locks at invoice creation. Old deposits are never repriced. Operator markup is separate and is set by the operator.</p>
+      <div id="policies-list"><p class="muted">No fee policies loaded yet.</p></div>
+      <h2>Fee editor</h2>
+      <form id="policy-form">
+        <label>Fee for
+          <select id="fee-scope"><option value="default">Default fee</option><option value="operator">Fee per operator</option></select>
+        </label>
+        <label>Operator, for fee per operator<select id="fee-operator"></select></label>
+        <label>Chain
+          <select id="fee-chain">
+            <option value="84532">Base Sepolia testnet, 84532</option>
+            <option value="97">BSC testnet, 97</option>
+            <option value="8453">Base, 8453</option>
+            <option value="56">BSC, 56</option>
+          </select>
+        </label>
+        <label>Operator collector wallet<input id="fee-collector" required value="0x0000000000000000000000000000000000000000"></label>
+        <label>Recipient wallet, optional filter<input id="fee-recipient" value="0x0000000000000000000000000000000000000000"></label>
+        <label>Flat fee in USD<input id="fee-flat" type="number" min="0" max="1" step="0.01" value="1.00"></label>
+        <label>Platform percent fee<input id="fee-platform-pct" type="number" min="0" max="1" step="0.01" value="1.00"></label>
+        <label>Operator percent fee<input id="fee-operator-pct" type="number" min="0" max="15" step="0.01" value="2.00"></label>
+        <label>Version number, must go up each save<input id="fee-epoch" type="number" min="1" value="1"></label>
+        <label>Reason for the audit log<input id="fee-reason" placeholder="Why is this fee changing?"></label>
+        <label>Settled volume last day in USD, picks the weekly tier where the service supports it
+          <input id="fee-volume" type="number" min="0" placeholder="Leave empty for no tier change"></label>
+        <label>Preview payment in USD<input id="fee-preview-amount" type="number" min="0" step="0.01" value="10.00"></label>
+        <div class="split-rail" id="fee-rail" aria-label="Fee preview split">
+          <span class="rail-merchant" id="rail-merchant">Merchant 8.70</span><span class="rail-operator" id="rail-operator">0.20</span><span class="rail-platform" id="rail-platform">1.10</span>
+        </div>
+        <p id="fee-preview-text" class="muted"></p>
+        <div class="btn-row">
+          <button id="policy-load-btn" class="btn btn-ghost" type="button">Load current fee</button>
+          <button class="btn btn-primary" type="submit">Save fee</button>
+        </div>
+        <p id="policy-msg" class="muted" role="status"></p>
+      </form>
+      <h2>Weekly tiers</h2>
+      <p class="muted">Weekly tier editing is planned. No tier editor service exists yet, so tiers cannot be edited here.
+      Where the fee service supports it, the settled volume above picks the tier on save. Tier values in a signed config are set by the signing tool.</p>
+      <button class="btn btn-ghost" type="button" disabled>Edit weekly tiers, planned</button>
+      <h2>Second approval</h2>
+      <p class="muted">Second approval is planned. No second approval service exists yet, so a fee save today is one admin action and is written to the audit log.</p>
+      <button class="btn btn-ghost" type="button" disabled>Approve as second admin, planned</button>
+    </section>
+
+    <section data-page="safety" aria-labelledby="safety-h" hidden>
+      <h1 id="safety-h">Safety</h1>
+      <h2>Heartbeat</h2>
+      <p class="muted">Heartbeat list is planned. Operators can send heartbeats, but there is no admin service to list them yet, so last heartbeat is unknown here.</p>
+      <button class="btn btn-ghost" type="button" disabled>View heartbeats, planned</button>
+      <h2>Secret health</h2>
+      <p class="muted">Secret health is planned. Secret values are never shown. Only name, fingerprint and expiry will be shown when that service exists.</p>
+      <button class="btn btn-ghost" type="button" disabled>View secret health, planned</button>
+      <h2>Collector change</h2>
+      <p class="muted">Collector change is planned. There is no collector change service with operator veto and notice yet, so a collector cannot be changed safely here.</p>
+      <button class="btn btn-ghost" type="button" disabled>Change collector, planned</button>
+      <h2>What this cloud cannot do</h2>
+      <div class="ledger-row"><span><strong>Move funds</strong><small>Cloud holds no money and no master wallet</small></span><span class="badge">Never</span></div>
+      <div class="ledger-row"><span><strong>Trap deposits</strong><small>Existing paid deposits settle in every licence state</small></span><span class="badge">Never</span></div>
+      <div class="ledger-row"><span><strong>Read secrets</strong><small>Only key hashes are stored</small></span><span class="badge">Never</span></div>
+    </section>
+
+    <section data-page="audit" aria-labelledby="audit-h" hidden>
+      <div class="page-head"><h1 id="audit-h">Audit log</h1>
+      <button class="btn btn-ghost" type="button" data-refresh>Refresh</button></div>
+      <p class="muted">Every admin write is recorded here.</p>
+      <div id="audit-list"><p class="muted">No audit rows loaded yet.</p></div>
+    </section>
+
+    <section data-page="deployments" aria-labelledby="deploy-h" hidden>
+      <h1 id="deploy-h">Deployments</h1>
+      <div id="deployments-list"><p class="muted">No deployments loaded yet.</p></div>
+      <h2>Save deployment</h2>
+      <form id="deployment-form">
+        <label>Record type
+          <select id="deployment-kind">
+            <option value="shadow">Test shadow: factory and token</option>
+            <option value="production">Production: factory details</option>
+          </select>
+        </label>
+        <label>Chain
+          <select id="deployment-chain">
+            <option value="84532">Base Sepolia testnet, 84532</option>
+            <option value="97">BSC testnet, 97</option>
+            <option value="8453">Base, 8453</option>
+            <option value="56">BSC, 56</option>
+          </select>
+        </label>
+        <label>Factory wallet<input id="deployment-factory" required placeholder="0x..."></label>
+        <label>Token wallet, test shadow<input id="deployment-token" placeholder="0x..."></label>
+        <label>Start code fingerprint, production<input id="deployment-hash" placeholder="0x..."></label>
+        <label>Fee signer wallet, production<input id="deployment-signer" placeholder="0x..."></label>
+        <label>Platform collector wallet, production<input id="deployment-collector" placeholder="0x..."></label>
+        <button class="btn btn-primary" type="submit">Save deployment</button>
+        <p id="deployment-msg" class="muted" role="status"></p>
+      </form>
+    </section>
+
+    <section data-page="settings" aria-labelledby="settings-h" hidden>
+      <h1 id="settings-h">Settings</h1>
+      <h2>Session</h2>
+      <div class="ledger-row"><span><strong>Signed in as</strong><small id="session-detail">Unknown</small></span>
+      <button class="btn btn-danger-outline" type="button" data-logout>Log out</button></div>
+      <div class="ledger-row"><span><strong>Environment</strong><small>Test shadow tour has no token. Production stays locked.</small></span><span class="badge">Testnet</span></div>
+      <div class="ledger-row"><span><strong>Cloud health</strong><small id="settings-health">Unknown</small></span><span class="badge">Health</span></div>
+      <h2>Theme</h2>
+      <div class="btn-row" role="group" aria-label="Theme">
+        <button class="btn btn-ghost" type="button" data-theme-choice="light">Light theme</button>
+        <button class="btn btn-ghost" type="button" data-theme-choice="dark">Dark theme</button>
+        <button class="btn btn-ghost" type="button" data-theme-choice="system">Use system theme</button>
+      </div>
+      <p class="muted small">Theme choice stays in this tab only.</p>
+    </section>
+    <footer class="muted small">Old paid deposits always sweep. Secret values are never shown. Cloud holds no money, no merchant data and no secret values.</footer>
+  </main>
 </div>
-<footer>No token is stored in this page. Test shadow tour: token disabled by Sohail approval 2026-12-27. Production token stays on. Restore by turning tour flag off and redeploying shadow.</footer>
-</main></body></html>
+
+<nav id="bottom-nav" class="bottom-nav hidden" aria-label="Main">
+  <a href="#dashboard" data-nav="dashboard">Home</a>
+  <a href="#operators" data-nav="operators">Operators</a>
+  <a href="#fees" data-nav="fees">Fees</a>
+  <a href="#audit" data-nav="audit">Records</a>
+  <button id="menu-btn" type="button" aria-haspopup="dialog">Menu</button>
+</nav>
+
+<div id="menu-sheet" class="menu-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="menu-h">
+  <div class="sheet-card">
+    <div class="page-head"><h2 id="menu-h">Menu</h2>
+    <button id="menu-close" class="btn btn-ghost" type="button">Close menu</button></div>
+    <a href="#dashboard" data-nav="dashboard">Dashboard and alerts</a>
+    <a href="#operators" data-nav="operators">All operators and add operator</a>
+    <a href="#keys" data-nav="keys">Scoped keys</a>
+    <a href="#licence" data-nav="licence">Licence</a>
+    <a href="#revoke" data-nav="revoke">Revoke licence</a>
+    <a href="#fees" data-nav="fees">Default fee, weekly tiers and fee per operator</a>
+    <a href="#safety" data-nav="safety">Heartbeat, secret health and collector change</a>
+    <a href="#audit" data-nav="audit">Audit log</a>
+    <a href="#deployments" data-nav="deployments">Deployments</a>
+    <a href="#settings" data-nav="settings">Session and theme</a>
+    <button class="sheet-logout" type="button" data-logout>Log out</button>
+  </div>
+</div>
+<script src="/admin.js"></script>
+</body>
+</html>
