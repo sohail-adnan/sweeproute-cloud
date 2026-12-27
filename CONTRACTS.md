@@ -439,7 +439,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `.github/workflows/ci.yml`
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
-  (`9e53c5e682630f775955192528a9453a524b7351`, paired bump from
+  (`42336f7fbe4106139247e6ebac8f46c00f0d29b4`, paired bump from
   `4bd2e5e58d844e5e774d5f4e640a256bab314b49` with the matching node PR
   at the identical rev; core `main`
   may move ahead, the pin moves only in a coordinated node+cloud bump
@@ -489,7 +489,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   (cloud pin/waiver record), `scripts/check_core_duplication.py`,
   `scripts/verify_contracts.py`
 - **Ensures:** `STD-1`: cloud consumes `sweeproute-core` pinned to the
-  exact revision `9e53c5e682630f775955192528a9453a524b7351`, the same rev
+  exact revision `42336f7fbe4106139247e6ebac8f46c00f0d29b4`, the same rev
   node pins (paired bump from `4bd2e5e58d844e5e774d5f4e640a256bab314b49`); core main moving ahead is a paired node+cloud bump
   lane, not a one-sided move here; adapters contain no money rules (C13.E1)
   → `ci_shared_core_consumption_probe`
@@ -533,9 +533,9 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
 - **Ensures:** `STD-10`: revision bumps follow contracts to core to
   node/cloud paired consumption PRs at the same rev with independent
   review at the exact head; this PR records the paired bump core
-  `4bd2e5e` to `9e53c5e` (core PR #15: u128 boundary test and
-  native-library evaluation; no golden salt/calldata/deposit value
-  moved) with the matching node PR at the identical rev, and adds
+  `4bd2e5e` to `42336f7` (core PRs #15 and #16: u128 boundary test,
+  native-library evaluation, shared-verifier plan and vocabulary;
+  docs/test only, no golden salt/calldata/deposit value moved) with the matching node PR at the identical rev, and adds
   the drift gate (C13.E6) so the next core move turns CI red until
   the paired bump lands
   → `ci_shared_core_consumption_probe`, `ci_core_pin_drift`
