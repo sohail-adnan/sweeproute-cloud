@@ -171,7 +171,8 @@ jobs:
           override_fee={"defaultTerms":{"flatMicros":1000000,"platformBps":100},"tiers":[{"minWeeklyVolumeUsdMicros":70000000000,"terms":{"flatMicros":1000000,"platformBps":90}}],"operatorOverride":{"flatMicros":500000,"platformBps":50},"merchantOverrides":[{"merchantId":"m-proof-1","terms":{"flatMicros":0,"platformBps":10}}],"operatorMarkupBps":200,"operatorBpsCap":1500}
           c2=config(2,override_fee); body2=dict(c2); body2["signatureHex"]=sign(c2)
           check("publish override fee epoch2 201",call("POST","/admin/signed-config",body2,admin=True)[0],201)
-          policy={"chainId":84532,"operatorCollector":"0x1111111111111111111111111111111111111111","recipient":"0x2222222222222222222222222222222222222222","flatFeeUsdMicros":1000000,"platformFeeBps":100,"operatorFeeBps":0,"epoch":2}
+          run_hex=f"{int(os.environ['RUN_ID']):040x}"[-40:]
+          policy={"chainId":84532,"operatorCollector":"0x"+run_hex,"recipient":"0x"+run_hex[::-1],"flatFeeUsdMicros":1000000,"platformFeeBps":100,"operatorFeeBps":0,"epoch":2}
           check("fee policy upsert 200", call("PUT","/admin/policies",policy,admin=True)[0], 200)
           check("fee policy list 200", call("GET","/admin/policies",admin=True)[0], 200)
 
