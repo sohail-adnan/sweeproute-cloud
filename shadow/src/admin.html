@@ -80,5 +80,5 @@ load('audit','audit-count','/admin/audit-log','auditLog');
 fetch('/admin/deployments').then(r=>r.json()).then(j=>{const rows=j.deployments||j;document.getElementById('dep-count').textContent=Array.isArray(rows)?rows.length:'see deployments';}).catch(()=>{document.getElementById('dep-count').textContent='unknown';});
 </script>
 </div>
-<footer>Test shadow tour: token disabled by Sohail approval 2026-12-27. Production token stays on. Restore by turning tour flag off and redeploying shadow.</footer>
+<footer>No token is stored in this page. Test shadow tour: token disabled by Sohail approval 2026-12-27. Production token stays on. Restore by turning tour flag off and redeploying shadow.</footer>
 </main></body></html>
