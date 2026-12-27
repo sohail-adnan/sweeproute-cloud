@@ -12,7 +12,7 @@
   - `admin-desktop-dark.png` — 1280x900, dark
   - `admin-cli-mobile-dark.png` — Playwright CLI, 390x844, dark
 - Checks in `results.json`, all pass: fee, licence, revocation
-  (immediate, not grace), and scoped-key panels present; grace is
+  (immediate or grace), and scoped-key panels present; grace is
   expiry-only text present; existing deposits settle text present;
   no-token text present; no horizontal overflow
   (scrollWidth == clientWidth in every case); buttons disabled;

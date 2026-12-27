@@ -379,6 +379,7 @@ impl Licence {
 }
 
 pub mod wire;
+pub use sweeproute_core::signedconfig::MAX_REVOCATION_GRACE_DAYS;
 pub use wire::{SignedConfig, WireFeePolicy, WireFeeTerms, WireMerchantOverride, WireVolumeTier};
 
 /// Operator-side cached signed config. During a cloud outage the

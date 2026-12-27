@@ -152,9 +152,7 @@ impl SignedConfig {
             &sig,
             &|id| (id == pinned_key_id && !pinned_key_id.is_empty()).then_some(public),
             &self.operator_id,
-            last_epoch
-                .saturating_sub(1)
-                .min(self.epoch.saturating_sub(1)),
+            last_epoch,
         )
         .map_err(|_| ShadowError::Forbidden("config signature verification failed".into()))
     }

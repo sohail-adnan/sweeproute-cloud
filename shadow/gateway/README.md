@@ -119,7 +119,7 @@
 ## Admin panel proof
 
 `shadow/src/admin.html` carries fee, licence, revocation
-(immediate, no grace; grace is expiry-only), and scoped-key panels,
+(immediate or grace), and scoped-key panels,
 responsive one-column mobile / two-column desktop, light and dark via
 `prefers-color-scheme`, disabled controls because the shadow page is
 not deployed and holds no credential. Screenshots and checks are in
