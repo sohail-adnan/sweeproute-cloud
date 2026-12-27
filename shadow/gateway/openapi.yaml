@@ -12,6 +12,11 @@ servers:
     description: Shadow hostname placeholder. Never the live custom domain.
 security: []
 paths:
+  /:
+    get:
+      operationId: rootHealth
+      summary: Public health only
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /health:
     get:
       operationId: health
@@ -59,6 +64,13 @@ paths:
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
     delete:
       operationId: adminRevokeOperatorKey
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/signed-config:
+    post:
+      operationId: adminPublishSignedConfig
+      summary: Publish a signed config version for operators.
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
