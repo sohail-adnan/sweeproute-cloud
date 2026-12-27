@@ -29,6 +29,13 @@ paths:
       security: [{ operatorKey: [heartbeat-write] }]
       requestBody: { $ref: "#/components/requestBodies/Heartbeat" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /operator/heartbeat/reconcile:
+    post:
+      operationId: operatorHeartbeatReconcile
+      summary: Signed heartbeat with windowed chain-volume reconciliation report (C28)
+      security: [{ operatorKey: [heartbeat-write] }]
+      requestBody: { $ref: "#/components/requestBodies/SignedHeartbeatReconcile" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "409": { description: Stale or conflicting heartbeat sequence }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /operator/catchup:
     post:
       operationId: operatorCatchup
@@ -59,6 +66,13 @@ paths:
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
     delete:
       operationId: adminRevokeOperatorKey
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/signed-config:
+    post:
+      operationId: adminSignedConfig
+      summary: Issue signed operator config
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
@@ -121,6 +135,28 @@ components:
               licenceState: { type: string, enum: [active, grace, expired, revoked] }
               healthy: { type: boolean }
               settledCount: { type: integer, minimum: 0 }
+    SignedHeartbeatReconcile:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [operatorId, nodeVersion, configEpoch, licenceState, healthy, seq, chainId, windowStartBlock, windowEndBlock, reportedSettledCount, reportedPlatformUnits, reportedOperatorUnits, signatureHex]
+            properties:
+              operatorId: { type: string, maxLength: 128 }
+              nodeVersion: { type: string, maxLength: 64 }
+              configEpoch: { type: integer, minimum: 0 }
+              licenceState: { type: string, enum: [active, grace, expired, revoked] }
+              healthy: { type: boolean }
+              seq: { type: integer, minimum: 0 }
+              chainId: { type: integer, minimum: 0 }
+              windowStartBlock: { type: integer, minimum: 0 }
+              windowEndBlock: { type: integer, minimum: 0 }
+              reportedSettledCount: { type: integer, minimum: 0 }
+              reportedPlatformUnits: { type: integer, minimum: 0 }
+              reportedOperatorUnits: { type: integer, minimum: 0 }
+              signatureHex: { type: string, maxLength: 128 }
     Catchup:
       required: true
       content:
