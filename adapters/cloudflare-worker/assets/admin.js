@@ -4,6 +4,27 @@
 
   let adminToken = "";
 
+  // Theme: follows the operating system until toggled; the choice lives
+  // only in this tab's DOM, never in web storage (C23.E2 zero storage).
+  const themeBtn = document.getElementById("theme-toggle-btn");
+  function effectiveTheme() {
+    const chosen = document.documentElement.getAttribute("data-theme");
+    if (chosen === "light" || chosen === "dark") return chosen;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  function syncThemeButton() {
+    const dark = effectiveTheme() === "dark";
+    themeBtn.textContent = dark ? "Light theme" : "Dark theme";
+    themeBtn.setAttribute("aria-pressed", String(dark));
+    themeBtn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+  }
+  themeBtn.addEventListener("click", () => {
+    document.documentElement.setAttribute("data-theme", effectiveTheme() === "dark" ? "light" : "dark");
+    syncThemeButton();
+  });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeButton);
+  syncThemeButton();
+
   function el(tag, attrs, children) {
     const node = document.createElement(tag);
     if (attrs) {
