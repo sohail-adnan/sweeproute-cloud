@@ -64,3 +64,15 @@
 - Rollback after cutover is pointing the name back to the previous Worker version, because no live table or secret was deleted yet.
 - Step six, only after cutover proof, is deleting the old merchant code, tables, and secrets with name-only proof, including the plaintext webhook secret column, after the export and scratch-restore proof exists.
 - Clause C24 stays open until that deletion and the cloud-outage proof pass, and clause C25 stays open until cutover proof passes.
+
+## Signed heartbeat reconciliation (EXT-03, C28)
+
+- Behind the `mod-reconciliation` flag, an operator heartbeat can be signed with Ed25519 and verified here before any state changes.
+- The signed heartbeat reports a block window, settled count, and platform and operator collector units for one chain.
+- Reported volume is checked against chain events only: SweepExecuted and Transfer events to the platform and operator collectors inside the window.
+- Cloud invoice rows are never used, and none exist in this control plane.
+- Transfer legs of a counted sweep transaction are skipped, so one sweep is never counted twice.
+- A count difference, or an amount difference beyond tolerance, raises a recorded mismatch alert with signed deltas.
+- Catch-up replay is deduplicated on heartbeat sequence and on transaction hash plus log index, so nothing applies twice after an outage.
+- Chain events enter as fixtures in this slice; the RPC or indexer adapter, and D1 persistence, are later Worker adapter work.
+- State is in-memory only, the schema is unchanged, and nothing here is deployed.

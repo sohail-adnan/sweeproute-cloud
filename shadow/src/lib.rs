@@ -19,6 +19,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+#[cfg(feature = "mod-reconciliation")]
+use std::collections::BTreeSet;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -86,6 +88,12 @@ pub const MODULES: &[Module] = &[
         tables: &["heartbeats", "catchup_events"],
     },
     Module {
+        name: "reconciliation",
+        feature: "mod-reconciliation",
+        routes: &[("POST", "/operator/heartbeat/reconcile")],
+        tables: &[],
+    },
+    Module {
         name: "deployments",
         feature: "mod-deployments",
         routes: &[("GET", "/admin/deployments"), ("PUT", "/admin/deployments")],
@@ -121,6 +129,7 @@ pub fn compiled_in(module: &Module) -> bool {
         "keys" => cfg!(feature = "mod-keys"),
         "signed-config" => cfg!(feature = "mod-signed-config"),
         "heartbeat" => cfg!(feature = "mod-heartbeat"),
+        "reconciliation" => cfg!(feature = "mod-reconciliation"),
         "deployments" => cfg!(feature = "mod-deployments"),
         "fee-policy" => cfg!(feature = "mod-fee-policy"),
         "admin-ui" => cfg!(feature = "mod-admin-ui"),
@@ -461,6 +470,14 @@ pub struct Store {
     pub licences: BTreeMap<String, Licence>,
     pub heartbeats: BTreeMap<String, Heartbeat>,
     pub catchup: BTreeMap<(String, u64), CatchupEvent>,
+    #[cfg(feature = "mod-reconciliation")]
+    pub last_reconciliation_seq: BTreeMap<String, u64>,
+    #[cfg(feature = "mod-reconciliation")]
+    pub last_reconciliation_hash: BTreeMap<String, String>,
+    #[cfg(feature = "mod-reconciliation")]
+    pub seen_chain_events: BTreeSet<String>,
+    #[cfg(feature = "mod-reconciliation")]
+    pub reconciliation_alerts: Vec<crate::reconciliation::MismatchAlert>,
     #[cfg(feature = "mod-fee-policy")]
     pub fee_schedule: fee::FeeSchedule,
     #[cfg(feature = "mod-fee-policy")]
@@ -686,6 +703,8 @@ pub const ADMIN_HTML: &str = include_str!("admin.html");
 pub mod fee;
 #[cfg(feature = "mod-gateway")]
 pub mod gateway;
+#[cfg(feature = "mod-reconciliation")]
+pub mod reconciliation;
 
 #[cfg(test)]
 mod tests;

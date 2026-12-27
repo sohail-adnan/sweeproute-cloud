@@ -73,6 +73,14 @@ pub const GATEWAY_RULES: &[GatewayRule] = &[
         max_body_bytes: 65_536,
     },
     GatewayRule {
+        method: "POST",
+        path: "/operator/heartbeat/reconcile",
+        caller: Caller::OperatorContainer,
+        scope: Some(Scope::HeartbeatWrite),
+        rate_limit_per_minute: 120,
+        max_body_bytes: 262_144,
+    },
+    GatewayRule {
         method: "GET",
         path: "/admin/operators",
         caller: Caller::Admin,
