@@ -25,7 +25,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 /// Shared-core revision pin, identical to live cloud and node.
-pub const SHARED_CORE_REV: &str = "93b3fd824fae051dcf7ff8d5a2d660b9bf984011";
+pub const SHARED_CORE_REV: &str = "ffd0ce66ac67efe05989989264c1a0296d7cedb9";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ShadowError {

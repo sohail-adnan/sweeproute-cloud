@@ -62,6 +62,23 @@ fn test_c25_shadow_proof_workflow_uses_exact_tombstone_methods() {
 }
 
 #[test]
+fn test_revocation_backfill_is_new_migration_not_applied_0002() {
+    // Migration 0002 is already applied on the deployed shadow D1, so
+    // editing it would never rerun there. The backfill must live in a
+    // new migration and 0002 must stay byte-identical to main.
+    let applied = include_str!("../migrations/0002_revocation_grace.sql");
+    assert!(
+        !applied.contains("UPDATE licence_state"),
+        "backfill must not be added to already-applied migration 0002"
+    );
+    let backfill = include_str!("../migrations/0003_revocation_effective_backfill.sql");
+    assert!(backfill.contains(
+        "UPDATE licence_state SET revocation_effective_at = revoked_at \
+         WHERE revoked_at IS NOT NULL AND revocation_effective_at = 0;"
+    ));
+}
+
+#[test]
 fn test_c25_shadow_deploy_smoke_retries_admin_secret_propagation() {
     // Regression run 52095978874: health 200 and merchant 410 passed,
     // admin returned 503 seconds after secret put, then 401 once the

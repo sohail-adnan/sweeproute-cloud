@@ -29,7 +29,7 @@ subtle = "2"
 thiserror = "2"
 ed25519-dalek = { version = "2", optional = true, default-features = false, features = ["alloc"] }
 # Same shared-core revision as live cloud and node (paired pin, C12/C24).
-sweeproute-core = { git = "https://github.com/sohail-adnan/sweeproute-core", rev = "93b3fd824fae051dcf7ff8d5a2d660b9bf984011", features = ["signedconfig"] }
+sweeproute-core = { git = "https://github.com/sohail-adnan/sweeproute-core", rev = "ffd0ce66ac67efe05989989264c1a0296d7cedb9", features = ["signedconfig"] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["alloc", "rand_core"] }
