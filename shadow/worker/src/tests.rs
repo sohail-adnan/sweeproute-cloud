@@ -177,7 +177,7 @@ fn test_c27_worker_native_libraries_and_no_merchant_code() {
     ] {
         assert!(cargo.contains(feature), "feature flag {feature} missing");
     }
-    let source = include_str!("lib.rs").to_lowercase();
+    let source = format!("{}\n{}", include_str!("lib.rs"), include_str!("handlers.rs")).to_lowercase();
     for forbidden in [
         "create table",
         "from invoices",
