@@ -430,6 +430,90 @@ fn test_c27_gateway_path_merchant_never_calls_cloud() {
     }
 }
 
+#[cfg(feature = "mod-gateway")]
+#[test]
+fn test_c27_gateway_rules_complete_consistent_and_edge_protections() {
+    use crate::gateway::*;
+    use std::collections::BTreeSet;
+    let mut expected: BTreeSet<(&str, &str)> = MODULES
+        .iter()
+        .flat_map(|module| module.routes.iter().copied())
+        .collect();
+    expected.insert(("GET", "/health"));
+    expected.insert(("GET", "/"));
+    let actual: BTreeSet<(&str, &str)> = GATEWAY_RULES
+        .iter()
+        .map(|rule| (rule.method, rule.path))
+        .collect();
+    assert_eq!(actual, expected, "rules must cover core routes exactly");
+    assert_eq!(
+        actual.len(),
+        GATEWAY_RULES.len(),
+        "duplicate method and path gateway rule"
+    );
+    for (method, path) in MERCHANT_TOMBSTONES {
+        assert!(
+            !actual.contains(&(*method, *path)),
+            "merchant path {method} {path} must have no gateway rule"
+        );
+    }
+    for rule in GATEWAY_RULES {
+        assert!(
+            rule.rate_limit_per_minute > 0,
+            "{} {} missing rate limit",
+            rule.method,
+            rule.path
+        );
+        if rule.caller == Caller::OperatorContainer {
+            assert!(
+                rule.scope.is_some(),
+                "{} {} missing operator scope",
+                rule.method,
+                rule.path
+            );
+        } else {
+            assert!(
+                rule.scope.is_none(),
+                "{} {} should not require an operator scope",
+                rule.method,
+                rule.path
+            );
+        }
+        if rule.method == "GET" {
+            assert_eq!(rule.max_body_bytes, 0, "{} {}", rule.method, rule.path);
+        } else {
+            assert!(
+                rule.max_body_bytes > 0,
+                "{} {} missing body limit",
+                rule.method,
+                rule.path
+            );
+        }
+    }
+    let required_edge = [
+        "waf-managed-rules",
+        "bot-management",
+        "rate-limit-per-key",
+        "rate-limit-per-ip",
+        "request-body-size-limit",
+        "schema-validation",
+        "audit-log-every-admin-write",
+        "tls-only",
+    ];
+    for protection in required_edge {
+        assert!(
+            EDGE_PROTECTIONS.contains(&protection),
+            "missing edge protection {protection}"
+        );
+    }
+    let unique: BTreeSet<&str> = EDGE_PROTECTIONS.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        EDGE_PROTECTIONS.len(),
+        "duplicate edge protection"
+    );
+}
+
 #[test]
 fn test_c27_minimal_schema_exact_tables() {
     let schema = include_str!("../migrations/0001_shadow_init.sql").to_lowercase();
@@ -497,4 +581,81 @@ fn test_c27_native_libraries_only_and_measured() {
         }
     }
     assert!(cargo.contains(SHARED_CORE_REV));
+}
+
+#[test]
+fn test_c25_export_excludes_keys_licence_heartbeat_catchup() {
+    // Lane C cutover: the migration envelope is operator/policy/audit
+    // (plus deployments) only. Keys, licences, heartbeats and catch-up
+    // are re-issued or re-synced, never copied as credential material.
+    let mut store = Store::default();
+    store.register_operator(operator("op-a")).unwrap();
+    store.upsert_policy("admin", policy(1)).unwrap();
+    store
+        .issue_key("k1", "op-a", vec![Scope::HeartbeatWrite], &[7u8; 32])
+        .unwrap();
+    store.licences.insert(
+        "op-a".into(),
+        Licence {
+            operator_id: "op-a".into(),
+            epoch: 5,
+            expires_at: 1_000,
+            grace_secs: 60,
+            revoked_at: None,
+        },
+    );
+    let identity = store.authenticate("k1", &[7u8; 32]).unwrap();
+    store
+        .heartbeat(
+            &identity,
+            Heartbeat {
+                operator_id: "op-a".into(),
+                node_version: "0.1.0".into(),
+                config_epoch: 5,
+                licence_state: "active".into(),
+                healthy: true,
+                settled_count: 3,
+            },
+        )
+        .unwrap();
+    let export = store.export_migration();
+    for forbidden in [
+        "key_hash",
+        "licences",
+        "heartbeats",
+        "catchup",
+        "revoked_at",
+        "settledCount",
+        "settled_count",
+    ] {
+        assert!(!export.contains(forbidden), "export leaks {forbidden}");
+    }
+    let restored = Store::restore_migration(&export).unwrap();
+    assert!(restored.keys.is_empty());
+    assert!(restored.licences.is_empty());
+    assert!(restored.heartbeats.is_empty());
+    assert!(restored.catchup.is_empty());
+    assert_eq!(restored.operators, store.operators);
+    assert_eq!(restored.audit, store.audit);
+    // Revocation boundary: before revoked_at is not yet revoked, at
+    // revoked_at new invoices pause immediately, settling continues.
+    let licence = Licence {
+        operator_id: "op-a".into(),
+        epoch: 6,
+        expires_at: 10_000,
+        grace_secs: 60,
+        revoked_at: Some(500),
+    };
+    assert_eq!(licence.state_at(499), LicenceState::Active);
+    assert_eq!(licence.state_at(500), LicenceState::RevokedPausedNew);
+    assert!(licence.state_at(500).can_settle_existing());
+    // Grace boundary is inclusive, then expiry pauses new only.
+    let grace = Licence {
+        revoked_at: None,
+        expires_at: 1_000,
+        grace_secs: 60,
+        ..licence
+    };
+    assert_eq!(grace.state_at(1_060), LicenceState::Grace);
+    assert_eq!(grace.state_at(1_061), LicenceState::ExpiredPausedNew);
 }
