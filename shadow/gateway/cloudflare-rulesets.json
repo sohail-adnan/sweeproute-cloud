@@ -1,0 +1,74 @@
+{
+  "$comment": "TEMPLATES ONLY - not applied, no zone/account ids, no credentials. Replace __SHADOW_HOST__ and __ZONE_ID__ in a copy outside the repo only after Sohail approves the shadow hostname and each edge change. Phase/rule shapes follow Cloudflare Rulesets API; re-check against current Cloudflare docs and zone entitlements at provisioning time. Exact per-key limits live in gateway.json/gateway.rs and are enforced in Worker/core.",
+  "zoneId": "__ZONE_ID__",
+  "host": "__SHADOW_HOST__",
+  "phases": [
+    {
+      "phase": "http_ratelimit",
+      "purpose": "Coarse per-IP flood guard. Per-key exact limits are Worker/core; header-counted advanced rate limiting only if entitled and proven.",
+      "rules": [
+        {
+          "description": "shadow control: admin writes strict per-IP",
+          "expression": "(http.host eq \"__SHADOW_HOST__\" and starts_with(http.request.uri.path, \"/admin\") and http.request.method in {\"POST\" \"PUT\" \"DELETE\"})",
+          "action": "block",
+          "ratelimit": { "characteristics": ["ip.src"], "period": 60, "requests_per_period": 30, "mitigation_timeout": 60 }
+        },
+        {
+          "description": "shadow control: operator API per-IP flood guard",
+          "expression": "(http.host eq \"__SHADOW_HOST__\" and starts_with(http.request.uri.path, \"/operator/\"))",
+          "action": "block",
+          "ratelimit": { "characteristics": ["ip.src"], "period": 60, "requests_per_period": 600, "mitigation_timeout": 60 }
+        },
+        {
+          "description": "shadow control: health per-IP flood guard",
+          "expression": "(http.host eq \"__SHADOW_HOST__\" and http.request.uri.path eq \"/health\")",
+          "action": "block",
+          "ratelimit": { "characteristics": ["ip.src"], "period": 60, "requests_per_period": 600, "mitigation_timeout": 60 }
+        }
+      ]
+    },
+    {
+      "phase": "http_request_firewall_custom",
+      "purpose": "TLS/merchant/coarse-auth guardrails. Start in log mode on shadow host; block only after proof. Never challenge operator-container API calls.",
+      "rules": [
+        {
+          "description": "shadow control: merchant tombstone paths log-first (Worker answers 410)",
+          "expression": "(http.host eq \"__SHADOW_HOST__\" and http.request.uri.path in {\"/v1/invoices\" \"/v1/sweeps\" \"/predict\" \"/fee-preview\" \"/calldata/sweep\" \"/calldata/sweep-many\"})",
+          "action": "log"
+        },
+        {
+          "description": "shadow control: operator/admin paths without Authorization header log-first",
+          "expression": "(http.host eq \"__SHADOW_HOST__\" and (starts_with(http.request.uri.path, \"/operator/\") or (starts_with(http.request.uri.path, \"/admin/\") and http.request.uri.path ne \"/admin\")) and not any(http.request.headers[\"authorization\"][*] contains \"Bearer \"))",
+          "action": "log"
+        }
+      ]
+    },
+    {
+      "phase": "http_request_firewall_managed",
+      "purpose": "Managed WAF. Ruleset ids are account/zone specific and entitlement dependent: fill from Cloudflare API list at provisioning, log mode first, never guess ids in repo.",
+      "rules": [
+        {
+          "description": "shadow control: Cloudflare Managed Ruleset log-first",
+          "expression": "(http.host eq \"__SHADOW_HOST__\")",
+          "action": "execute",
+          "action_parameters": { "id": "__MANAGED_RULESET_ID_FROM_API__", "overrides": { "action": "log" } }
+        }
+      ]
+    }
+  ],
+  "botManagement": {
+    "status": "entitlement-unknown",
+    "setting": "If entitled: log, then block, high-confidence automation on /admin* only. No challenge on /operator/* - operator containers are machines.",
+    "configAsCode": "Zone bot settings are not a ruleset phase in this template; record chosen settings in provisioning PR with dashboard/API evidence."
+  },
+  "apiShield": {
+    "status": "entitlement-unknown",
+    "schema": "openapi.yaml",
+    "setting": "Upload schema, endpoint management for the 11 paths, schema validation log-first then block. Worker/core validation stays mandatory if API Shield is unavailable.",
+    "notUsed": "JWT validation and mTLS are not claimed: operator keys are scoped bearer keys verified against hashes in core. Add only by separate design."
+  },
+  "audit": {
+    "core": "Audit row for every admin write (fee apply, key issue/revoke, licence revoke, deployment write).",
+    "edge": "Logpush/Workers Logs if entitled; fields host/path/method/status/ray id only, never Authorization values."
+  }
+}

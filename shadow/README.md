@@ -21,7 +21,7 @@
 - Scripts, workflows, docs, README, and clauses alone carry 146 such references.
 - The cleanup slice already prepared in lane I deleted 3,921 lines in one branch, and it still had the wrangler validator, deploy gates, migration probes, docs, and superseded clauses left to rewrite before it could go green.
 - That is the honest basis for the comparison: cleanup deletes more lines than the shadow contains, but every deletion is coupled to a live gate, a live clause, or a live deploy path.
-- This shadow is 1,915 lines in total, including 500 lines of tests and a 79-line schema, after the fee model and gateway slices.
+- This shadow is 1,977 lines in total, including 500 lines of tests and a 79-line schema, after the fee model, gateway, and admin-panel slices. Gateway config as code under `shadow/gateway/` is not counted as Rust.
 - It has eight flagged modules, 75 lock packages, and a measured release binary of 292,936 bytes.
 - That binary is a size proxy only, not a Worker bundle, and the Worker adapter slice must measure the real bundle before cutover.
 - The shadow reached five passing clause tests in one bounded slice because no live gate had to be rewritten to make room for it.
@@ -50,6 +50,8 @@
 - There are no merchant tables, no secrets, no master wallet, no funds, and no signing keys in the cloud.
 - The interface is the Cloudflare API Gateway and native edge front, owning operator authentication, scoped keys, rate limits, WAF and bot rules where Cloudflare provides them, request validation, and audit.
 - The only path is merchant to operator container to API Gateway to Cloud Control Core, for control, config, heartbeat, and audit only.
+- Gateway provisioning is config as code in `shadow/gateway/` (`gateway.json`, `openapi.yaml`, `cloudflare-rulesets.json`, shadow wrangler example, provisioning steps, entitlement unknowns), validated against `gateway.rs` by `scripts/validate_shadow_gateway.py`. Dry-run only: no live DNS, Worker, ruleset, or API Shield change is made or authorised by that config.
+- The admin panel (`src/admin.html`) carries fee, licence, revocation (immediate, no grace; grace is expiry-only), and scoped-key panels, responsive mobile/desktop and light/dark, with Playwright proof in `shadow/gateway/proof/`.
 - Merchants never call the cloud directly, and local enforcement during an outage comes from the cached signed config.
 
 ## Migration, cutover, and rollback plan

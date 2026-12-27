@@ -1,0 +1,146 @@
+[
+  {
+    "name": "mobile-light",
+    "width": 390,
+    "height": 844,
+    "scheme": "light",
+    "screenshot": "admin-mobile-light.png",
+    "consoleErrors": [],
+    "title": "SweepRoute Cloud Control",
+    "panels": [
+      {
+        "panel": "Sweep fee",
+        "present": true
+      },
+      {
+        "panel": "Licence",
+        "present": true
+      },
+      {
+        "panel": "Revocation: immediate, not grace",
+        "present": true
+      },
+      {
+        "panel": "Operators and scoped keys",
+        "present": true
+      }
+    ],
+    "graceText": true,
+    "settleText": true,
+    "noTokenText": true,
+    "horizontalOverflow": false,
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "bg": "rgb(246, 247, 249)",
+    "disabledButtons": true,
+    "ok": true
+  },
+  {
+    "name": "mobile-dark",
+    "width": 390,
+    "height": 844,
+    "scheme": "dark",
+    "screenshot": "admin-mobile-dark.png",
+    "consoleErrors": [],
+    "title": "SweepRoute Cloud Control",
+    "panels": [
+      {
+        "panel": "Sweep fee",
+        "present": true
+      },
+      {
+        "panel": "Licence",
+        "present": true
+      },
+      {
+        "panel": "Revocation: immediate, not grace",
+        "present": true
+      },
+      {
+        "panel": "Operators and scoped keys",
+        "present": true
+      }
+    ],
+    "graceText": true,
+    "settleText": true,
+    "noTokenText": true,
+    "horizontalOverflow": false,
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "bg": "rgb(17, 19, 24)",
+    "disabledButtons": true,
+    "ok": true
+  },
+  {
+    "name": "desktop-light",
+    "width": 1280,
+    "height": 900,
+    "scheme": "light",
+    "screenshot": "admin-desktop-light.png",
+    "consoleErrors": [],
+    "title": "SweepRoute Cloud Control",
+    "panels": [
+      {
+        "panel": "Sweep fee",
+        "present": true
+      },
+      {
+        "panel": "Licence",
+        "present": true
+      },
+      {
+        "panel": "Revocation: immediate, not grace",
+        "present": true
+      },
+      {
+        "panel": "Operators and scoped keys",
+        "present": true
+      }
+    ],
+    "graceText": true,
+    "settleText": true,
+    "noTokenText": true,
+    "horizontalOverflow": false,
+    "scrollWidth": 1280,
+    "clientWidth": 1280,
+    "bg": "rgb(246, 247, 249)",
+    "disabledButtons": true,
+    "ok": true
+  },
+  {
+    "name": "desktop-dark",
+    "width": 1280,
+    "height": 900,
+    "scheme": "dark",
+    "screenshot": "admin-desktop-dark.png",
+    "consoleErrors": [],
+    "title": "SweepRoute Cloud Control",
+    "panels": [
+      {
+        "panel": "Sweep fee",
+        "present": true
+      },
+      {
+        "panel": "Licence",
+        "present": true
+      },
+      {
+        "panel": "Revocation: immediate, not grace",
+        "present": true
+      },
+      {
+        "panel": "Operators and scoped keys",
+        "present": true
+      }
+    ],
+    "graceText": true,
+    "settleText": true,
+    "noTokenText": true,
+    "horizontalOverflow": false,
+    "scrollWidth": 1280,
+    "clientWidth": 1280,
+    "bg": "rgb(17, 19, 24)",
+    "disabledButtons": true,
+    "ok": true
+  }
+]
