@@ -348,7 +348,7 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
         return Err(err(400, "revocationMode must be immediate or grace"));
     }
     if request.revocation_grace_days
-        > sweeproute_core::signedconfig::MAX_REVOCATION_GRACE_DAYS
+        > sweeproute_cloud_shadow::MAX_REVOCATION_GRACE_DAYS
     {
         return Err(err(400, "revocation grace exceeds core limit"));
     }
