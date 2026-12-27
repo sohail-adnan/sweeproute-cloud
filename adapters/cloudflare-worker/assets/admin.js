@@ -246,7 +246,7 @@
 
   function feePreview() {
     const payload = feePayload();
-    const amount = Number(document.getElementById("fee-preview-amount").value || 0);
+    const amount = Number(document.getElementById("fee-math-amount").value || 0);
     const volume = Number(document.getElementById("fee-weekly-volume").value || 0);
     let source = "global default";
     let flat = payload.flatFeeUsdMicros;
@@ -267,7 +267,7 @@
     const platformFee = flat / 1000000 + (amount * bps) / 10000;
     const operatorMarkup = (amount * payload.operatorFeeBps) / 10000;
     const merchantNet = amount - platformFee - operatorMarkup;
-    const box = document.getElementById("fee-preview");
+    const box = document.getElementById("fee-math");
     clear(box);
     const rows = [
       ["Rate source", source],
@@ -309,8 +309,8 @@
     }
   }
 
-  document.getElementById("fee-preview-btn").addEventListener("click", feePreview);
-  for (const id of ["fee-scope", "fee-weekly-volume", "fee-preview-amount"]) {
+  document.getElementById("fee-math-btn").addEventListener("click", feePreview);
+  for (const id of ["fee-scope", "fee-weekly-volume", "fee-math-amount"]) {
     document.getElementById(id).addEventListener("input", feePreview);
     document.getElementById(id).addEventListener("change", feePreview);
   }
