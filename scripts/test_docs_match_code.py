@@ -69,7 +69,13 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         route_map = self.readme.split("## HTTP Routes", 1)[1]
         worker_line = route_map.split("**Cloudflare Worker:**", 1)[1].splitlines()[0]
         self.assertEqual(documented_routes(worker_line), worker_routes(self.worker_source))
-        self.assertIn(("GET", "/v1/sweeps"), worker_routes(self.worker_source))
+        self.assertIn(("GET", "/health"), worker_routes(self.worker_source))
+        # C24.E8/E9: both drain reads are 410 tombstones in modules.rs,
+        # never dispatch arms in lib.rs.
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        for path in ("/v1/sweeps", "/v1/invoices"):
+            self.assertNotIn(("GET", path), worker_routes(self.worker_source))
+            self.assertIn(f'("GET", "{path}")', modules)
         # Cloud is Worker-only (owner-approved Axum removal, 2026-12-26).
         for rel in ("crates/api-http", "crates/db-postgres", "adapters/server"):
             self.assertFalse((ROOT / rel).exists(), rel)
@@ -117,20 +123,131 @@ class RepositoryDocsMatchCode(unittest.TestCase):
         self.assertEqual(variables["BSC_RPC_URL"], "")
         self.assertIn("Empty in `[vars]`", plan)
         self.assertNotIn("API_AUTH_TOKEN", variables)
-        for method, path in (
-            ("GET", "/health"),
-            ("GET", "/v1/invoices"),
-            ("GET", "/v1/sweeps"),
-        ):
-            self.assertIn(f"{method} {path}", plan)
-            self.assertIn((method, path), worker_routes(self.worker_source))
+        self.assertIn("GET /health", plan)
+        self.assertIn(("GET", "/health"), worker_routes(self.worker_source))
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        # C24.E8/E9: both drain reads are 410 tombstones in modules.rs,
+        # never dispatch arms in lib.rs, and the plan names them as 410
+        # tombstones rather than live reads.
+        for path in ("/v1/sweeps", "/v1/invoices"):
+            self.assertIn(f'("GET", "{path}")', modules)
+            self.assertNotIn(("GET", path), worker_routes(self.worker_source))
+            matching = [
+                line for line in plan.splitlines() if f"GET {path}" in line
+            ]
+            self.assertTrue(
+                matching, f"test plan must name GET {path} as a tombstone"
+            )
+            for line in matching:
+                self.assertIn("410", line)
+                self.assertIn("tombstone", line)
         # C24.E7: merchant write handlers are deleted; their paths are
         # 410 tombstones in modules.rs, never dispatch arms in lib.rs.
-        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
         for path in ("/predict", "/fee-preview", "/calldata/sweep",
                      "/calldata/sweep-many", "/v1/invoices"):
             self.assertIn(f'("POST", "{path}")', modules)
             self.assertNotIn(("POST", path), worker_routes(self.worker_source))
+
+    def test_c24_test_plan_names_merchant_writes_as_tombstones(self) -> None:
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        plan = self.test_plan
+        # C24.E10: every deleted merchant POST path is a 410 tombstone in
+        # modules.rs, never a dispatch arm, and the test plan may name it
+        # only on lines that call it a 410 tombstone.
+        for path in ("/predict", "/fee-preview", "/calldata/sweep",
+                     "/calldata/sweep-many", "/v1/invoices"):
+            self.assertIn(f'("POST", "{path}")', modules)
+            self.assertNotIn(("POST", path), worker_routes(self.worker_source))
+            matching = [
+                line for line in plan.splitlines() if f"POST {path}" in line
+            ]
+            self.assertTrue(
+                matching, f"test plan must name POST {path} as a tombstone"
+            )
+            for line in matching:
+                self.assertIn("410", line)
+                self.assertIn("tombstone", line)
+        # The scheduled handler stays drain-only for pre-existing rows.
+        self.assertIn("drain-only", plan)
+        self.assertRegex(plan, r"scheduled\s+handler[^.]{0,120}drain-only")
+
+    def test_c24_readme_names_merchant_flows_as_tombstones(self) -> None:
+        modules = (ROOT / "adapters/cloudflare-worker/src/modules.rs").read_text()
+        # C24.E11: README no longer describes deleted merchant flows as
+        # live cloud behaviour; the seven removed paths are named only as
+        # 410 tombstones and never as live Worker routes or flows.
+        merchant_routes = (
+            ("POST", "/predict"),
+            ("POST", "/fee-preview"),
+            ("POST", "/calldata/sweep"),
+            ("POST", "/calldata/sweep-many"),
+            ("POST", "/v1/invoices"),
+            ("GET", "/v1/sweeps"),
+            ("GET", "/v1/invoices"),
+        )
+        for method, path in merchant_routes:
+            self.assertIn(f'("{method}", "{path}")', modules)
+            self.assertNotIn((method, path), worker_routes(self.worker_source))
+            matching = [
+                line
+                for line in self.readme.splitlines()
+                if f"{method} {path}" in line
+            ]
+            self.assertTrue(
+                matching, f"README must name {method} {path} as a tombstone"
+            )
+            for line in matching:
+                self.assertIn("410", line)
+                self.assertIn("tombstone", line)
+        self.assertTrue(
+            "operator-control" in self.readme or "operator control" in self.readme
+        )
+        self.assertIn("drain-only", self.readme)
+        for stale in (
+            "predict, fee-preview, invoice creation and sweep calldata resolve",
+            "calldata/sweep` and `calldata/sweep-many` reject dust",
+            "on payment routes",
+            "predict/invoice/calldata responses",
+            "stay visible unswept",
+        ):
+            self.assertNotIn(stale, self.readme)
+
+    def test_c24_remaining_docs_name_merchant_ops_drain_only(self) -> None:
+        observability = (ROOT / "docs/OBSERVABILITY.md").read_text()
+        relayer = (ROOT / "docs/RELAYER-TESTNET.md").read_text()
+        # C24.E12: both remaining docs name merchant watcher, webhook and
+        # sweep capability as drain-only for pre-existing rows, owned by
+        # the operator container for all new work.
+        for name, doc in (
+            ("docs/OBSERVABILITY.md", observability),
+            ("docs/RELAYER-TESTNET.md", relayer),
+        ):
+            for phrase in ("drain-only", "pre-existing", "operator container"):
+                self.assertIn(phrase, doc, f"{name} must contain {phrase!r}")
+        # OBSERVABILITY.md: no unqualified watcher/webhook/sweep alert or
+        # log line, and webhook secrets are pre-existing rows only.
+        for stale in (
+            "alert on repeated cron (watcher) failures",
+            "| watcher cron failing |",
+            "| dead-lettered webhooks > 0 |",
+        ):
+            self.assertNotIn(stale, observability)
+        for line in observability.splitlines():
+            if "webhook secret" in line:
+                self.assertTrue(
+                    "pre-existing" in line or "drain" in line,
+                    f"OBSERVABILITY.md webhook-secret line not qualified: {line}",
+                )
+        # RELAYER-TESTNET.md: stale no-relayer-server sentence gone, and
+        # the cloud sweep route is labelled drain-only legacy.
+        self.assertNotIn(
+            "No relayer server exists in any SweepRoute repo today", relayer
+        )
+        for line in relayer.splitlines():
+            if "Chosen MVP route" in line:
+                self.assertIn("drain-only", line)
+            if "Cloud Worker cron sweep phase" in line:
+                self.assertIn("drain-only", line)
 
     def test_open_contracts_remain_open_and_stale_limiter_notes_are_gone(self) -> None:
         contracts = (ROOT / "CONTRACTS.md").read_text()
