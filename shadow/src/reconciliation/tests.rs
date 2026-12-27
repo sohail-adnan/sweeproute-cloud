@@ -397,3 +397,50 @@ fn test_ext03_transfer_leg_of_sweep_not_double_counted() {
     assert_eq!(report.expected_platform_units, 1_000);
     assert_eq!(report.expected_operator_units, 500);
 }
+
+#[test]
+fn test_ext03_huge_reported_units_mismatch_not_overflow() {
+    // Delta clamps to i64::MIN; mismatch check must not abs() it.
+    let mut beat = base_heartbeat(1);
+    beat.reported_settled_count = 0;
+    beat.reported_platform_units = u64::MAX;
+    beat.reported_operator_units = 0;
+    let (report, _) = reconcile(
+        &beat,
+        &[],
+        &platform_collector(),
+        &operator_collector(),
+        0,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_eq!(report.status, ReconciliationStatus::Mismatch);
+    assert!(report.alert.is_some());
+}
+
+#[test]
+fn test_ext03_duplicate_event_in_same_batch_counted_once() {
+    let beat = base_heartbeat(1);
+    let event = ChainEvent::SweepExecuted {
+        chain_id: 84532,
+        tx_hash: "0xcafe".into(),
+        log_index: 0,
+        block_number: 150,
+        platform_collector: platform_collector(),
+        operator_collector: operator_collector(),
+        platform_units: 1_000,
+        operator_units: 500,
+    };
+    let (report, _) = reconcile(
+        &beat,
+        &[event.clone(), event],
+        &platform_collector(),
+        &operator_collector(),
+        0,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_eq!(report.expected_settled_count, 1);
+    assert_eq!(report.expected_platform_units, 1_000);
+    assert_eq!(report.status, ReconciliationStatus::Match);
+}

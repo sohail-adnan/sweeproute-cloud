@@ -250,7 +250,7 @@ pub fn reconcile(
         }
 
         let key = event.dedupe_key();
-        if already_seen.contains(&key) {
+        if already_seen.contains(&key) || newly_seen.contains(&key) {
             continue;
         }
 
@@ -299,9 +299,10 @@ pub fn reconcile(
     let operator_delta = delta(operator_units, beat.reported_operator_units);
     let count_delta = delta(settled_count, beat.reported_settled_count);
 
-    let tolerance = i64::try_from(tolerance_units).unwrap_or(i64::MAX);
-    let mismatched =
-        count_delta != 0 || platform_delta.abs() > tolerance || operator_delta.abs() > tolerance;
+    // unsigned_abs: delta can clamp to i64::MIN, whose abs() overflows.
+    let mismatched = count_delta != 0
+        || platform_delta.unsigned_abs() > tolerance_units
+        || operator_delta.unsigned_abs() > tolerance_units;
 
     let status = if mismatched {
         ReconciliationStatus::Mismatch
