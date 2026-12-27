@@ -114,6 +114,14 @@ jobs:
       - name: ci_shared_core_consumption_probe
         run: python3 scripts/check_core_duplication.py
 
+      - name: ci_core_pin_drift
+        run: |
+          python3 scripts/check_core_pin_drift.py --self-test
+          python3 scripts/check_core_pin_drift.py
+
+      - name: ci_golden_vectors
+        run: cargo test --locked -p sweeproute-cloud-core golden_vector_matches_solidity_byte_for_byte
+
       - name: ci_c23_cloud_worker_only_probe
         run: |
           test ! -e crates/api-http

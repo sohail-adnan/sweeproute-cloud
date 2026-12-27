@@ -1,0 +1,20 @@
+name: core-pin-drift
+
+# Daily red build when the pinned sweeproute-core rev falls behind
+# core main (C13.E6/C21.E8), even with no PR open. The fix is always
+# the paired node+cloud bump at the same rev, never a one-sided move.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: ci_core_pin_drift
+        run: |
+          python3 scripts/check_core_pin_drift.py --self-test
+          python3 scripts/check_core_pin_drift.py
