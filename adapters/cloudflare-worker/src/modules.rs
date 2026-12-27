@@ -97,27 +97,32 @@ pub(crate) const MERCHANT_WRITE_TOMBSTONES: &[(&str, &str)] = &[
     ("POST", "/v1/invoices"),
 ];
 
+/// Merchant drain-read tombstone deleted in Slice 2 (C24.E8).
+/// `GET /v1/sweeps` (and its `list_sweeps` handler) is gone; the path
+/// remains only as a `410 Gone` tombstone.
+pub(crate) const MERCHANT_DRAIN_READ_TOMBSTONES: &[(&str, &str)] = &[("GET", "/v1/sweeps")];
+
 /// Merchant routes still present only to drain existing work.
 /// Each deletion slice shrinks this list together with the code,
 /// its tests, and the superseded clause text. The scheduled
 /// handler (webhook outbox, sweep phase, payment watcher) and its
 /// cron trigger are removed with the last of these routes.
-#[allow(dead_code)] // Drain inventory asserted by tests (C24.E4/E7).
-pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] =
-    &[("GET", "/v1/sweeps"), ("GET", "/v1/invoices")];
+#[allow(dead_code)] // Drain inventory asserted by tests (C24.E4/E8).
+pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] = &[("GET", "/v1/invoices")];
 
-/// HTTP status for a frozen merchant write (C24.E6).
+/// HTTP status for a frozen merchant route (C24.E6/E8).
 pub(crate) const MERCHANT_WRITE_FROZEN_STATUS: u16 = 410;
 /// Plain freeze message; names the new owner, leaks nothing else.
 pub(crate) const MERCHANT_WRITE_FROZEN_MESSAGE: &str =
-    "merchant capability has moved to the self-hosted operator container; cloud accepts no new merchant writes";
+    "merchant capability has moved to the self-hosted operator container; cloud no longer serves removed merchant routes";
 
-/// Whether a route is a merchant write frozen by Slice 1 (C24.E6).
-/// Derived from the removal inventory so the freeze can never drift
-/// from it: every merchant POST is frozen, merchant GET reads stay
-/// only to drain existing work until their deletion slice.
+/// Whether a route is a deleted merchant tombstone: a merchant write
+/// frozen by Slice 1 (C24.E6) or a drain read deleted by Slice 2
+/// (C24.E8). Remaining merchant GET reads stay only to drain existing
+/// work until their deletion slice.
 pub(crate) fn merchant_write_frozen(method: &str, path: &str) -> bool {
     MERCHANT_WRITE_TOMBSTONES.contains(&(method, path))
+        || MERCHANT_DRAIN_READ_TOMBSTONES.contains(&(method, path))
 }
 
 /// Whether a module's Cargo feature was compiled into this build.
@@ -185,7 +190,10 @@ mod tests {
         compiled_in, enabled, merchant_write_frozen, route_module, runtime_allows,
         MERCHANT_WRITE_FROZEN_MESSAGE, MERCHANT_WRITE_FROZEN_STATUS,
     };
-    use super::{MERCHANT_REMOVAL_TARGETS, MERCHANT_WRITE_TOMBSTONES, OPERATOR_MODULES};
+    use super::{
+        MERCHANT_DRAIN_READ_TOMBSTONES, MERCHANT_REMOVAL_TARGETS, MERCHANT_WRITE_TOMBSTONES,
+        OPERATOR_MODULES,
+    };
     use std::collections::BTreeSet;
 
     #[test]
@@ -282,12 +290,10 @@ mod tests {
 
     #[test]
     fn test_c24_merchant_removal_targets_are_frozen_inventory() {
-        // Slice 1b: write handlers deleted; only drain reads remain.
-        // Growing this inventory is a C24 defect.
-        assert_eq!(
-            MERCHANT_REMOVAL_TARGETS,
-            [("GET", "/v1/sweeps"), ("GET", "/v1/invoices")]
-        );
+        // Slice 2: write handlers and GET /v1/sweeps deleted; only the
+        // GET /v1/invoices drain read remains. Growing this inventory is
+        // a C24 defect.
+        assert_eq!(MERCHANT_REMOVAL_TARGETS, [("GET", "/v1/invoices")]);
         // Every registered module reports a compile-time state; the
         // default build compiles all of them in.
         #[cfg(feature = "mod-admin-ui")]
@@ -306,6 +312,10 @@ mod tests {
                 !merchant_write_frozen(method, path),
                 "drain read {method} {path} must not be frozen"
             );
+        }
+        for (method, path) in MERCHANT_DRAIN_READ_TOMBSTONES {
+            assert!(merchant_write_frozen(method, path), "{method} {path}");
+            assert!(!MERCHANT_REMOVAL_TARGETS.contains(&(*method, *path)));
         }
         // Operator writes and core routes are never frozen by this rule.
         for (method, path) in [
@@ -330,7 +340,10 @@ mod tests {
                 ("POST", "/v1/invoices"),
             ]
         );
-        for tombstone in MERCHANT_WRITE_TOMBSTONES {
+        for tombstone in MERCHANT_WRITE_TOMBSTONES
+            .iter()
+            .chain(MERCHANT_DRAIN_READ_TOMBSTONES)
+        {
             assert!(!MERCHANT_REMOVAL_TARGETS.contains(tombstone));
             assert!(route_module(tombstone.0, tombstone.1).is_none());
         }
@@ -345,6 +358,30 @@ mod tests {
             "build_from_caller",
         ] {
             assert!(!lib.contains(gone), "merchant write code remains: {gone}");
+        }
+    }
+
+    #[test]
+    fn test_c24_sweeps_drain_read_deleted_tombstone() {
+        // Slice 2 (C24.E8): GET /v1/sweeps is a 410 tombstone, no
+        // longer a drain read, and its handler code is gone.
+        assert_eq!(MERCHANT_WRITE_FROZEN_STATUS, 410);
+        assert!(MERCHANT_WRITE_FROZEN_MESSAGE.contains("operator container"));
+        assert!(
+            merchant_write_frozen("GET", "/v1/sweeps"),
+            "GET /v1/sweeps must be a frozen 410 tombstone"
+        );
+        assert!(
+            !MERCHANT_REMOVAL_TARGETS.contains(&("GET", "/v1/sweeps")),
+            "GET /v1/sweeps must not remain a drain target"
+        );
+        assert_eq!(MERCHANT_REMOVAL_TARGETS, [("GET", "/v1/invoices")]);
+        assert!(route_module("GET", "/v1/sweeps").is_none());
+        for source in [include_str!("lib.rs"), include_str!("sweep_phase.rs")] {
+            assert!(
+                !source.contains("list_sweeps"),
+                "list_sweeps handler code remains"
+            );
         }
     }
 }

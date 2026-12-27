@@ -1,7 +1,8 @@
 //! Thin Cloudflare Workers adapter — ZERO private keys, pinned factories, bearer auth,
-//! strict CORS. Cloud is operator-control only (C24): merchant write handlers are
-//! deleted and their paths answer 410 tombstones; merchant reads and the scheduled
-//! handler remain only to drain existing work until their deletion slices.
+//! strict CORS. Cloud is operator-control only (C24): merchant write handlers and
+//! GET /v1/sweeps are deleted and their paths answer 410 tombstones; the GET
+//! /v1/invoices read and the scheduled handler remain only to drain existing work
+//! until their deletion slices.
 
 use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 #[cfg(feature = "mod-admin-policies")]
@@ -131,10 +132,10 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
         return err_json(&env, 404, format!("route not found: {}", req.path()));
     }
 
-    // C24.E6 Slice 1: merchant writes are frozen with 410 before
-    // authentication, body parsing, RPC, or D1 access, so no new
-    // merchant work can be created in cloud. Merchant reads and the
-    // scheduled handler remain only to drain existing work.
+    // C24.E6/E8: merchant write and deleted drain-read tombstones answer
+    // 410 before authentication, body parsing, RPC, or D1 access, so no
+    // new merchant work can be created in cloud. The remaining GET
+    // /v1/invoices read and the scheduled handler stay drain-only.
     let method_str = match req.method() {
         Method::Get => "GET",
         Method::Post => "POST",
@@ -273,11 +274,6 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 Err((code, msg)) => err_json(&env, code, msg),
             }
         }
-
-        (Method::Get, "/v1/sweeps") => match sweep_phase::list_sweeps(&env).await {
-            Ok(v) => ok_json(&env, &v),
-            Err(e) => err_json(&env, 500, format!("sweeps list failed: {e}")),
-        },
 
         (Method::Get, "/v1/invoices") => {
             let db = env.d1("DB")?;

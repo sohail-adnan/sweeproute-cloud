@@ -501,7 +501,7 @@ pub(crate) async fn run_sweep_phase(env: &Env, db: &D1Database, now_unix: u64) {
         // invoices stay confirmed and listed until a relayer is configured.
         console_log!(
             "sweep phase skipped: RELAYER_URL / RELAYER_AUTH_TOKEN not configured; \
-             confirmed invoices remain unswept and visible via /v1/invoices + /v1/sweeps"
+             confirmed invoices remain unswept and visible via /v1/invoices"
         );
         return;
     };
@@ -546,38 +546,6 @@ pub(crate) async fn run_sweep_phase(env: &Env, db: &D1Database, now_unix: u64) {
             Err(e) => console_log!("sweep cycle chain {} failed: {}", chain.chain_id, e),
         }
     }
-}
-
-/// `GET /v1/sweeps`: batch list with stuck flag (auth enforced by caller).
-pub(crate) async fn list_sweeps(env: &Env) -> Result<serde_json::Value> {
-    let db = env.d1("DB")?;
-    let stmt = db.prepare(
-        "SELECT id, chain_id, idempotency_key, invoice_ids, tx_hash, status, attempts, \
-                last_error, created_at_unix, updated_at_unix \
-         FROM sweep_batches \
-         ORDER BY CASE WHEN status IN ('confirmed', 'failed') THEN 1 ELSE 0 END, \
-                  created_at_unix DESC, id DESC LIMIT 100",
-    );
-    let res = stmt.all().await?;
-    let now_unix = (worker::Date::now().as_millis() / 1000) as i64;
-    let mut batches = res.results::<serde_json::Value>()?;
-    for b in batches.iter_mut() {
-        let status = b.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        let attempts = b.get("attempts").and_then(|v| v.as_i64()).unwrap_or(0);
-        let created = b
-            .get("created_at_unix")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let open = !matches!(status, "confirmed" | "failed");
-        let stuck = open
-            && (status == "submission_unknown"
-                || attempts >= 3
-                || now_unix.saturating_sub(created) >= 3600);
-        if let Some(obj) = b.as_object_mut() {
-            obj.insert("stuck".to_string(), serde_json::json!(stuck));
-        }
-    }
-    Ok(serde_json::json!({ "sweeps": batches }))
 }
 
 #[cfg(test)]
