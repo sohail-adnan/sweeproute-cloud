@@ -19,6 +19,7 @@ command = "cargo install -q --locked --version 0.10.0 worker-build && cd shadow/
 SHADOW_ENV = "shadow"
 # Public key for signed-config verification, hex encoded. Empty means
 # signed-config publishing fails closed until provisioning sets it.
+PLATFORM_KEY_ID = "platform-1"
 PLATFORM_PUBLIC_KEY_HEX = "23ecbbc2b8fd25ab938d004b588af1779a4d30830ea4baa0e5744715f2730466"
 
 # Shadow D1 created 2026-12-27. It must never point at the live
@@ -35,6 +36,7 @@ workers_dev = true
 
 [env.shadow.vars]
 SHADOW_ENV = "shadow"
+PLATFORM_KEY_ID = "platform-1"
 PLATFORM_PUBLIC_KEY_HEX = "23ecbbc2b8fd25ab938d004b588af1779a4d30830ea4baa0e5744715f2730466"
 
 [[env.shadow.d1_databases]]

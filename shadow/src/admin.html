@@ -43,8 +43,8 @@ code{font-size:.92em}ul{padding-left:1.2em}footer{color:var(--muted);margin-top:
 <li><strong>Existing paid deposits settle in every licence state.</strong></li></ul>
 <p class="muted">Signed config route: <code>GET /operator/config</code> &middot; scope <code>config-read</code>, operator container only.</p></section>
 
-<section aria-labelledby="revoke-h"><h2 id="revoke-h">Revocation: immediate, not grace</h2>
-<p class="warn"><strong>Signed revocation pauses new invoices immediately</strong> when the operator receives it. Revocation has no grace window. Grace applies only to ordinary licence expiry.</p>
+<section aria-labelledby="revoke-h"><h2 id="revoke-h">Revocation: immediate or grace</h2>
+<p class="warn"><strong>Immediate revocation pauses new invoices on receipt. Grace revocation pauses at the signed effective time.</strong> Existing paid deposits always settle. Admin chooses mode and grace days per operator.</p>
 <ul><li>A cloud outage alone is not revocation.</li>
 <li>Revocation never traps or reprices existing paid deposits; they still settle.</li>
 <li>Every revocation is audited and bumps the licence epoch.</li></ul>

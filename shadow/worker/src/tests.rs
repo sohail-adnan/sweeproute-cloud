@@ -226,3 +226,12 @@ fn test_c27_worker_native_libraries_and_no_merchant_code() {
         assert!(source.contains(route_path), "route {route_path} missing");
     }
 }
+
+#[test]
+fn test_c25_licence_upsert_placeholder_count_matches_columns() {
+    let handlers = include_str!("handlers.rs");
+    assert!(
+        handlers.contains("VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
+        "licence_state upsert lists 8 columns and binds 8 values"
+    );
+}

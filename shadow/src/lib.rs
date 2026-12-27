@@ -319,11 +319,15 @@ pub enum LicenceState {
     Grace,
     ExpiredPausedNew,
     RevokedPausedNew,
+    RevocationGrace,
 }
 
 impl LicenceState {
     pub fn can_create_new_invoice(self) -> bool {
-        self == LicenceState::Active || self == LicenceState::Grace
+        matches!(
+            self,
+            LicenceState::Active | LicenceState::Grace | LicenceState::RevocationGrace
+        )
     }
     pub fn can_settle_existing(self) -> bool {
         true
@@ -338,12 +342,31 @@ pub struct Licence {
     pub expires_at: u64,
     pub grace_secs: u64,
     pub revoked_at: Option<u64>,
+    #[serde(default = "default_revocation_mode")]
+    pub revocation_mode: String,
+    #[serde(default)]
+    pub revocation_grace_days: u32,
+    #[serde(default)]
+    pub revocation_effective_at: u64,
+}
+
+fn default_revocation_mode() -> String {
+    "immediate".into()
 }
 
 impl Licence {
     pub fn state_at(&self, now: u64) -> LicenceState {
-        if self.revoked_at.is_some_and(|at| now >= at) {
-            return LicenceState::RevokedPausedNew;
+        if let Some(at) = self.revoked_at {
+            if self.revocation_mode == "grace" {
+                return if now < self.revocation_effective_at {
+                    LicenceState::RevocationGrace
+                } else {
+                    LicenceState::RevokedPausedNew
+                };
+            }
+            if now >= at {
+                return LicenceState::RevokedPausedNew;
+            }
         }
         if now <= self.expires_at {
             LicenceState::Active
@@ -355,53 +378,8 @@ impl Licence {
     }
 }
 
-/// Signed config envelope. Canonical bytes are the deterministic
-/// JSON of the licence plus the fee policy; the signature is made
-/// by an external signer (offline or managed key service) and only
-/// verified here against the pinned platform public key. No signing
-/// key is stored in this crate or its database.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SignedConfig {
-    pub licence: Licence,
-    pub policy: FeePolicy,
-    #[cfg(feature = "mod-fee-policy")]
-    pub fee_schedule: fee::FeeSchedule,
-    pub signature_hex: String,
-}
-
-impl SignedConfig {
-    pub fn canonical_bytes(&self) -> Vec<u8> {
-        #[cfg(feature = "mod-fee-policy")]
-        let value = serde_json::json!({
-            "licence": self.licence,
-            "policy": self.policy,
-            "feeSchedule": self.fee_schedule,
-        });
-        #[cfg(not(feature = "mod-fee-policy"))]
-        let value = serde_json::json!({
-            "licence": self.licence,
-            "policy": self.policy,
-        });
-        serde_json::to_vec(&value).unwrap_or_default()
-    }
-
-    #[cfg(feature = "mod-signed-config")]
-    pub fn verify(&self, platform_public_key: &[u8; 32], last_epoch: u64) -> Result<()> {
-        use ed25519_dalek::{Signature, VerifyingKey};
-        if self.licence.epoch < last_epoch {
-            return Err(ShadowError::Invalid("config epoch rollback refused".into()));
-        }
-        let key = VerifyingKey::from_bytes(platform_public_key)
-            .map_err(|_| ShadowError::Invalid("bad platform public key".into()))?;
-        let sig_bytes = hex::decode(&self.signature_hex)
-            .map_err(|_| ShadowError::Invalid("bad signature encoding".into()))?;
-        let signature = Signature::from_slice(&sig_bytes)
-            .map_err(|_| ShadowError::Invalid("bad signature length".into()))?;
-        key.verify_strict(&self.canonical_bytes(), &signature)
-            .map_err(|_| ShadowError::Forbidden("config signature verification failed".into()))
-    }
-}
+pub mod wire;
+pub use wire::{SignedConfig, WireFeePolicy, WireFeeTerms, WireMerchantOverride, WireVolumeTier};
 
 /// Operator-side cached signed config. During a cloud outage the
 /// operator enforces fees and licence locally from this cache:
@@ -421,15 +399,38 @@ impl CachedConfig {
         merchant_id: Option<&str>,
         weekly_settled_volume_usd_micros: u64,
     ) -> Result<fee::ResolvedFee> {
-        if !self.config.licence.state_at(now).can_create_new_invoice() {
+        if !self.config.licence_state_at(now).can_create_new_invoice() {
             return Err(ShadowError::Forbidden(
                 "licence pauses new invoices; existing deposits still settle".into(),
             ));
         }
-        Ok(self
-            .config
-            .fee_schedule
-            .resolve(merchant_id, weekly_settled_volume_usd_micros))
+        let core = self.config.to_core()?;
+        let r = sweeproute_core::signedconfig::resolve_fee_terms(
+            &core.fee_policy,
+            weekly_settled_volume_usd_micros,
+            merchant_id,
+        );
+        use sweeproute_core::signedconfig::FeeSource as CoreSource;
+        Ok(fee::ResolvedFee {
+            epoch: self.config.epoch,
+            platform: fee::PlatformFee {
+                flat_fee_usd_micros: r.flat_micros,
+                platform_fee_bps: r.platform_bps,
+            },
+            operator_markup_bps: r.operator_markup_bps,
+            source: match r.source {
+                CoreSource::Default => fee::FeeSource::Default,
+                CoreSource::VolumeTier => fee::FeeSource::WeeklyTier,
+                CoreSource::OperatorOverride => fee::FeeSource::OperatorOverride,
+                CoreSource::MerchantOverride => fee::FeeSource::MerchantOverride,
+            },
+            tier: core
+                .fee_policy
+                .tiers
+                .iter()
+                .filter(|t| weekly_settled_volume_usd_micros >= t.min_weekly_volume_usd_micros)
+                .count() as u8,
+        })
     }
 }
 
@@ -610,11 +611,42 @@ impl Store {
     }
 
     pub fn revoke_licence(&mut self, operator_id: &str, at: u64) -> Result<()> {
+        self.revoke_licence_mode(operator_id, at, "immediate", 0)
+    }
+    pub fn revoke_licence_mode(
+        &mut self,
+        operator_id: &str,
+        at: u64,
+        mode: &str,
+        grace_days: u32,
+    ) -> Result<()> {
+        if mode != "immediate" && mode != "grace" {
+            return Err(ShadowError::Invalid(
+                "revocation mode must be immediate or grace".into(),
+            ));
+        }
+        if grace_days > 90 {
+            return Err(ShadowError::Invalid(
+                "revocation grace exceeds 90 days".into(),
+            ));
+        }
+        if mode == "grace" && grace_days == 0 {
+            return Err(ShadowError::Invalid(
+                "grace revocation needs at least 1 grace day".into(),
+            ));
+        }
         let licence = self
             .licences
             .get_mut(operator_id)
             .ok_or_else(|| ShadowError::NotFound(format!("licence {operator_id}")))?;
         licence.revoked_at = Some(at);
+        licence.revocation_mode = mode.into();
+        licence.revocation_grace_days = if mode == "grace" { grace_days } else { 0 };
+        licence.revocation_effective_at = if mode == "grace" {
+            at.saturating_add(u64::from(grace_days) * 86_400)
+        } else {
+            at
+        };
         licence.epoch += 1;
         Ok(())
     }
@@ -706,10 +738,10 @@ pub const ADMIN_HTML: &str = include_str!("admin.html");
 pub mod fee;
 #[cfg(feature = "mod-gateway")]
 pub mod gateway;
-#[cfg(feature = "mod-reconciliation")]
-pub mod reconciliation;
 #[cfg(feature = "mod-module-registry")]
 pub mod module_registry;
+#[cfg(feature = "mod-reconciliation")]
+pub mod reconciliation;
 
 #[cfg(test)]
 mod tests;

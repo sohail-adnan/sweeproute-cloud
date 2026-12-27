@@ -60,7 +60,7 @@ check("routes" not in w_active and "custom_domain" not in w_active, "shadow wran
 check("[triggers]" not in w_active and "crons" not in w_active, "shadow wrangler must have no cron")
 
 admin = (ROOT / "shadow/src/admin.html").read_text()
-for needle in ["Sweep fee", "Licence", "Revocation: immediate, not grace", "grace",
+for needle in ["Sweep fee", "Licence", "Revocation: immediate or grace", "grace",
                "Existing paid deposits settle in every licence state",
                "No token is stored in this page", "prefers-color-scheme:dark",
                "color-scheme:light dark", "@media(min-width:760px)",

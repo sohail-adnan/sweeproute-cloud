@@ -229,12 +229,18 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         .ok()
         .map(|v| v.to_string());
     let public_key = platform_public_key(configured.as_deref())?;
+    let pinned_key_id = env
+        .var("PLATFORM_KEY_ID")
+        .ok()
+        .map(|v| v.to_string())
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| err(503, "platform key id not configured"))?;
     let latest = db(env)?
         .prepare(
             "SELECT epoch FROM signed_config_versions WHERE operator_id = ?1 \
              ORDER BY epoch DESC LIMIT 1",
         )
-        .bind(&[config.licence.operator_id.clone().into()])
+        .bind(&[config.operator_id.clone().into()])
         .map_err(storage_err)?
         .first::<serde_json::Value>(None)
         .await
@@ -243,25 +249,17 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         .as_ref()
         .and_then(|v| v.get("epoch"))
         .and_then(serde_json::Value::as_u64);
-    if last_epoch.is_some_and(|last| config.licence.epoch <= last) {
+    if last_epoch.is_some_and(|last| config.epoch <= last) {
         return Err(err(409, "config epoch must increase"));
     }
     let last_epoch = last_epoch.unwrap_or(0);
     config
-        .verify(&public_key, last_epoch)
+        .verify(pinned_key_id.trim(), &public_key, last_epoch)
         .map_err(|_| err(403, "config signature verification failed"))?;
-    config
-        .policy
-        .validate()
-        .map_err(|_| err(400, "fee policy invalid"))?;
-    #[cfg(feature = "mod-fee-policy")]
-    config
-        .fee_schedule
-        .validate()
-        .map_err(|_| err(400, "fee schedule invalid"))?;
+    // Core verify_config above validates the signed fee policy.
     let operator = db(env)?
         .prepare("SELECT id FROM operators WHERE id = ?1")
-        .bind(&[config.licence.operator_id.clone().into()])
+        .bind(&[config.operator_id.clone().into()])
         .map_err(storage_err)?
         .first::<serde_json::Value>(None)
         .await
@@ -278,30 +276,29 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
              VALUES (?1, ?2, ?3, ?4)",
         )
         .bind(&[
-            config.licence.operator_id.clone().into(),
-            (config.licence.epoch as f64).into(),
+            config.operator_id.clone().into(),
+            (config.epoch as f64).into(),
             config_json.into(),
             config.signature_hex.clone().into(),
         ])
         .map_err(storage_err)?;
     let upsert_licence = database
         .prepare(
-            "INSERT INTO licence_state (operator_id, epoch, expires_at, grace_secs, revoked_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
+            "INSERT INTO licence_state (operator_id, epoch, expires_at, grace_secs, revoked_at, revocation_mode, revocation_grace_days, revocation_effective_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT (operator_id) DO UPDATE SET epoch = excluded.epoch, \
                expires_at = excluded.expires_at, grace_secs = excluded.grace_secs, \
-               revoked_at = excluded.revoked_at",
+               revoked_at = excluded.revoked_at, revocation_mode = excluded.revocation_mode, revocation_grace_days = excluded.revocation_grace_days, revocation_effective_at = excluded.revocation_effective_at",
         )
         .bind(&[
-            config.licence.operator_id.clone().into(),
-            (config.licence.epoch as f64).into(),
-            (config.licence.expires_at as f64).into(),
-            (config.licence.grace_secs as f64).into(),
-            config
-                .licence
-                .revoked_at
-                .map(|at| (at as f64).into())
-                .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+            config.operator_id.clone().into(),
+            (config.epoch as f64).into(),
+            (config.expires_at as f64).into(),
+            (config.grace_secs as f64).into(),
+            if config.revoked_at == 0 { worker::wasm_bindgen::JsValue::NULL } else { (config.revoked_at as f64).into() },
+            config.revocation_mode.clone().into(),
+            (config.revocation_grace_days as f64).into(),
+            (config.revocation_effective_at as f64).into(),
         ])
         .map_err(storage_err)?;
     let audit = audit_stmt(
@@ -309,7 +306,7 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         "signed-config.publish",
         format!(
             "operator {} epoch {}",
-            config.licence.operator_id, config.licence.epoch
+            config.operator_id, config.epoch
         ),
     )?;
     database
@@ -320,8 +317,8 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         201,
         &serde_json::json!({
             "status": "published",
-            "operatorId": config.licence.operator_id,
-            "epoch": config.licence.epoch,
+            "operatorId": config.operator_id,
+            "epoch": config.epoch,
         }),
     )
     .map_err(storage_err)
@@ -333,15 +330,32 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
 pub(crate) struct RevokeLicence {
     operator_id: String,
     revoked_at: u64,
+    #[serde(default = "default_revocation_mode")]
+    revocation_mode: String,
+    #[serde(default)]
+    revocation_grace_days: u32,
 }
+fn default_revocation_mode() -> String { "immediate".into() }
 
 #[cfg(feature = "mod-signed-config")]
 pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response> {
     let request: RevokeLicence = parse_body(body)?;
-    // Records the revocation state and bumps the epoch. The next
-    // externally signed config carries it to the operator, where
-    // it pauses new invoices immediately; existing paid deposits
-    // still settle. A cloud outage alone is never revocation.
+    // Records revocation state and bumps epoch. Next externally
+    // signed config carries immediate or grace mode to operator:
+    // immediate pauses new invoices on receipt, grace pauses at
+    // effective time; existing deposits always settle.
+    if request.revocation_mode != "immediate" && request.revocation_mode != "grace" {
+        return Err(err(400, "revocationMode must be immediate or grace"));
+    }
+    if request.revocation_grace_days > 90 {
+        return Err(err(400, "revocation grace exceeds 90 days"));
+    }
+    if request.revocation_mode == "grace" && request.revocation_grace_days == 0 {
+        return Err(err(400, "grace revocation needs at least 1 grace day"));
+    }
+    let effective_at = if request.revocation_mode == "grace" {
+        request.revoked_at.saturating_add(u64::from(request.revocation_grace_days) * 86_400)
+    } else { request.revoked_at };
     let database = db(env)?;
     let existing = database
         .prepare("SELECT operator_id FROM licence_state WHERE operator_id = ?1")
@@ -355,12 +369,15 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
     }
     let update = database
         .prepare(
-            "UPDATE licence_state SET revoked_at = ?2, epoch = epoch + 1 \
+            "UPDATE licence_state SET revoked_at = ?2, revocation_mode = ?3, revocation_grace_days = ?4, revocation_effective_at = ?5, epoch = epoch + 1 \
              WHERE operator_id = ?1",
         )
         .bind(&[
             request.operator_id.clone().into(),
             (request.revoked_at as f64).into(),
+            request.revocation_mode.clone().into(),
+            (request.revocation_grace_days as f64).into(),
+            (effective_at as f64).into(),
         ])
         .map_err(storage_err)?;
     let audit = audit_stmt(
@@ -376,6 +393,8 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
         "status": "revoked",
         "operatorId": request.operator_id,
         "revokedAt": request.revoked_at,
+        "revocationMode": request.revocation_mode,
+        "revocationEffectiveAt": effective_at,
     }))
 }
 
