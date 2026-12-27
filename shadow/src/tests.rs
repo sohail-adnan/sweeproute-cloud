@@ -40,6 +40,16 @@ fn test_c25_shadow_proof_workflow_uses_exact_tombstone_methods() {
 }
 
 #[test]
+fn test_c25_shadow_deploy_smoke_retries_admin_secret_propagation() {
+    // Regression run 52095978874: health 200 and merchant 410 passed,
+    // admin returned 503 seconds after secret put, then 401 once the
+    // secret propagated. Smoke must retry admin until 401.
+    let workflow = include_str!("../../.github/workflows/shadow-deploy.yml");
+    assert!(workflow.contains("admin no credential retry"));
+    assert!(workflow.contains("seq 1 12"));
+}
+
+#[test]
 fn test_c25_shadow_has_no_merchant_surface_or_credential_columns() {
     for module in MODULES {
         for forbidden in ["merchant", "invoice", "watcher", "sweep", "webhook"] {

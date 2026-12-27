@@ -134,7 +134,13 @@ jobs:
           merchant=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SHADOW_URL/v1/invoices" -H 'content-type: application/json' -d '{}')
           echo "merchant POST /v1/invoices=$merchant"
           test "$merchant" = "410"
-          admin=$(curl -s -o /dev/null -w '%{http_code}' "$SHADOW_URL/admin/operators")
+          admin=""
+          for i in $(seq 1 12); do
+            admin=$(curl -s -o /dev/null -w '%{http_code}' "$SHADOW_URL/admin/operators" || true)
+            echo "admin no credential retry $i=$admin"
+            if [ "$admin" = "401" ]; then break; fi
+            sleep 5
+          done
           echo "admin no credential=$admin"
           test "$admin" = "401"
           echo "OK: shadow smoke pass at $SHADOW_URL"
