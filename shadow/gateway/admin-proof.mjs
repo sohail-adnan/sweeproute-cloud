@@ -37,9 +37,9 @@ for (const c of cases) {
     const text = document.body.innerText;
     return {
       title: document.title,
-      panels: ['Sweep fee', 'Licence', 'Revocation: immediate, not grace', 'Operators and scoped keys']
+      panels: ['Sweep fee', 'Licence', 'Revocation: immediate or grace', 'Operators and scoped keys']
         .map(p => ({ panel: p, present: text.includes(p) })),
-      graceText: text.includes('Grace applies only to ordinary licence expiry'),
+      graceText: text.includes('Grace revocation pauses at the signed effective time'),
       settleText: text.includes('Existing paid deposits settle in every licence state'),
       noTokenText: text.includes('No token is stored in this page'),
       horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
