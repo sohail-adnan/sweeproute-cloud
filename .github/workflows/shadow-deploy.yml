@@ -26,7 +26,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  guard:
+    name: guard (main + exact confirmation, fail closed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless main and exact confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$CONFIRM" = "deploy-shadow-testnet"
   deploy-shadow:
+    needs: [guard]
     name: deploy shadow Worker (testnet, gated)
     if: github.ref == 'refs/heads/main' && inputs.confirm == 'deploy-shadow-testnet'
     runs-on: ubuntu-latest
