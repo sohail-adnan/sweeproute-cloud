@@ -205,6 +205,8 @@ class TestRelayerMultichain(unittest.TestCase):
                 return hex(0)
             if method == "eth_chainId":
                 return hex(chain_id)
+            if method == "eth_getTransactionReceipt":
+                return None
             if method == "eth_getTransactionByHash":
                 return {"hash": params[0], "blockNumber": None}
             if method == "eth_sendRawTransaction":
@@ -250,6 +252,8 @@ class TestRelayerMultichain(unittest.TestCase):
                 return hex(0)
             if method == "eth_chainId":
                 return hex(chain_id)
+            if method == "eth_getTransactionReceipt":
+                return None
             if method == "eth_getTransactionByHash":
                 return {"hash": params[0], "blockNumber": None}
             if method == "eth_sendRawTransaction":
@@ -294,6 +298,8 @@ class TestRelayerMultichain(unittest.TestCase):
                 return hex(10**18)
             if method == "eth_getTransactionCount":
                 return hex(pending() if callable(pending) else pending)
+            if method == "eth_getTransactionReceipt":
+                return None
             if method == "eth_getTransactionByHash":
                 return tx_by_hash(params[0]) if callable(tx_by_hash) else tx_by_hash
             if method == "eth_sendRawTransaction":
@@ -328,17 +334,43 @@ class TestRelayerMultichain(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self._nonce_of(rel_b, "k-signer-b"), 0)
 
-    def test_nonce_resyncs_when_stored_tx_never_landed(self):
+    def test_resync_does_not_hand_dropped_nonce_to_different_payload(self):
+        # RPC cannot see stored tx: it may be dropped OR still live in
+        # another mempool. A new key must not race it at the same nonce;
+        # only replay of the original key (identical raw tx) may fill it.
         data = _sample_calldata()
         payload = {"chainId": 84532, "to": BASE_FACTORY, "value": "0", "data": data}
+        other = {"chainId": 84532, "to": BASE_FACTORY, "value": "0",
+                 "data": _sample_calldata(2)}
         rel = self._make_relayer()
         send = lambda raw: "0x" + relayer.keccak256(bytes.fromhex(raw[2:])).hex()
         rel.rpc_call = self._fake_rpc(3, tx_by_hash=None, send_result=send)
         code, _ = rel.submit(payload, "k-dropped")
         self.assertEqual((code, self._nonce_of(rel, "k-dropped")), (200, 3))
-        # Chain still at 3 and stored tx unknown on chain: reuse 3, no gap.
-        code, _ = rel.submit(payload, "k-after-drop")
-        self.assertEqual((code, self._nonce_of(rel, "k-after-drop")), (200, 3))
+        code, obj = rel.submit(other, "k-after-drop")
+        self.assertEqual(code, 503)
+        self.assertIn("nonce gap unresolved", obj["error"])
+        self.assertIsNone(rel.db.execute(
+            "SELECT 1 FROM submissions WHERE idem_key='k-after-drop'").fetchone())
+        # Original key replay rebroadcasts identical raw tx and succeeds.
+        code, _ = rel.submit(payload, "k-dropped")
+        self.assertEqual(code, 200)
+
+    def test_replay_of_superseded_key_returns_terminal_not_retry_loop(self):
+        data = _sample_calldata()
+        payload = {"chainId": 84532, "to": BASE_FACTORY, "value": "0", "data": data}
+        rel = self._make_relayer()
+        send = lambda raw: "0x" + relayer.keccak256(bytes.fromhex(raw[2:])).hex()
+        rel.rpc_call = self._fake_rpc(3, send_result=send)
+        code, _ = rel.submit(payload, "k-superseded")
+        self.assertEqual(code, 200)
+        # Nonce consumed by a replacement: replay is terminal 410, not 502.
+        def nonce_too_low(raw):
+            raise RuntimeError("nonce too low")
+        rel.rpc_call = self._fake_rpc(4, send_result=nonce_too_low)
+        code, obj = rel.submit(payload, "k-superseded")
+        self.assertEqual(code, 410)
+        self.assertIn("superseded", obj["error"])
 
     def test_nonce_keeps_ahead_when_stored_tx_still_pending(self):
         data = _sample_calldata()

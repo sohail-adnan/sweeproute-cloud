@@ -15,9 +15,12 @@ Fail-closed rules (docs/RELAYER-TESTNET.md, cloud PR #73):
   (chain_id, signer_address): rows from a rotated/legacy signer never seed
   the current signer's nonce (2026-12-27 stale-nonce gap). When the stored
   nonce is ahead of eth_getTransactionCount(pending) and that stored tx is
-  unknown on chain, the nonce resyncs to the chain value instead of
-  leaving a permanent gap; a stored tx the chain can still see keeps the
-  store ahead. Reusing the nonce also invalidates any dropped gap tx.
+  unknown on chain, it may be dropped or still live in another mempool, so
+  a new key is refused 503 (nonce gap unresolved) rather than racing a
+  different payload at the same nonce; only replay of the original key
+  rebroadcasts the identical raw tx to fill the gap. Replay whose nonce
+  was consumed by a replacement is terminal 410 (superseded), never a
+  502 retry loop.
 - Gas capped; testnet only. Secrets come from env (Coolify vault) only and
   are never logged. Health returns no address/balance detail.
 """
@@ -43,6 +46,10 @@ MAX_FEE_WEI = int(os.environ.get("MAX_FEE_GWEI", "2")) * 10**9
 # Permanent explicit outbound identity (C22.E4): public RPC edge filters
 # reject the Python default user agent with HTTP 403.
 USER_AGENT = "sweeproute-relayer/1.0"
+
+
+class TxSuperseded(Exception):
+    """Nonce consumed by another tx; this raw tx can never mine."""
 
 # --- Keccak-256 (pure python; hashlib.sha3_256 is NIST SHA-3, not Keccak) ---
 _RC = [0x0000000000000001,0x0000000000008082,0x800000000000808A,0x8000000080008000,
@@ -259,7 +266,10 @@ class Relayer:
                 if replay_chain not in self.chains: return 502, {"error":"stored chain not enabled; retry after config restore"}
                 receipt = self.rpc_call(replay_chain, "eth_getTransactionReceipt", [row[2]])
                 if receipt is None:
-                    self._broadcast(replay_chain, row[1], row[2])  # identical raw tx; same nonce/hash
+                    try:
+                        self._broadcast(replay_chain, row[1], row[2])  # identical raw tx; same nonce/hash
+                    except TxSuperseded:
+                        return 410, {"error": "tx superseded; nonce consumed, use a new Idempotency-Key"}
                 return 200, {"txHash": row[2]}
             # Pre-broadcast checks; failures here insert nothing (4xx/5xx per class).
             try:
@@ -291,6 +301,8 @@ class Relayer:
                 return 502, {"error": "rpc chainId mismatch; nothing broadcast, retry same key"}
             pending = int(self.rpc_call(chain_id, "eth_getTransactionCount", [self.address, "pending"]), 16)
             nonce = self._next_nonce(chain_id, pending)
+            if nonce is None:
+                return 503, {"error": "nonce gap unresolved; replay the original Idempotency-Key first"}
             if chain_id == BSC_TESTNET_CHAIN_ID:
                 raw, tx_hash = build_signed_legacy_tx(self.priv, nonce, gas_price, gas,
                                                       factory, bytes.fromhex(data[2:]), chain_id)
@@ -302,7 +314,10 @@ class Relayer:
                 "INSERT INTO submissions (idem_key, payload_hash, nonce, raw_tx, tx_hash, created, chain_id, signer_address) VALUES (?,?,?,?,?,?,?,?)",
                 (idem_key, payload_hash, nonce, "0x"+raw.hex(), tx_hash, int(time.time()), chain_id, self.address))
             self.db.commit()
-            self._broadcast(chain_id, "0x"+raw.hex(), tx_hash)
+            try:
+                self._broadcast(chain_id, "0x"+raw.hex(), tx_hash)
+            except TxSuperseded:
+                return 410, {"error": "tx superseded; nonce consumed, use a new Idempotency-Key"}
             return 200, {"txHash": tx_hash}
 
     def _next_nonce(self, chain_id, pending):
@@ -314,11 +329,12 @@ class Relayer:
             return pending
         if row[0] + 1 == pending:
             return pending
-        # Store ahead of chain: only trust it while that tx is visible
-        # on chain (pending or mined). Unknown tx = dropped / nonce gap:
-        # resync to chain; reusing the nonce invalidates the gap tx.
+        # Store ahead of chain: visible tx keeps store ahead. Unknown tx
+        # may be dropped or live in another mempool; handing its nonce to
+        # a different payload races it and strands the loser. Refuse new
+        # keys (None -> 503); original-key replay fills the gap safely.
         seen = self.rpc_call(chain_id, "eth_getTransactionByHash", [row[1]])
-        return row[0] + 1 if seen is not None else pending
+        return row[0] + 1 if seen is not None else None
 
     def _broadcast(self, chain_id, raw_tx, expected_hash=None):
         try:
@@ -330,6 +346,10 @@ class Relayer:
         except Exception as exc:
             msg = str(exc).lower()
             if "already known" in msg or "already imported" in msg: return
+            if ("nonce too low" in msg or "nonce already used" in msg
+                    or "replacement fee too low" in msg
+                    or "replacement transaction underpriced" in msg):
+                raise TxSuperseded(msg) from exc
             # Ambiguous after possible broadcast -> caller sees 502 (unknown),
             # replay with same key rebroadcasts the identical raw tx.
             raise
