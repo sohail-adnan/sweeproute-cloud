@@ -12,6 +12,11 @@ servers:
     description: Shadow hostname placeholder. Never the live custom domain.
 security: []
 paths:
+  /:
+    get:
+      operationId: rootHealth
+      summary: Public health only
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /health:
     get:
       operationId: health
