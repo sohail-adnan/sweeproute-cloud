@@ -76,6 +76,18 @@
 - The release binary is a size proxy only, not a Worker bundle.
 - It does not measure a real Worker bundle yet: the shadow Worker adapter now exists under `shadow/worker/`, but no measured Worker bundle is recorded. Worker bundle bytes stay null with status `unknown`, and the harness never invents a bundle size.
 
+
+## Signed heartbeat reconciliation (EXT-03, C28)
+
+- Behind the `mod-reconciliation` flag, an operator heartbeat can be signed with Ed25519 and verified here before any state changes.
+- The signed heartbeat reports a block window, settled count, and platform and operator collector units for one chain.
+- Reported volume is checked against chain events only: SweepExecuted and Transfer events to the platform and operator collectors inside the window.
+- Cloud invoice rows are never used, and none exist in this control plane.
+- Transfer legs of a counted sweep transaction are skipped, so one sweep is never counted twice.
+- A count difference, or an amount difference beyond tolerance, raises a recorded mismatch alert with signed deltas.
+- Catch-up replay is deduplicated on heartbeat sequence and on transaction hash plus log index, so nothing applies twice after an outage.
+- Chain events enter as fixtures in this slice; the RPC or indexer adapter, and D1 persistence, are later Worker adapter work.
+- State is in-memory only, the schema is unchanged, and nothing here is deployed.
 ## Module registry view (C25/C27 flags)
 
 - The module registry view lists each entry in `MODULES` with its name, feature flag, whether it is compiled in from `compiled_in`, and its route and table counts.

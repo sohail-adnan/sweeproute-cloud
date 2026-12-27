@@ -119,6 +119,14 @@
       "maxBodyBytes": 65536
     },
     {
+      "method": "POST",
+      "path": "/operator/heartbeat/reconcile",
+      "caller": "operator-container",
+      "scope": "heartbeat-write",
+      "rateLimitPerMinute": 120,
+      "maxBodyBytes": 262144
+    },
+    {
       "method": "GET",
       "path": "/admin/operators",
       "caller": "admin",
