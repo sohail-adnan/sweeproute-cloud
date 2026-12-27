@@ -15,7 +15,7 @@ same as clause weakening.
 
 ## Pinned revision (C13.R1)
 
-- Shared core pin: `ed8ff9cf2060b2e491ac1adf41b412d7008647bf`
+- Shared core pin: `93b3fd824fae051dcf7ff8d5a2d660b9bf984011`
   (`sweeproute-shared-core` alias in workspace `Cargo.toml`, exact rev).
 - Node must pin the identical revision. Core `main` moving ahead does
   not move the pin: bumps happen in one coordinated node+cloud train
