@@ -131,6 +131,11 @@ fn test_c25_worker_wrangler_shadow_env_no_deploy_surface() {
     assert!(wrangler.contains("database_name = \"sweeproute-shadow\""));
     assert!(wrangler.contains("migrations_dir = \"migrations\""));
     assert!(wrangler.contains("worker/build/worker/shim.mjs"));
+    // Deploy workflow runs wrangler from repo root with --config
+    // shadow/wrangler.toml, so the build command must find the worker
+    // crate from either repo root or shadow/ (run 52092787201 failed
+    // with "can't cd to worker" from repo root).
+    assert!(wrangler.contains("cd shadow/worker"));
     let lower = wrangler.to_lowercase();
     for forbidden in [
         "crons",
