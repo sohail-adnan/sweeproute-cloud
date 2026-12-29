@@ -69,6 +69,11 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/operators/keys:
+    get:
+      operationId: adminListOperatorKeys
+      summary: Operator keys metadata only, admin view. No key hash is returned.
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
     post:
       operationId: adminIssueOperatorKey
       summary: Issue scoped key. Secret shown once to admin, hash only stored.
