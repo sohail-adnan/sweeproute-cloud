@@ -3,6 +3,7 @@ resolver = "2"
 exclude = ["shadow"]
 members = [
     "crates/core",
+    "crates/edge",
     "crates/sweep",
     "crates/fee-terms",
     "adapters/cloudflare-worker",

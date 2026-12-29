@@ -1,0 +1,10 @@
+[package]
+name = "sweeproute-edge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+license = "LicenseRef-Proprietary"
+description = "Tiny edge helpers (bearer parsing, environment flags) shared by the live cloud core and the shadow core, which are deliberately separate workspaces. One home, so the two workers can never drift (hand-rolled list rows 13 and 49)."
+
+[dependencies]

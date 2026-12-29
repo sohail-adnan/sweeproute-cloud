@@ -113,10 +113,7 @@ pub fn module_env_var(module: &str) -> String {
 /// leaves the compiled state untouched, and no value can enable
 /// a module that was not compiled in.
 pub fn runtime_disabled(value: Option<&str>) -> bool {
-    matches!(
-        value.map(str::trim),
-        Some(v) if v.eq_ignore_ascii_case("false") || v == "0"
-    )
+    !sweeproute_cloud_shadow::edge::env_flag_allows(value)
 }
 
 /// Decision taken before any authentication or database access.
@@ -186,10 +183,7 @@ pub fn tour_no_auth(shadow_env: Option<&str>, flag: Option<&str>) -> bool {
 }
 
 pub fn bearer_token(header: Option<&str>) -> Option<&str> {
-    header
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    sweeproute_cloud_shadow::edge::parse_bearer(header)
 }
 
 /// Stored operator key row joined with its operator status.

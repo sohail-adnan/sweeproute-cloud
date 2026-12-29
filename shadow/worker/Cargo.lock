@@ -1589,6 +1589,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "sweeproute-core",
+ "sweeproute-edge",
  "thiserror 2.0.24",
 ]
 
@@ -1623,6 +1624,10 @@ dependencies = [
  "tiny-keccak",
  "url",
 ]
+
+[[package]]
+name = "sweeproute-edge"
+version = "0.1.0"
 
 [[package]]
 name = "syn"

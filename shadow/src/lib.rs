@@ -741,6 +741,7 @@ pub mod reconciliation;
 #[cfg(feature = "mod-search")]
 pub mod search;
 pub mod security_headers;
+pub use sweeproute_edge as edge;
 
 #[cfg(test)]
 mod tests;
