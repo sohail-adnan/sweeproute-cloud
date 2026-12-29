@@ -150,3 +150,56 @@ pub(crate) async fn list_heartbeats(env: &Env) -> ApiResult<Response> {
     .await?;
     ok(&serde_json::json!({ "heartbeats": rows }))
 }
+
+// ------------------------------------------------------------ operator keys
+
+/// Stored key row as D1 returns it: scopes are still the stored
+/// JSON string and the key hash column is never selected.
+#[cfg(feature = "mod-keys")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredKeyRow {
+    id: String,
+    operator_id: String,
+    operator_name: String,
+    scopes: String,
+    revoked: i64,
+}
+
+/// Key row as the admin panel sees it: scopes parsed back into a
+/// JSON value, and no hash field exists on this shape at all.
+#[cfg(feature = "mod-keys")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeyListRow {
+    id: String,
+    operator_id: String,
+    operator_name: String,
+    scopes: serde_json::Value,
+    revoked: i64,
+}
+
+#[cfg(feature = "mod-keys")]
+pub(crate) async fn list_keys(env: &Env) -> ApiResult<Response> {
+    let stored = list_rows::<StoredKeyRow>(
+        env,
+        "SELECT k.id AS id, k.operator_id AS operator_id, \
+                o.name AS operator_name, k.scopes AS scopes, k.revoked AS revoked \
+         FROM operator_keys k JOIN operators o ON o.id = k.operator_id \
+         ORDER BY k.operator_id, k.id LIMIT 100",
+    )
+    .await?;
+    let mut rows = Vec::with_capacity(stored.len());
+    for row in stored {
+        let scopes = serde_json::from_str(&row.scopes)
+            .map_err(|_| err(500, "stored key scopes are invalid"))?;
+        rows.push(KeyListRow {
+            id: row.id,
+            operator_id: row.operator_id,
+            operator_name: row.operator_name,
+            scopes,
+            revoked: row.revoked,
+        });
+    }
+    ok(&serde_json::json!({ "keys": rows }))
+}

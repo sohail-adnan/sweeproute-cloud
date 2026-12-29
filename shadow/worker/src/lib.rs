@@ -489,6 +489,8 @@ async fn dispatch(
         #[cfg(feature = "mod-operators")]
         ("POST", "/admin/operators") => create_operator(body, env, actor).await,
         #[cfg(feature = "mod-keys")]
+        ("GET", "/admin/operators/keys") => list_keys(env).await,
+        #[cfg(feature = "mod-keys")]
         ("POST", "/admin/operators/keys") => issue_key(body, env, actor).await,
         #[cfg(feature = "mod-keys")]
         ("DELETE", "/admin/operators/keys") => revoke_key(body, env, actor).await,

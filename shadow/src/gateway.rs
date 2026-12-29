@@ -113,6 +113,14 @@ pub const GATEWAY_RULES: &[GatewayRule] = &[
         max_body_bytes: 16_384,
     },
     GatewayRule {
+        method: "GET",
+        path: "/admin/operators/keys",
+        caller: Caller::Admin,
+        scope: None,
+        rate_limit_per_minute: 60,
+        max_body_bytes: 0,
+    },
+    GatewayRule {
         method: "POST",
         path: "/admin/operators/keys",
         caller: Caller::Admin,

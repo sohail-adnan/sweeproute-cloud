@@ -74,6 +74,10 @@ fn test_c27_worker_body_limit_and_caller_scope() {
         Some((CallerKind::Admin, None))
     );
     assert_eq!(
+        required_caller("GET", "/admin/operators/keys"),
+        Some((CallerKind::Admin, None))
+    );
+    assert_eq!(
         required_caller("GET", "/admin/heartbeats"),
         Some((CallerKind::Admin, None))
     );

@@ -66,6 +66,7 @@ pub const MODULES: &[Module] = &[
         name: "keys",
         feature: "mod-keys",
         routes: &[
+            ("GET", "/admin/operators/keys"),
             ("POST", "/admin/operators/keys"),
             ("DELETE", "/admin/operators/keys"),
         ],

@@ -151,6 +151,14 @@
       "maxBodyBytes": 16384
     },
     {
+      "method": "GET",
+      "path": "/admin/operators/keys",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
       "method": "POST",
       "path": "/admin/operators/keys",
       "caller": "admin",
