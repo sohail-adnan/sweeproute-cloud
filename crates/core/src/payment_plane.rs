@@ -77,41 +77,78 @@ pub fn sign_webhook_hmac(secret: &SecretString, timestamp: u64, body: &str) -> S
 pub const ERC20_TRANSFER_TOPIC: &str =
     "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
-pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
-    let h = s
-        .trim()
+/// Parse exactly 20 hex bytes into the primitive-types address
+/// type. (The crate's FromStr needs its std feature, whose
+/// getrandom chain does not build for wasm32-unknown-unknown;
+/// the hex decode is the hex crate's, the type is the library's.)
+fn parse_h160(clean_hex: &str) -> Option<primitive_types::H160> {
+    let bytes = hex::decode(clean_hex).ok()?;
+    if bytes.len() != 20 {
+        return None;
+    }
+    Some(primitive_types::H160::from_slice(&bytes))
+}
+
+/// The one lenient address check for RPC-returned values: a 0x
+/// prefix is required, then the H160 type decides (exactly 20
+/// bytes of hex, any case, no checksum rule).
+pub fn is_valid_evm_address(value: &str) -> bool {
+    let Some(digits) = strip_hex_prefix_strict(value) else {
+        return false;
+    };
+    parse_h160(digits).is_some()
+}
+
+fn strip_hex_prefix_strict(s: &str) -> Option<&str> {
+    s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))
+}
+
+fn strip_hex_prefix(s: &str) -> &str {
+    let trimmed = s.trim();
+    trimmed
         .strip_prefix("0x")
-        .or_else(|| s.trim().strip_prefix("0X"))
-        .unwrap_or(s.trim());
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed)
+}
+
+pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
+    let h = strip_hex_prefix(s);
     if h.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(h, 16).map_err(|e| format!("invalid hex u64 '{s}': {e}"))
+    let value = primitive_types::U256::from_str_radix(h, 16)
+        .map_err(|e| format!("invalid hex u64 '{s}': {e}"))?;
+    if value > primitive_types::U256::from(u64::MAX) {
+        return Err(format!("invalid hex u64 '{s}': overflows u64"));
+    }
+    Ok(value.as_u64())
 }
 
 pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
-    let h = s
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| s.trim().strip_prefix("0X"))
-        .unwrap_or(s.trim());
-    let trimmed = h.trim_start_matches('0');
-    if trimmed.is_empty() {
+    let h = strip_hex_prefix(s);
+    if h.trim_start_matches('0').is_empty() {
         return Ok(0);
     }
-    if trimmed.len() > 32 {
+    let value = primitive_types::U256::from_str_radix(h, 16)
+        .map_err(|e| format!("invalid hex u128 '{s}': {e}"))?;
+    if value > primitive_types::U256::from(u128::MAX) {
         return Err(format!("uint256 overflows u128: {s}"));
     }
-    u128::from_str_radix(trimmed, 16).map_err(|e| format!("invalid hex u128 '{s}': {e}"))
+    Ok(value.as_u128())
 }
 
 pub fn address_to_topic(addr_hex: &str) -> String {
-    let clean = addr_hex
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| addr_hex.trim().strip_prefix("0X"))
-        .unwrap_or(addr_hex.trim())
-        .to_lowercase();
+    let clean = strip_hex_prefix(addr_hex).to_lowercase();
+    // A valid address goes through the primitive-types H160
+    // type and its word conversion. The legacy left-pad remains
+    // only for inputs that are not valid addresses at all;
+    // production callers pass validated addresses.
+    if let Some(address) = parse_h160(&clean) {
+        return format!(
+            "0x{:064x}",
+            primitive_types::U256::from_big_endian(address.as_bytes())
+        );
+    }
     format!("0x{clean:0>64}")
 }
 
@@ -128,21 +165,19 @@ pub fn parse_erc20_transfer_fields(
     if !topic0.eq_ignore_ascii_case(ERC20_TRANSFER_TOPIC) {
         return None;
     }
-    let clean_t2 = topic2
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| topic2.trim().strip_prefix("0X"))?;
-    if clean_t2.len() != 64 {
-        return None;
-    }
-    let to_address = format!("0x{}", clean_t2[24..64].to_lowercase());
+    // The one shared bytes32 parser validates the topic and the
+    // transaction hash (the old hand slicing never checked the
+    // topic was hex at all). It also tolerates a bare 64-hex or
+    // 0X-prefixed value, which the hand checks rejected.
+    let topic2_bytes = crate::evm::parse_bytes32(topic2).ok()?;
+    let to_address = format!("0x{}", hex::encode(&topic2_bytes[12..]));
     let amount = parse_hex_u128(data_hex).ok()?;
     let log_index = parse_hex_u64(log_index_hex).ok()? as u32;
     let block_number = parse_hex_u64(block_number_hex).ok()?;
-    let tx_clean = tx_hash.trim().to_lowercase();
-    if tx_clean.len() != 66 || !tx_clean.starts_with("0x") {
+    if crate::evm::parse_bytes32(tx_hash).is_err() {
         return None;
     }
+    let tx_clean = tx_hash.trim().to_lowercase();
     Some(TransferLog {
         chain_id,
         tx_hash: tx_clean,
