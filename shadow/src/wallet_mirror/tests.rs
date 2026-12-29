@@ -112,6 +112,8 @@ fn admin_limit_and_pause_are_audited_with_real_actor() {
             limit_minor: Some(50_000),
             paused: false,
             epoch: 1,
+            fee_sweep_threshold_minor: None,
+            fee_sweep_hard_cap_minor: None,
         }
     );
     let pause = store
@@ -280,4 +282,80 @@ fn merchant_wallet_allowance_amounts_follow_the_same_reporting_rule() {
             .allowance_remaining_minor,
         Some(999)
     );
+}
+
+#[test]
+fn fee_sweep_caps_write_is_named_audited_and_carries_state() {
+    let mut store = store_with_wallet();
+    store
+        .set_wallet_limit(&named_admin(), "op-a", None, "upi-main", Some(50_000))
+        .expect("limit");
+    let policy = store
+        .set_fee_sweep_caps(
+            &named_admin(),
+            "op-a",
+            None,
+            "upi-main",
+            Some(100_000),
+            Some(500_000),
+        )
+        .expect("caps");
+    assert_eq!(policy.fee_sweep_threshold_minor, Some(100_000));
+    assert_eq!(policy.fee_sweep_hard_cap_minor, Some(500_000));
+    // The existing limit is carried along, never silently cleared.
+    assert_eq!(policy.limit_minor, Some(50_000));
+    assert_eq!(policy.epoch, 2);
+    let entry = &store.wallet_mirror["op-a/operator/upi-main"];
+    assert_eq!(entry.fee_sweep_threshold_minor, Some(100_000));
+    assert_eq!(entry.fee_sweep_hard_cap_minor, Some(500_000));
+    let audit = store.audit.last().expect("audit");
+    assert_eq!(audit.actor, "alice");
+    assert_eq!(audit.action, "wallet.set_fee_sweep_caps");
+    // A later limit write carries the caps along.
+    let limit = store
+        .set_wallet_limit(&named_admin(), "op-a", None, "upi-main", Some(60_000))
+        .expect("limit again");
+    assert_eq!(limit.fee_sweep_threshold_minor, Some(100_000));
+    assert_eq!(limit.fee_sweep_hard_cap_minor, Some(500_000));
+    // Clearing both caps disables the feature at the node.
+    let cleared = store
+        .set_fee_sweep_caps(&named_admin(), "op-a", None, "upi-main", None, None)
+        .expect("clear caps");
+    assert_eq!(cleared.fee_sweep_threshold_minor, None);
+    assert_eq!(cleared.fee_sweep_hard_cap_minor, None);
+}
+
+#[test]
+fn fee_sweep_caps_refuse_bad_pairs_and_unnamed_admins() {
+    let mut store = store_with_wallet();
+    // Hard cap below threshold.
+    assert!(store
+        .set_fee_sweep_caps(
+            &named_admin(),
+            "op-a",
+            None,
+            "upi-main",
+            Some(500_000),
+            Some(100_000),
+        )
+        .is_err());
+    // Only one cap set.
+    assert!(store
+        .set_fee_sweep_caps(&named_admin(), "op-a", None, "upi-main", Some(100_000), None)
+        .is_err());
+    // Unnamed (legacy shared-token) admin is fenced off.
+    let unnamed = AdminIdentity {
+        id: "legacy".into(),
+        named: false,
+    };
+    assert!(store
+        .set_fee_sweep_caps(
+            &unnamed,
+            "op-a",
+            None,
+            "upi-main",
+            Some(100_000),
+            Some(500_000),
+        )
+        .is_err());
 }
