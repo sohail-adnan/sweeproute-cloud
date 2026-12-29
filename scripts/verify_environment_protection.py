@@ -1,28 +1,38 @@
 #!/usr/bin/env python3
-"""Verify the `cloudflare-testnet` GitHub Environment is really protected.
+"""Verify the `cloudflare-testnet` GitHub Environment matches the
+owner-decided auto-deploy policy (Sohail, 2026-12-29).
 
-Naming an environment in a workflow is not an approval gate: a named but
-nonexistent environment is auto-created with no protection rules, and an
-existing environment can have its rules removed. This check therefore
-queries the GitHub API and fails closed unless ALL of these hold:
+Policy history: this environment originally required the repository
+owner's review before any secret was released (the C19 approval
+gate). On 2026-12-29 the owner removed the required-reviewers rule
+and directed that testnet deploys run automatically on green CI:
+"Remove my tap: testnet deploys run automatically on green CI."
+The merge to `main` is now the release decision for testnet.
 
-- a `required_reviewers` protection rule exists and the repository owner
-  is one of the reviewers (the sole operator must approve each deploy);
-- `prevent_self_review` is off (the sole operator dispatches and
-  approves; turning it on would block the intended flow, so it is a
-  misconfiguration here, not extra safety);
-- deployment branches are restricted by a custom branch policy whose
-  only entry is the `main` branch (no tags, no other branches).
+Naming an environment in a workflow is not a policy: a named but
+nonexistent environment is auto-created with no rules at all, and
+an existing environment can have its rules changed silently. This
+check therefore queries the GitHub API and fails closed unless ALL
+of these hold:
 
-There is no fallback: typed workflow confirmations never substitute for
-environment approval. If this check fails, fix the environment in
-Settings -> Environments and dispatch again; do not deploy around it.
+- NO `required_reviewers` protection rule exists on the
+  environment (a reviewer rule reappearing means a human approval
+  gate crept back; restoring one is a deliberate contract change
+  by pull request, never a silent settings edit);
+- deployment branches are restricted by a custom branch policy
+  whose only entry is the `main` branch (no tags, no other
+  branches), so automatic deploys can only ever come from `main`.
+
+There is no fallback and no human step: if this check fails, fix
+the environment in Settings -> Environments (or amend this policy
+by contract pull request) and dispatch again; do not deploy
+around it.
 
 Modes:
 - default: read GH_TOKEN and GITHUB_REPOSITORY from the environment,
   query the API, print pass/fail only. The token and the API response
   bodies are never printed.
-- --self-test: offline fixtures proving protected/unprotected shapes are
+- --self-test: offline fixtures proving auto/approval shapes are
   accepted/rejected as above (run by CI probe
   `ci_cloudflare_deploy_gate_probe`).
 """
@@ -42,7 +52,12 @@ class ProtectionError(ValueError):
 
 
 def validate(environment, branch_policies, owner):
-    """Raise ProtectionError unless the environment shape is protected."""
+    """Raise ProtectionError unless the environment shape matches
+    the auto-deploy policy. `owner` is accepted for call-shape
+    stability with the previous approval-policy version; the
+    auto-deploy policy names no reviewer, so it is not consulted.
+    """
+    del owner
     if not isinstance(environment, dict):
         raise ProtectionError("environment response is not an object")
     if environment.get("name") != ENVIRONMENT:
@@ -56,26 +71,12 @@ def validate(environment, branch_policies, owner):
         for rule in rules
         if isinstance(rule, dict) and rule.get("type") == "required_reviewers"
     ]
-    if not reviewer_rules:
-        raise ProtectionError("required reviewers are not configured")
-    for rule in reviewer_rules:
-        if rule.get("prevent_self_review") is not False:
-            raise ProtectionError(
-                "prevent_self_review is not explicitly off; the sole "
-                "operator could not approve, or the rule shape is incomplete"
-            )
-        reviewers = rule.get("reviewers")
-        if not isinstance(reviewers, list) or not reviewers:
-            raise ProtectionError("required reviewers list is empty")
-        logins = [
-            entry.get("reviewer", {}).get("login", "").lower()
-            for entry in reviewers
-            if isinstance(entry, dict)
-            and entry.get("type") == "User"
-            and isinstance(entry.get("reviewer"), dict)
-        ]
-        if owner.lower() not in logins:
-            raise ProtectionError("repository owner is not a required reviewer")
+    if reviewer_rules:
+        raise ProtectionError(
+            "required reviewers are configured; the owner removed the "
+            "human approval gate on 2026-12-29, so a reviewer rule "
+            "must be removed, or the policy amended by contract PR"
+        )
 
     branch_policy = environment.get("deployment_branch_policy")
     if not isinstance(branch_policy, dict):
@@ -137,23 +138,16 @@ def main():
         print(f"FAIL: {error}")
         return 1
     print(
-        "OK: environment requires owner review and deploys only from main"
+        "OK: environment has no required reviewers (testnet deploys "
+        "run automatically on green CI) and deploys only from main"
     )
     return 0
 
 
-def _protected(owner="owner"):
+def _auto():
     environment = {
         "name": ENVIRONMENT,
-        "protection_rules": [
-            {
-                "type": "required_reviewers",
-                "prevent_self_review": False,
-                "reviewers": [
-                    {"type": "User", "reviewer": {"login": owner}},
-                ],
-            }
-        ],
+        "protection_rules": [],
         "deployment_branch_policy": {
             "protected_branches": False,
             "custom_branch_policies": True,
@@ -166,7 +160,7 @@ def _protected(owner="owner"):
 def self_test():
     import copy
 
-    environment, policies = _protected()
+    environment, policies = _auto()
     validate(environment, policies, "owner")
 
     def rejected(mutate, label):
@@ -178,30 +172,27 @@ def self_test():
             return
         raise AssertionError(f"self-test: {label} was accepted")
 
-    # The shape of an auto-created / unprotected environment.
+    # The old approval-gate shape must now be rejected: the owner
+    # removed the human tap on 2026-12-29.
     rejected(
-        lambda e, p: e.update(protection_rules=[], deployment_branch_policy=None),
-        "unprotected environment",
-    )
-    rejected(
-        lambda e, p: e["protection_rules"][0].update(prevent_self_review=True),
-        "prevent_self_review",
-    )
-    rejected(
-        lambda e, p: e["protection_rules"][0].pop("prevent_self_review"),
-        "prevent_self_review missing",
-    )
-    # GitHub logins are case-insensitive; owner casing must not matter.
-    validate(environment, policies, "OWNER")
-    rejected(
-        lambda e, p: e["protection_rules"][0].update(
-            reviewers=[{"type": "User", "reviewer": {"login": "someone-else"}}]
+        lambda e, p: e.update(
+            protection_rules=[
+                {
+                    "type": "required_reviewers",
+                    "prevent_self_review": False,
+                    "reviewers": [
+                        {"type": "User", "reviewer": {"login": "owner"}}
+                    ],
+                }
+            ]
         ),
-        "owner not a reviewer",
+        "required reviewers present",
     )
+    # The shape of an auto-created environment with no branch
+    # policy at all is still rejected: auto-deploy is main-only.
     rejected(
-        lambda e, p: e["protection_rules"][0].update(reviewers=[]),
-        "empty reviewers",
+        lambda e, p: e.update(deployment_branch_policy=None),
+        "no branch policy object",
     )
     rejected(
         lambda e, p: e.update(
