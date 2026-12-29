@@ -77,6 +77,42 @@ pub struct ResolvedFeeTerms {
     pub policy_source: String,
 }
 
+/// Typed fee-terms error (hand-rolled list row 41): core
+/// errors keep their type instead of being flattened into a
+/// string with `map_err(|e| e.to_string())`; the crate's own
+/// message errors keep their exact text as the `Message`
+/// variant's Display, so every message a caller sees is
+/// unchanged.
+#[derive(Debug, thiserror::Error)]
+pub enum FeeTermsError {
+    #[error(transparent)]
+    Core(#[from] sweeproute_core::CoreError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Message(String),
+}
+
+/// Shared-core errors enter through the cloud facade's own
+/// variant-for-variant conversion, so callers see one type.
+impl From<sweeproute_core::shared::CoreError> for FeeTermsError {
+    fn from(e: sweeproute_core::shared::CoreError) -> Self {
+        FeeTermsError::Core(e.into())
+    }
+}
+
+impl From<String> for FeeTermsError {
+    fn from(message: String) -> Self {
+        FeeTermsError::Message(message)
+    }
+}
+
+impl From<&str> for FeeTermsError {
+    fn from(message: &str) -> Self {
+        FeeTermsError::Message(message.to_string())
+    }
+}
+
 /// Fee terms persisted on an invoice row at creation time. Later policy
 /// changes must never mutate this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +162,7 @@ pub fn resolve_fee_terms(
     chain_id: u64,
     operator_collector: &str,
     recipient: &str,
-) -> Result<ResolvedFeeTerms, String> {
+) -> Result<ResolvedFeeTerms, FeeTermsError> {
     let policy_source = if stored.is_some() {
         "stored"
     } else {
@@ -134,25 +170,24 @@ pub fn resolve_fee_terms(
     };
     if let Some(policy) = &stored {
         if policy.chain_id != chain_id {
-            return Err(format!(
+            return Err(FeeTermsError::Message(format!(
                 "stored policy chainId {} does not match requested chainId {chain_id}",
                 policy.chain_id
-            ));
+            )));
         }
         if !policy
             .operator_collector
             .eq_ignore_ascii_case(operator_collector)
         {
             return Err(
-                "stored policy operatorCollector does not match requested operatorCollector"
-                    .to_string(),
+                "stored policy operatorCollector does not match requested operatorCollector".into(),
             );
         }
         if !policy.recipient.eq_ignore_ascii_case(recipient) {
-            return Err("stored policy recipient does not match requested recipient".to_string());
+            return Err("stored policy recipient does not match requested recipient".into());
         }
     }
-    let policy = select_effective_policy(stored, chain_id).map_err(|e| e.to_string())?;
+    let policy = select_effective_policy(stored, chain_id)?;
     Ok(ResolvedFeeTerms {
         flat_fee_usd_micros: policy.flat_fee_usd_micros,
         platform_fee_bps: policy.platform_fee_bps,
@@ -172,7 +207,7 @@ pub fn fee_policy_from_storage(
     platform_fee_bps: i64,
     operator_fee_bps: i64,
     epoch: i64,
-) -> Result<FeePolicyConfig, String> {
+) -> Result<FeePolicyConfig, FeeTermsError> {
     let policy = FeePolicyConfig {
         chain_id: u64::try_from(chain_id).map_err(|_| "stored policy chainId is negative")?,
         operator_collector,
@@ -185,32 +220,32 @@ pub fn fee_policy_from_storage(
             .map_err(|_| "stored policy operatorFeeBps is out of range")?,
         epoch: u64::try_from(epoch).map_err(|_| "stored policy epoch is negative")?,
     };
-    policy.validate().map_err(|e| e.to_string())?;
+    policy.validate()?;
     Ok(policy)
 }
 
-pub fn parse_caller_addresses(caller: &CallerTerms) -> Result<([u8; 20], [u8; 20]), String> {
-    let recipient = parse_address(&caller.recipient).map_err(|e| e.to_string())?;
+pub fn parse_caller_addresses(caller: &CallerTerms) -> Result<([u8; 20], [u8; 20]), FeeTermsError> {
+    let recipient = parse_address(&caller.recipient)?;
     if recipient == ZERO_ADDRESS {
-        return Err("recipient cannot be zero".to_string());
+        return Err("recipient cannot be zero".into());
     }
     let operator_collector = match caller
         .operator_collector
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(s) => parse_address(s).map_err(|e| e.to_string())?,
+        Some(s) => parse_address(s)?,
         None => ZERO_ADDRESS,
     };
     Ok((recipient, operator_collector))
 }
 
-fn parse_min_gross(raw: Option<&str>) -> Result<u128, String> {
+fn parse_min_gross(raw: Option<&str>) -> Result<u128, FeeTermsError> {
     match raw.filter(|s| !s.trim().is_empty()) {
         Some(s) => s
             .trim()
             .parse()
-            .map_err(|_| format!("invalid minGrossAmount: {s}")),
+            .map_err(|_| FeeTermsError::Message(format!("invalid minGrossAmount: {s}"))),
         None => Ok(0),
     }
 }
@@ -226,7 +261,7 @@ pub fn build_terms(
     token_decimals: u8,
     caller: &CallerTerms,
     stored: Option<FeePolicyConfig>,
-) -> Result<BuiltTerms, String> {
+) -> Result<BuiltTerms, FeeTermsError> {
     let (recipient, operator_collector) = parse_caller_addresses(caller)?;
     let resolved = resolve_fee_terms(
         stored,
@@ -237,7 +272,7 @@ pub fn build_terms(
     let terms = DepositTerms {
         recipient,
         operator_collector,
-        order_id: normalize_order_id(&caller.order_id).map_err(|e| e.to_string())?,
+        order_id: normalize_order_id(&caller.order_id)?,
         token: *token,
         expected_decimals: token_decimals,
         flat_fee_usd_micros: resolved.flat_fee_usd_micros,
@@ -303,14 +338,13 @@ pub fn terms_from_snapshot(
     factory: &[u8; 20],
     init_code_hash: &[u8; 32],
     snapshot: &PersistedInvoiceTerms,
-) -> Result<BuiltTerms, String> {
-    let recipient = parse_address(&snapshot.recipient).map_err(|e| e.to_string())?;
+) -> Result<BuiltTerms, FeeTermsError> {
+    let recipient = parse_address(&snapshot.recipient)?;
     if recipient == ZERO_ADDRESS {
-        return Err("persisted invoice recipient cannot be zero".to_string());
+        return Err("persisted invoice recipient cannot be zero".into());
     }
-    let operator_collector =
-        parse_address(&snapshot.operator_collector).map_err(|e| e.to_string())?;
-    let token = parse_address(&snapshot.token_address).map_err(|e| e.to_string())?;
+    let operator_collector = parse_address(&snapshot.operator_collector)?;
+    let token = parse_address(&snapshot.token_address)?;
     // Caps and operator/collector consistency, exactly as for a stored policy.
     FeePolicyConfig {
         chain_id: snapshot.chain_id,
@@ -321,8 +355,7 @@ pub fn terms_from_snapshot(
         operator_fee_bps: snapshot.operator_fee_bps,
         epoch: snapshot.policy_epoch,
     }
-    .validate()
-    .map_err(|e| e.to_string())?;
+    .validate()?;
     let resolved = ResolvedFeeTerms {
         flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
         platform_fee_bps: snapshot.platform_fee_bps,
@@ -333,7 +366,7 @@ pub fn terms_from_snapshot(
     let terms = DepositTerms {
         recipient,
         operator_collector,
-        order_id: normalize_order_id(&snapshot.order_id).map_err(|e| e.to_string())?,
+        order_id: normalize_order_id(&snapshot.order_id)?,
         token,
         expected_decimals: snapshot.token_decimals,
         flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
@@ -352,9 +385,7 @@ pub fn terms_from_snapshot(
         snapshot.received_amount.clone(),
     );
     if !built.snapshot.salt.eq_ignore_ascii_case(&snapshot.salt) {
-        return Err(
-            "persisted invoice salt does not match recomputed salt (fail-closed)".to_string(),
-        );
+        return Err("persisted invoice salt does not match recomputed salt (fail-closed)".into());
     }
     if !built
         .snapshot
@@ -363,7 +394,7 @@ pub fn terms_from_snapshot(
     {
         return Err(
             "persisted invoice depositAddress does not match recomputed address (fail-closed)"
-                .to_string(),
+                .into(),
         );
     }
     Ok(built)

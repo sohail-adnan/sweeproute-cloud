@@ -10,7 +10,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use sweeproute_core::FeePolicyConfig;
 
-use crate::CallerTerms;
+use crate::{CallerTerms, FeeTermsError};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,23 +130,23 @@ impl std::fmt::Debug for WebhookInput {
 pub fn validate_webhook_input(
     url: Option<&str>,
     secret: Option<&str>,
-) -> Result<Option<WebhookInput>, String> {
+) -> Result<Option<WebhookInput>, FeeTermsError> {
     let url = url.map(str::trim).filter(|s| !s.is_empty());
     let secret = secret.filter(|s| !s.is_empty());
     match (url, secret) {
         (None, None) => Ok(None),
         (Some(url), Some(secret)) => {
             let parsed = sweeproute_core::webhook_url::validate_webhook_url(url)
-                .map_err(|e| format!("invalid webhookUrl: {e}"))?;
+                .map_err(|e| FeeTermsError::Message(format!("invalid webhookUrl: {e}")))?;
             if !(16..=256).contains(&secret.chars().count()) {
-                return Err("webhookSecret must be 16..=256 characters".to_string());
+                return Err("webhookSecret must be 16..=256 characters".into());
             }
             Ok(Some(WebhookInput {
                 url: parsed.to_string(),
                 secret: secret.to_string(),
             }))
         }
-        _ => Err("webhookUrl and webhookSecret must be provided together".to_string()),
+        _ => Err("webhookUrl and webhookSecret must be provided together".into()),
     }
 }
 
