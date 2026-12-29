@@ -209,9 +209,9 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
     // (C22.E2); every other authenticated route uses API_AUTH_TOKEN.
     let auth_result = if req.path().starts_with("/admin/") {
-        check_admin_auth(&req, &env)
+        check_admin_auth(&req, &env).await
     } else {
-        check_auth(&req, &env)
+        check_auth(&req, &env).await
     };
     if let Err(e) = auth_result {
         return e.into_response(&env);
