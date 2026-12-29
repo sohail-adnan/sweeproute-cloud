@@ -402,7 +402,18 @@ fn validate_payload(kind: &str, payload: &serde_json::Value) -> ApiResult<()> {
             serde_json::from_value::<crate::handlers::RevokeLicence>(payload.clone())
                 .map_err(|_| err(400, "payload is not a revocation request"))?;
         }
-        _ => return Err(err(400, "kind must be signed-config or licence-revoke")),
+        "collector-change" => {
+            let change =
+                serde_json::from_value::<crate::services::CollectorChange>(payload.clone())
+                    .map_err(|_| err(400, "payload is not a collector change"))?;
+            change.validate()?;
+        }
+        _ => {
+            return Err(err(
+                400,
+                "kind must be signed-config, licence-revoke or collector-change",
+            ));
+        }
     }
     Ok(())
 }
@@ -563,6 +574,11 @@ pub(crate) async fn approve_pending_action(
                 .map_err(|_| err(500, "stored action payload invalid"))?;
             crate::handlers::execute_revoke_licence(&revoke, env, &admin.id).await
         }
+        "collector-change" => {
+            let change: crate::services::CollectorChange = serde_json::from_str(&row.payload_json)
+                .map_err(|_| err(500, "stored action payload invalid"))?;
+            crate::services::execute_collector_change(&change, env, &admin.id).await
+        }
         _ => Err(err(500, "stored action kind invalid")),
     }
 }
@@ -591,6 +607,45 @@ mod tests {
             "the unnamed legacy identity can never approve"
         );
         assert_eq!(require_named_admin(None).unwrap_err().0, 403);
+    }
+
+    #[test]
+    fn collector_change_payload_is_validated_at_proposal() {
+        let good = serde_json::json!({
+            "operatorId": "op-a",
+            "newCollector": "0x1111111111111111111111111111111111111111",
+        });
+        assert!(validate_payload("collector-change", &good).is_ok());
+        let zero = serde_json::json!({
+            "operatorId": "op-a",
+            "newCollector": "0x0000000000000000000000000000000000000000",
+        });
+        assert_eq!(
+            validate_payload("collector-change", &zero).unwrap_err().0,
+            400,
+            "the zero address is not a collector"
+        );
+        let short = serde_json::json!({
+            "operatorId": "op-a",
+            "newCollector": "0x1234",
+        });
+        assert_eq!(
+            validate_payload("collector-change", &short).unwrap_err().0,
+            400
+        );
+        let unknown_field = serde_json::json!({
+            "operatorId": "op-a",
+            "newCollector": "0x1111111111111111111111111111111111111111",
+            "secret": "nope",
+        });
+        assert_eq!(
+            validate_payload("collector-change", &unknown_field)
+                .unwrap_err()
+                .0,
+            400,
+            "unknown fields are refused"
+        );
+        assert_eq!(validate_payload("bogus-kind", &good).unwrap_err().0, 400);
     }
 
     #[test]

@@ -22,6 +22,103 @@ where
         .map_err(storage_err)
 }
 
+// ------------------------------------------------------- collector change
+
+/// Payload of the `collector-change` pending action (packet 5d).
+/// A collector change never executes on proposal: it runs only
+/// when a second named admin approves the pending action, through
+/// the shared approvals path.
+#[cfg(feature = "mod-signed-config")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CollectorChange {
+    pub(crate) operator_id: String,
+    pub(crate) new_collector: String,
+}
+
+#[cfg(feature = "mod-signed-config")]
+impl CollectorChange {
+    pub(crate) fn validate(&self) -> ApiResult<()> {
+        if self.operator_id.trim().is_empty() {
+            return Err(err(400, "operator id is required"));
+        }
+        let Some(hex_part) = self.new_collector.strip_prefix("0x") else {
+            return Err(err(400, "collector must be a 0x address"));
+        };
+        let bytes =
+            hex::decode(hex_part).map_err(|_| err(400, "collector must be a 0x address"))?;
+        if bytes.len() != 20 || bytes.iter().all(|b| *b == 0) {
+            return Err(err(400, "collector must be a 0x address"));
+        }
+        Ok(())
+    }
+}
+
+/// Execute an approved collector change: the operator row and
+/// every current fee-policy row keyed by the old collector move
+/// to the new collector in one batch, with the audit row. Fee
+/// policies are current-state rows (epoch-bound), so re-pointing
+/// them is the change itself; historical audit rows keep the old
+/// address, which is what makes the rotation traceable.
+#[cfg(feature = "mod-signed-config")]
+pub(crate) async fn execute_collector_change(
+    change: &CollectorChange,
+    env: &Env,
+    actor: &str,
+) -> ApiResult<Response> {
+    change.validate()?;
+    let database = db(env)?;
+    let current = database
+        .prepare("SELECT collector FROM operators WHERE id = ?1")
+        .bind(&[change.operator_id.clone().into()])
+        .map_err(storage_err)?
+        .first::<serde_json::Value>(None)
+        .await
+        .map_err(storage_err)?
+        .and_then(|v| {
+            v.get("collector")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .ok_or_else(|| err(404, "operator not found"))?;
+    if current.eq_ignore_ascii_case(&change.new_collector) {
+        return Err(err(409, "collector unchanged"));
+    }
+    let update_operator = database
+        .prepare("UPDATE operators SET collector = ?2 WHERE id = ?1")
+        .bind(&[
+            change.operator_id.clone().into(),
+            change.new_collector.clone().into(),
+        ])
+        .map_err(storage_err)?;
+    let update_policies = database
+        .prepare(
+            "UPDATE fee_policies SET operator_collector = ?2 \
+             WHERE lower(operator_collector) = lower(?1)",
+        )
+        .bind(&[current.clone().into(), change.new_collector.clone().into()])
+        .map_err(storage_err)?;
+    let audit = audit_stmt(
+        &database,
+        actor,
+        "operator.collector.change",
+        format!(
+            "operator {} collector {} -> {}",
+            change.operator_id, current, change.new_collector
+        ),
+    )?;
+    database
+        .batch(vec![update_operator, update_policies, audit])
+        .await
+        .map_err(storage_err)?;
+    ok(&serde_json::json!({
+        "status": "applied",
+        "operatorId": change.operator_id,
+        "oldCollector": current,
+        "newCollector": change.new_collector,
+    }))
+}
+
 // ------------------------------------------------------------ heartbeats
 
 #[cfg(feature = "mod-heartbeat")]
