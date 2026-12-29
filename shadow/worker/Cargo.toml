@@ -12,7 +12,7 @@ description = "Shadow Cloudflare Worker adapter for the clean SweepRoute cloud c
 [workspace]
 
 [features]
-default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway"]
+default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway", "mod-policy"]
 mod-operators = ["sweeproute-cloud-shadow/mod-operators"]
 mod-keys = ["sweeproute-cloud-shadow/mod-keys"]
 mod-signed-config = ["sweeproute-cloud-shadow/mod-signed-config"]
