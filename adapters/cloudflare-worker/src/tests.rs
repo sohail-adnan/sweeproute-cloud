@@ -173,7 +173,7 @@ fn test_c23_cloud_workspace_has_no_axum_postgres_duplicate() {
     assert!(admin.contains("/admin/operators"));
     assert!(admin.contains("/admin/deployments"));
     assert!(admin.contains("/admin/audit-log"));
-    assert!(lib.contains("handle_admin_route"));
+    assert!(lib.contains("admin::register"));
 }
 
 #[test]
