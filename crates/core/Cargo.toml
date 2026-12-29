@@ -4,6 +4,7 @@ description = "Cloud facade over the shared sweeproute-core crate plus cloud-onl
 
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

@@ -21,7 +21,7 @@ fn rate_limited(key: &str) -> bool {
     !(global_ok && key_ok)
 }
 use sweeproute_core::evm::parse_address;
-use sweeproute_core::secret_util::{constant_time_eq_secret, SecretString};
+use sweeproute_core::secret_util::{SecretString, constant_time_eq_secret};
 use worker::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

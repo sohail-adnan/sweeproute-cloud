@@ -46,7 +46,9 @@ pub enum CoreError {
     OperatorBpsExceedsCap { provided: u16, max_cap: u16 },
     #[error("operator fee requires a non-zero operatorCollector")]
     OperatorFeeWithoutCollector,
-    #[error("deposit amount {gross} is insufficient to cover total fees {total_fees}; merchant net must be > 0")]
+    #[error(
+        "deposit amount {gross} is insufficient to cover total fees {total_fees}; merchant net must be > 0"
+    )]
     InsufficientForFees { gross: String, total_fees: String },
     #[error("batch size {size} exceeds MAX_BATCH_SIZE {max_size}")]
     BatchTooLarge { size: usize, max_size: usize },

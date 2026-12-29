@@ -131,8 +131,8 @@ local `wrangler versions upload` preview URL (section 3 step 4).
   `github.token`, with permissions limited to `contents: read` and
   `actions: read`. `persist-credentials: false` on checkout.
 - All actions in this workflow and in CI are pinned by full commit SHA,
-  including `dtolnay/rust-toolchain` at the commit of its `1.95.0`
-  branch (whose `action.yml` hardcodes toolchain 1.95.0); its `targets`
+  including `dtolnay/rust-toolchain` at the commit of its `1.101.0`
+  branch (whose `action.yml` hardcodes toolchain 1.101.0); its `targets`
   input remains `wasm32-unknown-unknown`.
 - **D1 migrations need two dispatches.** `migrations_mode: dry-run`
   lists pending remote migrations and stops before deploy (no

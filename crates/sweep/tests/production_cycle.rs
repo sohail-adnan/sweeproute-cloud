@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use sweeproute_sweep::{
-    build_sweep_calldata, classify_relayer_http, run_sweep_cycle, BatchStatus, ClaimedInvoice,
-    ReceiptOutcome, ReceiptSource, Relayer, RelayerOutcome, RelayerRequest, SweepBatchRecord,
-    SweepCycleConfig, SweepStore,
+    BatchStatus, ClaimedInvoice, ReceiptOutcome, ReceiptSource, Relayer, RelayerOutcome,
+    RelayerRequest, SweepBatchRecord, SweepCycleConfig, SweepStore, build_sweep_calldata,
+    classify_relayer_http, run_sweep_cycle,
 };
 
 const CHAIN: u64 = 84532;
@@ -99,6 +99,7 @@ impl MemStore {
     }
 }
 
+#[allow(clippy::unused_async_trait_impl)] // trait signatures require async; the in-memory doubles never await
 impl SweepStore for MemStore {
     async fn open_batches(
         &self,
@@ -305,6 +306,7 @@ impl FakeRelayer {
         *self.script.lock().unwrap() = outcomes;
     }
 }
+#[allow(clippy::unused_async_trait_impl)] // trait signatures require async; the in-memory doubles never await
 impl Relayer for FakeRelayer {
     async fn submit(&self, req: &RelayerRequest) -> RelayerOutcome {
         self.requests.lock().unwrap().push(req.clone());
@@ -374,6 +376,7 @@ fn hex_lower(bytes: &[u8]) -> String {
         acc
     })
 }
+#[allow(clippy::unused_async_trait_impl)] // trait signatures require async; the in-memory doubles never await
 impl ReceiptSource for FakeReceipts {
     async fn receipt(&self, _chain_id: u64, _tx_hash: &str) -> Result<ReceiptOutcome, String> {
         Ok(self.outcome.lock().unwrap().clone())
@@ -796,7 +799,7 @@ async fn test_stuck_sweep_batch_is_visible() {
         .unwrap();
     // 4th attempt succeeds (script exhausted) and confirms.
     assert_eq!(r.confirmed, 1);
-    assert!(r.stuck_batch_ids.is_empty());
+    assert_eq!(r.stuck_batch_ids.len(), 0);
 }
 
 #[test]

@@ -760,9 +760,11 @@ fn test_c25_wire_config_core_canonical_grace_revocation_golden() {
         config.canonical_bytes(),
         sweeproute_core::signedconfig::canonical_bytes(&core)
     );
-    assert!(config
-        .canonical_bytes()
-        .starts_with(b"sweeproute:signed-config:v1"));
+    assert!(
+        config
+            .canonical_bytes()
+            .starts_with(b"sweeproute:signed-config:v1")
+    );
     // Pinned golden vector (146 bytes): a core format change must
     // fail here, not only in core CI.
     use sha2::{Digest, Sha256};
@@ -805,14 +807,16 @@ fn test_c25_wire_config_core_canonical_grace_revocation_golden() {
     // Wrong operator fails closed in shared core (node expectation).
     let core = config.to_core().unwrap();
     let sig = hex::decode(&config.signature_hex).unwrap();
-    assert!(sweeproute_core::signedconfig::verify_config(
-        &core,
-        &sig,
-        &|id| (id == "platform-1").then_some(public),
-        "op-other",
-        6,
-    )
-    .is_err());
+    assert!(
+        sweeproute_core::signedconfig::verify_config(
+            &core,
+            &sig,
+            &|id| (id == "platform-1").then_some(public),
+            "op-other",
+            6,
+        )
+        .is_err()
+    );
 }
 
 #[test]

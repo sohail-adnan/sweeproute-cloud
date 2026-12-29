@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 #[cfg(feature = "mod-operators")]
 use sweeproute_cloud_shadow::OperatorStatus;
-use sweeproute_cloud_shadow::{route, sha256_hex, Identity, RouteDecision, Scope};
+use sweeproute_cloud_shadow::{Identity, RouteDecision, Scope, route, sha256_hex};
 use worker::*;
 
 pub(crate) type ApiError = (u16, String);
@@ -173,7 +173,9 @@ pub fn admin_auth_decision(presented: Option<&str>, configured: Option<&str>) ->
 /// shadow/wrangler.toml and redeploy shadow; token check returns.
 pub fn tour_no_auth(shadow_env: Option<&str>, flag: Option<&str>) -> bool {
     shadow_env.map(str::trim) == Some("shadow")
-        && flag.map(str::trim).is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        && flag
+            .map(str::trim)
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
 pub fn bearer_token(header: Option<&str>) -> Option<&str> {
@@ -318,13 +320,13 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
     });
     match pre_auth(method, &path, declared, runtime_off) {
         PreAuth::Health => {
-            return json_response(200, &serde_json::json!({ "status": "ok" })).map_err(storage_err)
+            return json_response(200, &serde_json::json!({ "status": "ok" })).map_err(storage_err);
         }
         PreAuth::MerchantTombstone => {
             return Err(err(
                 410,
                 "merchants use their self-hosted operator container, never this cloud",
-            ))
+            ));
         }
         PreAuth::NotFound => return Err(err(404, "route not found")),
         PreAuth::TooLarge => return Err(err(413, "request body too large")),
@@ -363,7 +365,10 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
 fn check_admin(req: &Request, env: &Env) -> ApiResult<()> {
     if tour_no_auth(
         env.var("SHADOW_ENV").ok().map(|v| v.to_string()).as_deref(),
-        env.var("SHADOW_TOUR_NO_AUTH").ok().map(|v| v.to_string()).as_deref(),
+        env.var("SHADOW_TOUR_NO_AUTH")
+            .ok()
+            .map(|v| v.to_string())
+            .as_deref(),
     ) {
         return Ok(());
     }

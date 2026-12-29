@@ -1,7 +1,7 @@
+use crate::FeePolicyConfig;
 use crate::payment_plane::*;
 use crate::secret_util::SecretString;
-use crate::FeePolicyConfig;
-use crate::{quote_split, SplitRequest};
+use crate::{SplitRequest, quote_split};
 
 fn sample_invoice(id: &str, addr: &str) -> InvoiceRecord {
     InvoiceRecord {
@@ -53,9 +53,11 @@ fn test_invoice_watcher_webhook_end_to_end() {
     );
     assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Confirmed);
     assert_eq!(ledger.webhooks.len(), 1);
-    assert!(ledger.webhooks[0]
-        .signature_header
-        .starts_with("t=1700000010,v1="));
+    assert!(
+        ledger.webhooks[0]
+            .signature_header
+            .starts_with("t=1700000010,v1=")
+    );
 }
 
 #[test]
@@ -127,7 +129,7 @@ fn test_watcher_failure_never_marks_paid() {
     let res = ledger.reconcile_confirmations(84532, Err("rpc timeout"), "sec", 100);
     assert!(res.is_err());
     assert_eq!(ledger.invoices["inv1"].status, InvoiceStatus::Pending);
-    assert!(ledger.webhooks.is_empty());
+    assert_eq!(ledger.webhooks.len(), 0);
 }
 
 #[test]
@@ -231,17 +233,19 @@ fn test_worker_watcher_log_parsing_and_hmac_webhook() {
     assert!(!log.removed);
 
     // Non-Transfer topic ignored.
-    assert!(parse_erc20_transfer_fields(
-        84532,
-        "0x0000000000000000000000000000000000000000000000000000000000000000",
-        &address_to_topic("0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB"),
-        "0x1",
-        &tx,
-        "0x0",
-        "0x64",
-        false,
-    )
-    .is_none());
+    assert!(
+        parse_erc20_transfer_fields(
+            84532,
+            "0x0000000000000000000000000000000000000000000000000000000000000000",
+            &address_to_topic("0x886720A23dB65B9bB1bc49E7CC6096F024cb97AB"),
+            "0x1",
+            &tx,
+            "0x0",
+            "0x64",
+            false,
+        )
+        .is_none()
+    );
 
     assert_eq!(compute_confirmations(101, 100), 2);
     assert_eq!(sum_transfer_amounts([5, 7, 11]), Some(23));

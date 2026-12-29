@@ -3,7 +3,7 @@
 //! `crate::MODULES` plus `crate::compiled_in`; this module only
 //! projects and validates that data.
 
-use crate::{compiled_in, Module, MODULES};
+use crate::{MODULES, Module, compiled_in};
 use std::collections::BTreeSet;
 
 /// One registry module as seen by an admin or health surface.

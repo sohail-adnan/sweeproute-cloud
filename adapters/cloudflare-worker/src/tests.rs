@@ -29,7 +29,7 @@ fn test_worker_cache_control_policy_for_auth_and_public_routes() {
 
 #[test]
 fn test_admin_auth_separation_never_api_token() {
-    use super::auth::{admin_auth_decision, AdminAuth};
+    use super::auth::{AdminAuth, admin_auth_decision};
     // Distinct admin secret configured: only it authorises.
     assert_eq!(
         admin_auth_decision("admin-secret", Some("admin-secret"), Some("api-secret")),
@@ -178,7 +178,7 @@ fn test_c23_cloud_workspace_has_no_axum_postgres_duplicate() {
 
 #[test]
 fn test_c23_deployment_validation_rejects_zero_fields() {
-    use super::admin::{validate_deployment, FactoryDeploymentRecord};
+    use super::admin::{FactoryDeploymentRecord, validate_deployment};
     let good = || FactoryDeploymentRecord {
         chain_id: 84532,
         factory_address: "0x1b09B1021B09C129F07267a1B3dc30c00702d7C0".into(),

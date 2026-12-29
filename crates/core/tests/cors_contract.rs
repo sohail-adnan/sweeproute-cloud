@@ -156,5 +156,5 @@ fn test_cors_preflight_unlisted_refused_listed_exact_with_vary() {
     );
 
     assert_eq!(list.decide(None, None, None), CorsDecision::NotCors);
-    assert!(CorsDecision::NotCors.response_headers().is_empty());
+    assert_eq!(CorsDecision::NotCors.response_headers().len(), 0);
 }

@@ -5,7 +5,7 @@
 //! and never store the token.
 
 use serde::{Deserialize, Serialize};
-use sweeproute_core::evm::{format_eip55, parse_address, parse_bytes32, ZERO_ADDRESS};
+use sweeproute_core::evm::{ZERO_ADDRESS, format_eip55, parse_address, parse_bytes32};
 use sweeproute_core::find_chain;
 use worker::{Env, Response, Result};
 
@@ -302,7 +302,7 @@ pub(crate) async fn handle_admin_route(
                 match validate_create_operator(&body.name, &body.operator_collector) {
                     Ok(v) => v,
                     Err((field, msg)) => {
-                        return Ok(Some(crate::validation::err_field_json(env, field, msg)?))
+                        return Ok(Some(crate::validation::err_field_json(env, field, msg)?));
                     }
                 };
             match create_operator(env, &name, &collector).await {
@@ -326,7 +326,7 @@ pub(crate) async fn handle_admin_route(
                             env,
                             "limit",
                             "limit must be an integer",
-                        )?))
+                        )?));
                     }
                 },
             };
@@ -350,7 +350,7 @@ pub(crate) async fn handle_admin_route(
             let rec = match validate_deployment(body) {
                 Ok(v) => v,
                 Err((field, msg)) => {
-                    return Ok(Some(crate::validation::err_field_json(env, field, msg)?))
+                    return Ok(Some(crate::validation::err_field_json(env, field, msg)?));
                 }
             };
             match upsert_deployment(env, &rec).await {

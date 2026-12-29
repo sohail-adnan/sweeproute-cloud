@@ -8,10 +8,10 @@
 //! mixed-case addresses now require a valid EIP-55 checksum.
 
 pub use sweeproute_shared_core::evm::{
+    Address, Bytes32, DepositTerms, SWEEP_TERMS_SIG, SweepItem, ZERO_ADDRESS,
     compute_create2_address, derive_deposit_address, derive_invoice_order_id, derive_salt,
     encode_sweep_calldata, encode_sweep_many_calldata, format_bytes32, format_eip55, keccak256,
-    normalize_order_id, parse_address, parse_bytes32, validate_sweep_batch, Address, Bytes32,
-    DepositTerms, SweepItem, SWEEP_TERMS_SIG, ZERO_ADDRESS,
+    normalize_order_id, parse_address, parse_bytes32, validate_sweep_batch,
 };
 
 #[cfg(test)]

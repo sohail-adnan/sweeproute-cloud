@@ -1,13 +1,13 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sweeproute_core::evm::{
-    encode_sweep_calldata, encode_sweep_many_calldata, format_eip55, parse_address, SweepItem,
-    ZERO_ADDRESS,
+    SweepItem, ZERO_ADDRESS, encode_sweep_calldata, encode_sweep_many_calldata, format_eip55,
+    parse_address,
 };
 use sweeproute_core::{
-    payment_plane::validate_calldata_guard, quote_split, FeePolicyConfig, SplitRequest,
+    FeePolicyConfig, SplitRequest, payment_plane::validate_calldata_guard, quote_split,
 };
 
-use crate::{resolve_fee_terms, BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms};
+use crate::{BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms, resolve_fee_terms};
 
 fn quote_for(chain_id: u64, built: &BuiltTerms) -> Result<sweeproute_core::SplitQuote, String> {
     quote_split(&SplitRequest {

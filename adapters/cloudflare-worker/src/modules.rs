@@ -116,8 +116,7 @@ pub(crate) const MERCHANT_REMOVAL_TARGETS: &[(&str, &str)] = &[];
 /// HTTP status for a frozen merchant route (C24.E6/E8).
 pub(crate) const MERCHANT_WRITE_FROZEN_STATUS: u16 = 410;
 /// Plain freeze message; names the new owner, leaks nothing else.
-pub(crate) const MERCHANT_WRITE_FROZEN_MESSAGE: &str =
-    "merchant capability has moved to the self-hosted operator container; cloud no longer serves removed merchant routes";
+pub(crate) const MERCHANT_WRITE_FROZEN_MESSAGE: &str = "merchant capability has moved to the self-hosted operator container; cloud no longer serves removed merchant routes";
 
 /// Whether a route is a deleted merchant tombstone: a merchant write
 /// frozen by Slice 1 (C24.E6) or a drain read deleted by Slice 2/3
@@ -196,12 +195,12 @@ pub(crate) fn route_module(method: &str, path: &str) -> Option<&'static Operator
 #[cfg(test)]
 mod tests {
     use super::{
-        compiled_in, enabled, merchant_write_frozen, method_str, route_module, runtime_allows,
-        MERCHANT_WRITE_FROZEN_MESSAGE, MERCHANT_WRITE_FROZEN_STATUS,
-    };
-    use super::{
         MERCHANT_DRAIN_READ_TOMBSTONES, MERCHANT_REMOVAL_TARGETS, MERCHANT_WRITE_TOMBSTONES,
         OPERATOR_MODULES,
+    };
+    use super::{
+        MERCHANT_WRITE_FROZEN_MESSAGE, MERCHANT_WRITE_FROZEN_STATUS, compiled_in, enabled,
+        merchant_write_frozen, method_str, route_module, runtime_allows,
     };
     use std::collections::BTreeSet;
     use worker::Method;

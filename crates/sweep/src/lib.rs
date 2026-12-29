@@ -18,10 +18,11 @@ use std::future::Future;
 
 use serde::{Deserialize, Serialize};
 use sweeproute_core::evm::{
-    compute_create2_address, derive_salt, encode_sweep_many_calldata, format_bytes32, format_eip55,
-    normalize_order_id, parse_address, parse_bytes32, DepositTerms, SweepItem, ZERO_ADDRESS,
+    DepositTerms, SweepItem, ZERO_ADDRESS, compute_create2_address, derive_salt,
+    encode_sweep_many_calldata, format_bytes32, format_eip55, normalize_order_id, parse_address,
+    parse_bytes32,
 };
-use sweeproute_core::{quote_split, SplitRequest, MAX_BATCH_SIZE, VERIFIED_INIT_CODE_HASH};
+use sweeproute_core::{MAX_BATCH_SIZE, SplitRequest, VERIFIED_INIT_CODE_HASH, quote_split};
 
 /// Atomic one-winner claim (D1/SQLite). A single UPDATE: concurrent runs
 /// cannot both claim the same confirmed invoice because the second UPDATE
