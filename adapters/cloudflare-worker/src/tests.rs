@@ -210,8 +210,10 @@ fn test_c23_admin_ui_matches_worker_contract() {
     assert!(!super::admin::ADMIN_JS.contains("fee-preview"));
     assert!(!super::admin::ADMIN_HTML.contains("ADMIN_API_TOKEN"));
     assert!(super::admin::ADMIN_HTML.contains("ADMIN_AUTH_TOKEN"));
-    // Duplicate operator is 409, storage failure is 500 (pre-check).
+    // Duplicate operator is 409 (ApiError::Conflict), storage
+    // failure is 500 (pre-check).
     let admin = include_str!("admin.rs");
-    assert!(admin.contains("409, \"operator already exists\""));
+    assert!(admin.contains("ApiError::Conflict"));
+    assert!(admin.contains("\"operator already exists\""));
     assert!(!admin.contains("or storage failure"));
 }

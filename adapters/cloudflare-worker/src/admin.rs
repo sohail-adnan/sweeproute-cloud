@@ -83,8 +83,10 @@ pub(crate) async fn create_operator(
     env: &Env,
     name: &str,
     operator_collector: &str,
-) -> std::result::Result<OperatorRecord, (u16, String)> {
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+) -> std::result::Result<OperatorRecord, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     // Deterministic id from the unique collector: no uuid dependency in
     // the Worker, and a duplicate create conflicts instead of duplicating.
     let id = operator_collector.to_ascii_lowercase();
@@ -92,12 +94,14 @@ pub(crate) async fn create_operator(
     let existing = db
         .prepare("SELECT id FROM operators WHERE id = ?1 OR lower(operator_collector) = lower(?2)")
         .bind(&[id.clone().into(), operator_collector.into()])
-        .map_err(|e| (500, e.to_string()))?
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?
         .first::<serde_json::Value>(None)
         .await
-        .map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     if existing.is_some() {
-        return Err((409, "operator already exists".to_string()));
+        return Err(crate::ApiError::Conflict(
+            "operator already exists".to_string(),
+        ));
     }
     let stmt = db
         .prepare(format!(
@@ -105,23 +109,28 @@ pub(crate) async fn create_operator(
              RETURNING {OPERATOR_COLUMNS}"
         ))
         .bind(&[id.into(), name.into(), operator_collector.into()])
-        .map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     stmt.first::<OperatorRecord>(None)
         .await
-        .map_err(|e| (500, e.to_string()))?
-        .ok_or_else(|| (500, "operator insert returned no row".to_string()))
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| crate::ApiError::Internal("operator insert returned no row".to_string()))
 }
 
 pub(crate) async fn list_operators(
     env: &Env,
-) -> std::result::Result<Vec<OperatorRecord>, (u16, String)> {
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+) -> std::result::Result<Vec<OperatorRecord>, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let stmt = db.prepare(format!(
         "SELECT {OPERATOR_COLUMNS} FROM operators ORDER BY created_at DESC LIMIT 500"
     ));
-    let res = stmt.all().await.map_err(|e| (500, e.to_string()))?;
+    let res = stmt
+        .all()
+        .await
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     res.results::<OperatorRecord>()
-        .map_err(|e| (500, e.to_string()))
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -150,8 +159,10 @@ pub(crate) fn clamp_audit_limit(raw: Option<i64>) -> i64 {
 pub(crate) async fn list_audit_log(
     env: &Env,
     limit: i64,
-) -> std::result::Result<Vec<AuditLogRecord>, (u16, String)> {
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+) -> std::result::Result<Vec<AuditLogRecord>, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let stmt = db
         .prepare(
             "SELECT id, chain_id AS chainId, operator_collector AS operatorCollector, \
@@ -162,10 +173,13 @@ pub(crate) async fn list_audit_log(
              FROM fee_policy_audit_log ORDER BY id DESC LIMIT ?1",
         )
         .bind(&[(limit as f64).into()])
-        .map_err(|e| (500, e.to_string()))?;
-    let res = stmt.all().await.map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    let res = stmt
+        .all()
+        .await
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     res.results::<AuditLogRecord>()
-        .map_err(|e| (500, e.to_string()))
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -223,24 +237,31 @@ pub(crate) fn validate_deployment(
 
 pub(crate) async fn list_deployments(
     env: &Env,
-) -> std::result::Result<Vec<FactoryDeploymentRecord>, (u16, String)> {
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+) -> std::result::Result<Vec<FactoryDeploymentRecord>, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let stmt = db.prepare(
         "SELECT chain_id AS chainId, factory_address AS factoryAddress, \
          init_code_hash AS initCodeHash, fee_policy_signer AS feePolicySigner, \
          platform_collector AS platformCollector, deployed_at AS deployedAt \
          FROM factory_deployments ORDER BY chain_id ASC",
     );
-    let res = stmt.all().await.map_err(|e| (500, e.to_string()))?;
+    let res = stmt
+        .all()
+        .await
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     res.results::<FactoryDeploymentRecord>()
-        .map_err(|e| (500, e.to_string()))
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))
 }
 
 pub(crate) async fn upsert_deployment(
     env: &Env,
     rec: &FactoryDeploymentRecord,
-) -> std::result::Result<FactoryDeploymentRecord, (u16, String)> {
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+) -> std::result::Result<FactoryDeploymentRecord, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let stmt = db
         .prepare(
             "INSERT INTO factory_deployments (chain_id, factory_address, init_code_hash, \
@@ -260,14 +281,16 @@ pub(crate) async fn upsert_deployment(
             rec.fee_policy_signer.clone().into(),
             rec.platform_collector.clone().into(),
         ])
-        .map_err(|e| (500, e.to_string()))?;
-    stmt.run().await.map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    stmt.run()
+        .await
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     // Return the stored row so deployedAt is the server-assigned value.
     list_deployments(env)
         .await?
         .into_iter()
         .find(|d| d.chain_id == rec.chain_id)
-        .ok_or_else(|| (500, "deployment upsert did not persist".to_string()))
+        .ok_or_else(|| crate::ApiError::Internal("deployment upsert did not persist".to_string()))
 }
 
 /// Dispatch admin operators/audit/deployments routes. Returns `None`
@@ -283,7 +306,7 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
     let router = router.get_async("/admin/operators", |_req, ctx| async move {
         match list_operators(&ctx.env).await {
             Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "operators": list })),
-            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+            Err(e) => e.into_response(&ctx.env),
         }
     });
     #[cfg(feature = "mod-admin-operators")]
@@ -302,7 +325,7 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
         };
         match create_operator(&ctx.env, &name, &collector).await {
             Ok(rec) => Ok(crate::ok_json(&ctx.env, &rec)?.with_status(201)),
-            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+            Err(e) => e.into_response(&ctx.env),
         }
     });
     #[cfg(feature = "mod-admin-audit")]
@@ -326,14 +349,14 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
         };
         match list_audit_log(&ctx.env, clamp_audit_limit(limit)).await {
             Ok(logs) => crate::ok_json(&ctx.env, &serde_json::json!({ "auditLogs": logs })),
-            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+            Err(e) => e.into_response(&ctx.env),
         }
     });
     #[cfg(feature = "mod-admin-deployments")]
     let router = router.get_async("/admin/deployments", |_req, ctx| async move {
         match list_deployments(&ctx.env).await {
             Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "deployments": list })),
-            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+            Err(e) => e.into_response(&ctx.env),
         }
     });
     #[cfg(feature = "mod-admin-deployments")]
@@ -354,7 +377,7 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
                 &ctx.env,
                 &serde_json::json!({ "status": "updated", "deployment": stored }),
             ),
-            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+            Err(e) => e.into_response(&ctx.env),
         }
     });
     router

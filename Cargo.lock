@@ -863,6 +863,7 @@ dependencies = [
  "sweeproute-cloud-core",
  "sweeproute-fee-terms",
  "sweeproute-sweep",
+ "thiserror",
  "url",
  "worker",
 ]

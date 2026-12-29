@@ -25,8 +25,10 @@ pub(crate) async fn load_policy(
     chain_id: u64,
     operator_collector: &str,
     recipient: &str,
-) -> std::result::Result<Option<FeePolicyConfig>, (u16, String)> {
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+) -> std::result::Result<Option<FeePolicyConfig>, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let stmt = db
         .prepare(
             "SELECT chain_id, operator_collector, recipient, flat_fee_usd_micros, \
@@ -40,11 +42,11 @@ pub(crate) async fn load_policy(
             operator_collector.into(),
             recipient.into(),
         ])
-        .map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let row = stmt
         .first::<PolicyRow>(None)
         .await
-        .map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     row.map(|r| {
         fee_policy_from_storage(
             r.chain_id,
@@ -55,7 +57,7 @@ pub(crate) async fn load_policy(
             r.operator_fee_bps,
             r.epoch,
         )
-        .map_err(|e| (500, e.to_string()))
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))
     })
     .transpose()
 }
@@ -69,8 +71,10 @@ pub(crate) async fn upsert_policy(
     policy: &FeePolicyConfig,
     actor: &str,
     reason: Option<&str>,
-) -> std::result::Result<(), (u16, String)> {
-    policy.validate().map_err(|e| (400, e.to_string()))?;
+) -> std::result::Result<(), crate::ApiError> {
+    policy
+        .validate()
+        .map_err(|e| crate::ApiError::BadRequest(e.to_string()))?;
     let existing = load_policy(
         env,
         policy.chain_id,
@@ -80,16 +84,15 @@ pub(crate) async fn upsert_policy(
     .await?;
     if let Some(old) = &existing {
         if policy.epoch <= old.epoch {
-            return Err((
-                400,
-                format!(
-                    "policy epoch {} must exceed stored epoch {}",
-                    policy.epoch, old.epoch
-                ),
-            ));
+            return Err(crate::ApiError::BadRequest(format!(
+                "policy epoch {} must exceed stored epoch {}",
+                policy.epoch, old.epoch
+            )));
         }
     }
-    let db = env.d1("DB").map_err(|e| (500, e.to_string()))?;
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let id = format!(
         "{}-{}-{}",
         policy.chain_id,
@@ -121,7 +124,7 @@ pub(crate) async fn upsert_policy(
             (policy.epoch as f64).into(),
             actor.into(),
         ])
-        .map_err(|e| (500, e.to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
     let old_flat = existing.as_ref().map(|o| o.flat_fee_usd_micros as f64);
     let old_plat = existing.as_ref().map(|o| o.platform_fee_bps as f64);
     let old_op = existing.as_ref().map(|o| o.operator_fee_bps as f64);
@@ -153,9 +156,9 @@ pub(crate) async fn upsert_policy(
                 .map(Into::into)
                 .unwrap_or(worker::wasm_bindgen::JsValue::NULL),
         ])
-        .map_err(|e| (500, e.to_string()))?;
-    db.batch(vec![upsert, audit])
-        .await
-        .map_err(|_| (409, "policy epoch conflict or storage failure".to_string()))?;
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    db.batch(vec![upsert, audit]).await.map_err(|_| {
+        crate::ApiError::Conflict("policy epoch conflict or storage failure".to_string())
+    })?;
     Ok(())
 }
