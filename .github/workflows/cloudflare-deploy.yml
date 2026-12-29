@@ -161,8 +161,15 @@ jobs:
     # The group is on this job only (see the note at the top):
     # a long-running deploy must not freeze the gate jobs of
     # every later run.
+    # The group was renamed on 2026-12-29: the original
+    # 'cloudflare-deploy' group wedged server-side after the
+    # morning's approval-era jobs were cancelled out of the
+    # environment-waiting state — with zero runs in progress,
+    # new deploy jobs sat pending with no runner for 25+
+    # minutes (runs 52521013871, 52521943462). A fresh group
+    # name has clean state; the serialisation is identical.
     concurrency:
-      group: 'cloudflare-deploy'
+      group: 'cloudflare-deploy-serialized'
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
