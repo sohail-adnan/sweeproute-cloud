@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::rpc::{parse_rpc_hex_u64, parse_watcher_log, rpc_logs};
 use sweeproute_core::payment_plane::{self, TransferLog};
 use worker::*;
 
@@ -141,141 +142,14 @@ pub(crate) async fn worker_rpc_call(
         .json()
         .await
         .map_err(|_| Error::RustError(format!("invalid RPC JSON response ({method})")))?;
-    rpc_result(&val, method).map_err(Error::RustError)
+    crate::rpc::rpc_result(&val, method).map_err(Error::RustError)
 }
 
-fn rpc_result(
-    val: &serde_json::Value,
-    method: &str,
-) -> std::result::Result<serde_json::Value, String> {
-    if val.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0")
-        || val.get("id").and_then(serde_json::Value::as_i64) != Some(1)
-    {
-        return Err(format!("malformed JSON-RPC response ({method})"));
-    }
-    if val.get("error").is_some() {
-        return Err(format!("RPC error response ({method})"));
-    }
-    val.get("result")
-        .cloned()
-        .ok_or_else(|| format!("RPC missing result ({method})"))
-}
-
-fn rpc_logs(value: &serde_json::Value) -> std::result::Result<&[serde_json::Value], String> {
-    value
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| "eth_getLogs result is not an array".to_string())
-}
-
-fn parse_rpc_hex_u64(raw: &str, field: &str) -> std::result::Result<u64, String> {
-    // RPC quantities are strict: a 0x prefix and at least one
-    // digit are required (the shared parser alone would accept a
-    // bare or empty value). The numeric parse itself is the one
-    // shared parser; the old hand hex-digit scan duplicated it.
-    let strict = raw
-        .strip_prefix("0x")
-        .or_else(|| raw.strip_prefix("0X"))
-        .is_some_and(|digits| !digits.is_empty());
-    if !strict {
-        return Err(format!("malformed RPC {field}"));
-    }
-    payment_plane::parse_hex_u64(raw).map_err(|_| format!("malformed RPC {field}"))
-}
-
-fn valid_evm_address(value: &str) -> bool {
+pub(crate) fn valid_evm_address(value: &str) -> bool {
     // The one lenient address check lives in the core crate
     // (row 27): 0x prefix required, the H160 type decides, no
     // checksum rule. No second copy in the watcher.
     payment_plane::is_valid_evm_address(value)
-}
-
-fn parse_watcher_log(
-    raw: &serde_json::Value,
-    chain_id: u64,
-) -> std::result::Result<(TransferLog, String), String> {
-    let topics = raw
-        .get("topics")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "RPC log missing topics array".to_string())?;
-    if topics.len() != 3 {
-        return Err("RPC Transfer log has malformed topics".to_string());
-    }
-    let topic0 = topics[0]
-        .as_str()
-        .ok_or_else(|| "RPC log has malformed topic0".to_string())?;
-    let topic1 = topics[1]
-        .as_str()
-        .ok_or_else(|| "RPC log has malformed topic1".to_string())?;
-    let topic2 = topics[2]
-        .as_str()
-        .ok_or_else(|| "RPC log has malformed topic2".to_string())?;
-    let data = raw
-        .get("data")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "RPC log missing data".to_string())?;
-    let tx_hash = raw
-        .get("transactionHash")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "RPC log missing transactionHash".to_string())?;
-    let log_index = raw
-        .get("logIndex")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "RPC log missing logIndex".to_string())?;
-    let block_number = raw
-        .get("blockNumber")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "RPC log missing blockNumber".to_string())?;
-    let token_address = raw
-        .get("address")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "RPC log missing token address".to_string())?;
-    if !valid_evm_address(token_address) {
-        return Err("RPC log has malformed token address".to_string());
-    }
-    let removed = match raw.get("removed") {
-        None => false,
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| "RPC log has malformed removed flag".to_string())?,
-    };
-    // Every 32-byte field is validated by the one shared bytes32
-    // parser (it also tolerates whitespace padding and a bare
-    // 64-hex value, which the hand checks rejected). The indexed
-    // address check reads the parsed bytes, not string slices.
-    if sweeproute_core::evm::parse_bytes32(topic0).is_err() {
-        return Err("RPC log has malformed indexed topic".to_string());
-    }
-    let topic1_bytes = sweeproute_core::evm::parse_bytes32(topic1)
-        .map_err(|_| "RPC log has malformed indexed topic".to_string())?;
-    let topic2_bytes = sweeproute_core::evm::parse_bytes32(topic2)
-        .map_err(|_| "RPC log has malformed indexed topic".to_string())?;
-    if topic1_bytes[..12].iter().any(|b| *b != 0) || topic2_bytes[..12].iter().any(|b| *b != 0) {
-        return Err("RPC log has malformed indexed address".to_string());
-    }
-    if sweeproute_core::evm::parse_bytes32(data).is_err() {
-        return Err("RPC log has malformed data".to_string());
-    }
-    if sweeproute_core::evm::parse_bytes32(tx_hash).is_err() {
-        return Err("RPC log has malformed transactionHash".to_string());
-    }
-    let parsed_index = parse_rpc_hex_u64(log_index, "logIndex")?;
-    if parsed_index > u64::from(u32::MAX) {
-        return Err("RPC logIndex exceeds supported range".to_string());
-    }
-    parse_rpc_hex_u64(block_number, "log blockNumber")?;
-    let parsed = payment_plane::parse_erc20_transfer_fields(
-        chain_id,
-        topic0,
-        topic2,
-        data,
-        tx_hash,
-        log_index,
-        block_number,
-        removed,
-    )
-    .ok_or_else(|| "RPC log is not a valid ERC20 Transfer".to_string())?;
-    Ok((parsed, token_address.to_ascii_lowercase()))
 }
 
 async fn load_pending_invoices(
@@ -500,7 +374,7 @@ async fn scan_segments(
                         .map_err(|e| format!("eth_getLogs failed for blocks {start}-{end}: {e}"))?,
                 };
                 let logs = rpc_logs(&logs).map_err(|e| format!("{e} for blocks {start}-{end}"))?;
-                for raw in logs {
+                for raw in &logs {
                     let (parsed, token_address) = parse_watcher_log(raw, chain_id)
                         .map_err(|e| format!("malformed eth_getLogs entry: {e}"))?;
                     if !(start..=end).contains(&parsed.block_number) {

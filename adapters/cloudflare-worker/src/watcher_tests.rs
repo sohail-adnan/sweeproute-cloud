@@ -16,19 +16,22 @@ fn scan_ranges_cover_more_than_two_hundred_blocks_without_gaps() {
 #[test]
 fn malformed_json_rpc_envelopes_fail_closed() {
     let valid = serde_json::json!({"jsonrpc":"2.0","id":1,"result":null});
-    assert_eq!(rpc_result(&valid, "test"), Ok(serde_json::Value::Null));
+    assert_eq!(
+        crate::rpc::rpc_result(&valid, "test"),
+        Ok(serde_json::Value::Null)
+    );
     for invalid in [
         serde_json::json!({"jsonrpc":"1.0","id":1,"result":"0x1"}),
         serde_json::json!({"jsonrpc":"2.0","id":2,"result":"0x1"}),
         serde_json::json!({"jsonrpc":"2.0","id":1}),
         serde_json::json!({"jsonrpc":"2.0","id":1,"error":null,"result":"0x1"}),
     ] {
-        assert!(rpc_result(&invalid, "test").is_err());
+        assert!(crate::rpc::rpc_result(&invalid, "test").is_err());
     }
     let error_response =
         serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"message":"secret-value"}});
     assert_eq!(
-        rpc_result(&error_response, "test").unwrap_err(),
+        crate::rpc::rpc_result(&error_response, "test").unwrap_err(),
         "RPC error response (test)"
     );
 }
@@ -183,4 +186,47 @@ fn outbound_url_local_exception_matches_exact_endpoints_only() {
     ] {
         assert!(!validate_outbound_url(no), "expected refuse: {no}");
     }
+}
+
+#[test]
+fn typed_log_shape_keeps_the_per_field_error_messages() {
+    let valid = serde_json::json!({
+        "topics": [
+            payment_plane::ERC20_TRANSFER_TOPIC,
+            payment_plane::address_to_topic("0x1111111111111111111111111111111111111111"),
+            payment_plane::address_to_topic("0x2222222222222222222222222222222222222222")
+        ],
+        "data": format!("0x{}01", "00".repeat(31)),
+        "transactionHash": format!("0x{}", "aa".repeat(32)),
+        "logIndex": "0x1",
+        "blockNumber": "0x10",
+        "address": "0x3333333333333333333333333333333333333333",
+        "removed": false
+    });
+    let mut missing_data = valid.clone();
+    if let Some(obj) = missing_data.as_object_mut() {
+        obj.remove("data");
+    }
+    assert_eq!(
+        parse_watcher_log(&missing_data, 84532).unwrap_err(),
+        "RPC log missing data"
+    );
+    let mut numeric_topic = valid.clone();
+    numeric_topic["topics"][1] = serde_json::json!(7);
+    assert_eq!(
+        parse_watcher_log(&numeric_topic, 84532).unwrap_err(),
+        "RPC log has malformed topic1"
+    );
+    let mut bad_removed = valid.clone();
+    bad_removed["removed"] = serde_json::json!("no");
+    assert_eq!(
+        parse_watcher_log(&bad_removed, 84532).unwrap_err(),
+        "RPC log has malformed removed flag"
+    );
+    let mut short_topics = valid.clone();
+    short_topics["topics"] = serde_json::json!(["0x00"]);
+    assert_eq!(
+        parse_watcher_log(&short_topics, 84532).unwrap_err(),
+        "RPC Transfer log has malformed topics"
+    );
 }
