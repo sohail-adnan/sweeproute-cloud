@@ -318,6 +318,61 @@ fn test_c26_fee_default_tiers_overrides_and_bounds() {
 
 #[cfg(feature = "mod-fee-policy")]
 #[test]
+fn test_c26_weekly_tiers_editable_validated_and_backward_compatible() {
+    use crate::fee::*;
+    // An edited table drives resolution: two tiers, cheaper sooner.
+    let mut edited = FeeSchedule::default_schedule();
+    edited.weekly_tiers = vec![
+        WeeklyTier {
+            tier: 0,
+            min_weekly_settled_volume_usd_micros: 0,
+            platform_fee_bps: 100,
+        },
+        WeeklyTier {
+            tier: 1,
+            min_weekly_settled_volume_usd_micros: 1_000_000_000,
+            platform_fee_bps: 25,
+        },
+    ];
+    assert!(edited.validate().is_ok());
+    let resolved = edited.resolve(None, 1_000_000_000);
+    assert_eq!(resolved.platform.platform_fee_bps, 25);
+    assert_eq!(resolved.source, FeeSource::WeeklyTier);
+    // A rising percentage is not a tier table.
+    let mut rising = edited.clone();
+    rising.weekly_tiers[1].platform_fee_bps = 150;
+    assert!(rising.validate().is_err());
+    // Floors must start at zero and strictly increase.
+    let mut shifted = edited.clone();
+    shifted.weekly_tiers[0].min_weekly_settled_volume_usd_micros = 5;
+    assert!(shifted.validate().is_err());
+    let mut flat_floors = edited.clone();
+    flat_floors.weekly_tiers[1].min_weekly_settled_volume_usd_micros = 0;
+    assert!(flat_floors.validate().is_err());
+    // Numbering must be sequential from zero, and empty is invalid.
+    let mut renumbered = edited.clone();
+    renumbered.weekly_tiers[1].tier = 7;
+    assert!(renumbered.validate().is_err());
+    let mut empty = edited.clone();
+    empty.weekly_tiers = Vec::new();
+    assert!(empty.validate().is_err());
+    // A schedule stored before editable tiers (no weeklyTiers in
+    // the JSON) deserializes with the built-in table and resolves
+    // exactly as before.
+    let stored = r#"{"epoch":3,"default":{"flatFeeUsdMicros":1000000,"platformFeeBps":100},"operatorOverride":null,"merchantOverrides":{},"merchantOverridesAllowed":false,"mappedMerchants":[],"operatorMarkupBps":0}"#;
+    let legacy: FeeSchedule = serde_json::from_str(stored).unwrap();
+    assert_eq!(legacy.weekly_tiers, default_weekly_tiers());
+    assert_eq!(
+        legacy
+            .resolve(None, 70_000_000_000)
+            .platform
+            .platform_fee_bps,
+        90
+    );
+}
+
+#[cfg(feature = "mod-fee-policy")]
+#[test]
 fn test_c26_fee_draft_preview_second_approval_audit() {
     use crate::fee::*;
     let current = FeeSchedule::default_schedule();

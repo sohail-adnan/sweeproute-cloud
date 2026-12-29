@@ -191,6 +191,14 @@
       "maxBodyBytes": 0
     },
     {
+      "method": "GET",
+      "path": "/admin/policies/tiers",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
       "method": "PUT",
       "path": "/admin/policies",
       "caller": "admin",
