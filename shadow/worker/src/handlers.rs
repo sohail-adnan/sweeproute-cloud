@@ -234,6 +234,20 @@ pub(crate) async fn publish_signed_config(
     actor: &str,
 ) -> ApiResult<Response> {
     let config: sweeproute_cloud_shadow::SignedConfig = parse_body(body)?;
+    execute_publish_signed_config(&config, env, actor).await
+}
+
+/// The verified publish path, shared by the direct route and by
+/// an approved pending action (packet 3b). Verification, epoch
+/// monotonicity, and the audit row are identical either way; only
+/// the actor recorded differs.
+#[cfg(feature = "mod-signed-config")]
+pub(crate) async fn execute_publish_signed_config(
+    config: &sweeproute_cloud_shadow::SignedConfig,
+    env: &Env,
+    actor: &str,
+) -> ApiResult<Response> {
+    let config = config.clone();
     // Fail closed without the pinned platform public key, and
     // verify before anything is stored. Signing stays external.
     let configured = env
@@ -335,7 +349,7 @@ pub(crate) async fn publish_signed_config(
 }
 
 #[cfg(feature = "mod-signed-config")]
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RevokeLicence {
     operator_id: String,
@@ -352,6 +366,18 @@ fn default_revocation_mode() -> String {
 #[cfg(feature = "mod-signed-config")]
 pub(crate) async fn revoke_licence(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let request: RevokeLicence = parse_body(body)?;
+    execute_revoke_licence(&request, env, actor).await
+}
+
+/// The revocation path, shared by the direct route and by an
+/// approved pending action (packet 3b).
+#[cfg(feature = "mod-signed-config")]
+pub(crate) async fn execute_revoke_licence(
+    request: &RevokeLicence,
+    env: &Env,
+    actor: &str,
+) -> ApiResult<Response> {
+    let request = request.clone();
     // Records revocation state and bumps epoch. Next externally
     // signed config carries immediate or grace mode to operator:
     // immediate pauses new invoices on receipt, grace pauses at

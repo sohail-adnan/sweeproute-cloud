@@ -237,6 +237,78 @@
       "scope": null,
       "rateLimitPerMinute": 120,
       "maxBodyBytes": 0
+    },
+    {
+      "method": "POST",
+      "path": "/admin/policies/drafts",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 16384
+    },
+    {
+      "method": "GET",
+      "path": "/admin/policies/drafts",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "POST",
+      "path": "/admin/policies/drafts/preview",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/admin/policies/drafts/submit",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/admin/policies/drafts/approve",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/admin/policies/drafts/apply",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/admin/approvals",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 65536
+    },
+    {
+      "method": "GET",
+      "path": "/admin/approvals",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "POST",
+      "path": "/admin/approvals/approve",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
     }
   ],
   "merchantTombstones": [

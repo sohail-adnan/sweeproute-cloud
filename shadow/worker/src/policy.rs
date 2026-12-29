@@ -202,6 +202,27 @@ mod tests {
             "POST",
             "/admin/policies/drafts/approve"
         )));
+        // Packet 3b approval routes (fee drafts and pending
+        // actions): named may use all of them, legacy none.
+        for (method, path) in [
+            ("POST", "/admin/policies/drafts"),
+            ("GET", "/admin/policies/drafts"),
+            ("POST", "/admin/policies/drafts/preview"),
+            ("POST", "/admin/policies/drafts/submit"),
+            ("POST", "/admin/policies/drafts/apply"),
+            ("POST", "/admin/approvals"),
+            ("GET", "/admin/approvals"),
+            ("POST", "/admin/approvals/approve"),
+        ] {
+            assert!(
+                async_std::task::block_on(admin_allowed(&named, method, path)),
+                "named admin must reach {method} {path}"
+            );
+            assert!(
+                !async_std::task::block_on(admin_allowed(&legacy, method, path)),
+                "legacy admin must be denied {method} {path}"
+            );
+        }
         // The legacy role holds only enumerated routes: anything
         // else denies by absence. (The named role's wildcard also
         // covers future admin routes; route existence itself is

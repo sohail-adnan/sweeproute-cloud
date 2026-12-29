@@ -91,8 +91,9 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
     }
     match (method, path) {
         ("GET", _) => 0,
-        ("POST", "/operator/catchup" | "/admin/signed-config") => 65_536,
-        ("POST", "/admin/operators") | ("PUT", "/admin/policies" | "/admin/deployments") => 16_384,
+        ("POST", "/operator/catchup" | "/admin/signed-config" | "/admin/approvals") => 65_536,
+        ("POST", "/admin/operators" | "/admin/policies/drafts")
+        | ("PUT", "/admin/policies" | "/admin/deployments") => 16_384,
         _ => 4_096,
     }
 }
@@ -382,7 +383,16 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
         }
     };
     let actor = admin.as_ref().map_or("unknown", |a| a.id.as_str());
-    dispatch(method, &path, &body, &env, identity.as_ref(), actor).await
+    dispatch(
+        method,
+        &path,
+        &body,
+        &env,
+        identity.as_ref(),
+        admin.as_ref(),
+        actor,
+    )
+    .await
 }
 
 fn check_admin(req: &Request, env: &Env) -> ApiResult<AdminIdentity> {
@@ -451,6 +461,7 @@ async fn dispatch(
     body: &str,
     env: &Env,
     identity: Option<&Identity>,
+    admin: Option<&AdminIdentity>,
     actor: &str,
 ) -> ApiResult<Response> {
     let _ = (body, env, identity);
@@ -487,6 +498,24 @@ async fn dispatch(
         ("POST", "/admin/signed-config") => publish_signed_config(body, env, actor).await,
         #[cfg(feature = "mod-signed-config")]
         ("POST", "/admin/licence/revoke") => revoke_licence(body, env, actor).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("POST", "/admin/approvals") => create_pending_action(body, env, admin).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("GET", "/admin/approvals") => list_pending_actions(env).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("POST", "/admin/approvals/approve") => approve_pending_action(body, env, admin).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("POST", "/admin/policies/drafts") => create_fee_draft(body, env, admin).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("GET", "/admin/policies/drafts") => list_fee_drafts(env).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("POST", "/admin/policies/drafts/preview") => preview_fee_draft(body, env).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("POST", "/admin/policies/drafts/submit") => submit_fee_draft(body, env, admin).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("POST", "/admin/policies/drafts/approve") => approve_fee_draft(body, env, admin).await,
+        #[cfg(feature = "mod-fee-policy")]
+        ("POST", "/admin/policies/drafts/apply") => apply_fee_draft(body, env, admin).await,
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/policies") => list_policies(env).await,
         #[cfg(feature = "mod-fee-policy")]
@@ -525,7 +554,9 @@ pub(crate) fn audit_stmt(
         .map_err(storage_err)
 }
 
+mod approvals;
 mod handlers;
+use approvals::*;
 use handlers::*;
 
 #[cfg(feature = "mod-policy")]
