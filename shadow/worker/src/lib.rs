@@ -338,6 +338,10 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
                 .unwrap_or_default()
         })
         .unwrap_or_default();
+    let raw_query = req
+        .url()
+        .map(|url| url.query().unwrap_or_default().to_string())
+        .unwrap_or_default();
     let declared = req
         .headers()
         .get("Content-Length")
@@ -426,6 +430,7 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
         admin.as_ref(),
         actor,
         &query,
+        &raw_query,
     )
     .await
 }
@@ -513,6 +518,7 @@ async fn dispatch(
     admin: Option<&AdminIdentity>,
     actor: &str,
     query: &str,
+    raw_query: &str,
 ) -> ApiResult<Response> {
     let _ = (body, env, identity, query);
     match (method, path) {
@@ -535,7 +541,7 @@ async fn dispatch(
         )
         .map_err(storage_err),
         #[cfg(feature = "mod-operators")]
-        ("GET", "/admin/operators") => list_operators(env).await,
+        ("GET", "/admin/operators") => list_operators(env, raw_query).await,
         #[cfg(feature = "mod-operators")]
         ("POST", "/admin/operators") => create_operator(body, env, actor).await,
         #[cfg(feature = "mod-keys")]
@@ -573,17 +579,17 @@ async fn dispatch(
         #[cfg(feature = "mod-fee-policy")]
         ("POST", "/admin/policies/drafts/apply") => apply_fee_draft(body, env, admin).await,
         #[cfg(feature = "mod-fee-policy")]
-        ("GET", "/admin/policies") => list_policies(env).await,
+        ("GET", "/admin/policies") => list_policies(env, raw_query).await,
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/policies/tiers") => list_weekly_tiers(env).await,
         #[cfg(feature = "mod-fee-policy")]
         ("PUT", "/admin/policies") => upsert_policy(body, env, actor).await,
         #[cfg(feature = "mod-fee-policy")]
-        ("GET", "/admin/audit-log") => list_audit(env).await,
+        ("GET", "/admin/audit-log") => list_audit(env, raw_query).await,
         #[cfg(feature = "mod-search")]
         ("GET", "/admin/search") => search_audit(env, query).await,
         #[cfg(feature = "mod-deployments")]
-        ("GET", "/admin/deployments") => list_deployments(env).await,
+        ("GET", "/admin/deployments") => list_deployments(env, raw_query).await,
         #[cfg(feature = "mod-deployments")]
         ("PUT", "/admin/deployments") => upsert_deployment(body, env, actor).await,
         #[cfg(feature = "mod-heartbeat")]
@@ -622,9 +628,11 @@ pub(crate) fn audit_stmt(
 
 mod approvals;
 mod handlers;
+mod lists;
 mod services;
 use approvals::*;
 use handlers::*;
+use lists::*;
 use services::*;
 
 #[cfg(feature = "mod-policy")]

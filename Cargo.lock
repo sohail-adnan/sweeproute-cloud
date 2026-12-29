@@ -905,6 +905,9 @@ dependencies = [
 [[package]]
 name = "sweeproute-edge"
 version = "0.1.0"
+dependencies = [
+ "url",
+]
 
 [[package]]
 name = "sweeproute-fee-terms"

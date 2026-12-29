@@ -118,19 +118,44 @@ pub(crate) async fn create_operator(
 
 pub(crate) async fn list_operators(
     env: &Env,
-) -> std::result::Result<Vec<OperatorRecord>, crate::ApiError> {
+    params: &sweeproute_core::edge::PageParams,
+) -> std::result::Result<(Vec<OperatorRecord>, Option<String>), crate::ApiError> {
     let db = env
         .d1("DB")
         .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    let stmt = db.prepare(format!(
-        "SELECT {OPERATOR_COLUMNS} FROM operators ORDER BY created_at DESC LIMIT 500"
-    ));
+    let fetch = params.limit + 1;
+    let stmt = match &params.cursor {
+        None => db
+            .prepare(format!(
+                "SELECT {OPERATOR_COLUMNS} FROM operators \
+                 ORDER BY created_at DESC, id DESC LIMIT ?1"
+            ))
+            .bind(&[(fetch as f64).into()])
+            .map_err(|e| crate::ApiError::Internal(e.to_string()))?,
+        Some(cursor) => {
+            let Some((created_at, id)) = cursor.split_once('|') else {
+                return Err(crate::ApiError::BadRequest("invalid cursor".to_string()));
+            };
+            db.prepare(format!(
+                "SELECT {OPERATOR_COLUMNS} FROM operators \
+                 WHERE created_at < ?1 OR (created_at = ?1 AND id < ?2) \
+                 ORDER BY created_at DESC, id DESC LIMIT ?3"
+            ))
+            .bind(&[created_at.into(), id.into(), (fetch as f64).into()])
+            .map_err(|e| crate::ApiError::Internal(e.to_string()))?
+        }
+    };
     let res = stmt
         .all()
         .await
         .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    res.results::<OperatorRecord>()
-        .map_err(|e| crate::ApiError::Internal(e.to_string()))
+    let rows = res
+        .results::<OperatorRecord>()
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    let page = sweeproute_core::edge::make_page(rows, params.limit, |r| {
+        format!("{}|{}", r.created_at, r.id)
+    });
+    Ok((page.items, page.next_cursor))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -152,34 +177,53 @@ pub(crate) struct AuditLogRecord {
 }
 
 /// Audit limit is clamped, never trusted raw (same bound as the Axum path).
+/// The clamp rule itself lives once in the edge crate (row 43).
 pub(crate) fn clamp_audit_limit(raw: Option<i64>) -> i64 {
-    raw.unwrap_or(100).clamp(1, 500)
+    sweeproute_core::edge::clamp_page_limit(raw, 100, 500)
 }
 
 pub(crate) async fn list_audit_log(
     env: &Env,
     limit: i64,
-) -> std::result::Result<Vec<AuditLogRecord>, crate::ApiError> {
+    after: Option<i64>,
+) -> std::result::Result<(Vec<AuditLogRecord>, Option<String>), crate::ApiError> {
     let db = env
         .d1("DB")
         .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    let stmt = db
-        .prepare(
-            "SELECT id, chain_id AS chainId, operator_collector AS operatorCollector, \
-             recipient, old_flat_usd_micros AS oldFlatUsdMicros, \
-             new_flat_usd_micros AS newFlatUsdMicros, old_platform_bps AS oldPlatformBps, \
-             new_platform_bps AS newPlatformBps, old_operator_bps AS oldOperatorBps, \
-             new_operator_bps AS newOperatorBps, actor, reason, created_at AS createdAt \
-             FROM fee_policy_audit_log ORDER BY id DESC LIMIT ?1",
-        )
-        .bind(&[(limit as f64).into()])
-        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    let fetch = limit + 1;
+    let stmt = match after {
+        None => db
+            .prepare(
+                "SELECT id, chain_id AS chainId, operator_collector AS operatorCollector, \
+                 recipient, old_flat_usd_micros AS oldFlatUsdMicros, \
+                 new_flat_usd_micros AS newFlatUsdMicros, old_platform_bps AS oldPlatformBps, \
+                 new_platform_bps AS newPlatformBps, old_operator_bps AS oldOperatorBps, \
+                 new_operator_bps AS newOperatorBps, actor, reason, created_at AS createdAt \
+                 FROM fee_policy_audit_log ORDER BY id DESC LIMIT ?1",
+            )
+            .bind(&[(fetch as f64).into()])
+            .map_err(|e| crate::ApiError::Internal(e.to_string()))?,
+        Some(after) => db
+            .prepare(
+                "SELECT id, chain_id AS chainId, operator_collector AS operatorCollector, \
+                 recipient, old_flat_usd_micros AS oldFlatUsdMicros, \
+                 new_flat_usd_micros AS newFlatUsdMicros, old_platform_bps AS oldPlatformBps, \
+                 new_platform_bps AS newPlatformBps, old_operator_bps AS oldOperatorBps, \
+                 new_operator_bps AS newOperatorBps, actor, reason, created_at AS createdAt \
+                 FROM fee_policy_audit_log WHERE id < ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .bind(&[(after as f64).into(), (fetch as f64).into()])
+            .map_err(|e| crate::ApiError::Internal(e.to_string()))?,
+    };
     let res = stmt
         .all()
         .await
         .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    res.results::<AuditLogRecord>()
-        .map_err(|e| crate::ApiError::Internal(e.to_string()))
+    let rows = res
+        .results::<AuditLogRecord>()
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    let page = sweeproute_core::edge::make_page(rows, limit, |r| r.id.to_string());
+    Ok((page.items, page.next_cursor))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -303,9 +347,17 @@ pub(crate) async fn upsert_deployment(
 /// arms were compiled out before.
 pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()> {
     #[cfg(feature = "mod-admin-operators")]
-    let router = router.get_async("/admin/operators", |_req, ctx| async move {
-        match list_operators(&ctx.env).await {
-            Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "operators": list })),
+    let router = router.get_async("/admin/operators", |req, ctx| async move {
+        let params = sweeproute_core::edge::page_params(
+            req.url().ok().as_ref().and_then(|u| u.query()),
+            100,
+            500,
+        );
+        match list_operators(&ctx.env, &params).await {
+            Ok((list, next_cursor)) => crate::ok_json(
+                &ctx.env,
+                &serde_json::json!({ "operators": list, "nextCursor": next_cursor }),
+            ),
             Err(e) => e.into_response(&ctx.env),
         }
     });
@@ -347,8 +399,28 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
                 }
             },
         };
-        match list_audit_log(&ctx.env, clamp_audit_limit(limit)).await {
-            Ok(logs) => crate::ok_json(&ctx.env, &serde_json::json!({ "auditLogs": logs })),
+        let raw_cursor = req
+            .url()
+            .ok()
+            .and_then(|u| crate::validation::query_param(&u, "cursor"));
+        let after = match raw_cursor.as_deref() {
+            None => None,
+            Some(v) => match sweeproute_core::edge::cursor_i64(v) {
+                Some(n) => Some(n),
+                None => {
+                    return crate::validation::err_field_json(
+                        &ctx.env,
+                        "cursor",
+                        "cursor must be an integer",
+                    );
+                }
+            },
+        };
+        match list_audit_log(&ctx.env, clamp_audit_limit(limit), after).await {
+            Ok((logs, next_cursor)) => crate::ok_json(
+                &ctx.env,
+                &serde_json::json!({ "auditLogs": logs, "nextCursor": next_cursor }),
+            ),
             Err(e) => e.into_response(&ctx.env),
         }
     });
