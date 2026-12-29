@@ -32,6 +32,17 @@ database_name = "sweeproute-shadow"
 database_id = "17036cae-8576-4aef-97af-a51534c488c1"
 migrations_dir = "migrations"
 
+# Hand-rolled row 20 provisioning (approved 2026-12-29, shadow scope):
+# same RATE_LIMITER binding shape as the live testnet Worker, in its
+# own rate-limit namespace. The shadow Worker's per-route limits are
+# the gateway rule numbers (row 21, enforced at the Cloudflare
+# gateway/WAF layer); this binding is provisioned so the shadow
+# Worker carries the same platform limiter as the live one.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "2002"
+simple = { limit = 120, period = 60 }
+
 [env.shadow]
 name = "sweeproute-cloud-shadow"
 workers_dev = true
@@ -46,3 +57,8 @@ binding = "DB"
 database_name = "sweeproute-shadow"
 database_id = "17036cae-8576-4aef-97af-a51534c488c1"
 migrations_dir = "migrations"
+
+[[env.shadow.ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "2002"
+simple = { limit = 120, period = 60 }

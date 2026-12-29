@@ -17,6 +17,11 @@ command = "cargo install -q --locked --version 0.10.0 worker-build && worker-bui
 [vars]
 # Reviewed public origin; pipeline health smoke target (C19.E3), never a typed input.
 PUBLIC_WORKER_URL = "https://sweeproute-cloud-worker.sohail-adnan-c17.workers.dev"
+# Hand-rolled row 20: turn on the Cloudflare rate-limit binding path in
+# auth.rs. The [[ratelimits]] binding below is provisioned with it, so
+# the platform limiter is the authority; the per-isolate limiters stay
+# as the stated fallback if the binding call ever errors.
+RATE_LIMIT_BINDING_ENABLED = "true"
 # Exact CORS allowlist, comma-separated origins only (no wildcard). Empty = no cross-origin access.
 ALLOWED_ORIGIN = "https://sweeproute-cloud-preview.sohail-adnan-c17.workers.dev"
 BASE_FACTORY = "0x0000000000000000000000000000000000000000"
@@ -56,3 +61,13 @@ migrations_dir = "migrations"
 # Active cron trigger running the scheduled watcher/reconciliation handler
 [triggers]
 crons = ["*/5 * * * *"]
+
+# Hand-rolled row 20 provisioning (approved 2026-12-29, testnet scope):
+# the global auth rate-limit binding the code in auth.rs reads as
+# env.rate_limiter("RATE_LIMITER"). Limits mirror the per-isolate
+# fallback exactly: 120 requests per 60 seconds per hashed token
+# bucket. namespace_id is an account-unique rate-limit namespace.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "2001"
+simple = { limit = 120, period = 60 }
