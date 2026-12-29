@@ -283,12 +283,20 @@ fn test_c25_licence_upsert_placeholder_count_matches_columns() {
 }
 
 #[test]
-fn test_tour_no_auth_shadow_only() {
-    assert!(tour_no_auth(Some("shadow"), Some("true")));
-    assert!(tour_no_auth(Some("shadow"), Some("TRUE")));
-    assert!(!tour_no_auth(Some("shadow"), Some("false")));
-    assert!(!tour_no_auth(Some("shadow"), None));
-    assert!(!tour_no_auth(Some("production"), Some("true")));
-    assert!(!tour_no_auth(Some("testnet"), Some("true")));
-    assert!(!tour_no_auth(None, Some("true")));
+fn test_tour_no_auth_path_is_deleted() {
+    // OWASP fix 2026-12-29: the tour bypass let anyone read the
+    // shadow admin routes with no credential. The code path and
+    // its config flag are deleted, not just switched off, so no
+    // configuration can bring the bypass back.
+    let lib = include_str!("lib.rs");
+    assert!(!lib.contains("tour_no_auth"), "tour bypass must stay deleted");
+    assert!(
+        !lib.contains("SHADOW_TOUR_NO_AUTH"),
+        "tour flag read must stay deleted"
+    );
+    let toml = include_str!("../../wrangler.toml");
+    assert!(
+        !toml.contains("SHADOW_TOUR_NO_AUTH"),
+        "tour flag must stay out of wrangler.toml"
+    );
 }

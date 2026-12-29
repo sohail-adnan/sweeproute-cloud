@@ -178,19 +178,6 @@ pub fn admin_auth_decision(presented: Option<&str>, configured: Option<&str>) ->
     }
 }
 
-/// Temporary tour mode, Sohail approved 2026-12-27: admin token
-/// check is disabled ONLY when SHADOW_ENV is exactly "shadow" and
-/// SHADOW_TOUR_NO_AUTH is exactly "true". Any other environment,
-/// including production/testnet live, keeps fail-closed auth.
-/// Restore plan: set SHADOW_TOUR_NO_AUTH=false (or remove it) in
-/// shadow/wrangler.toml and redeploy shadow; token check returns.
-pub fn tour_no_auth(shadow_env: Option<&str>, flag: Option<&str>) -> bool {
-    shadow_env.map(str::trim) == Some("shadow")
-        && flag
-            .map(str::trim)
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-}
-
 pub fn bearer_token(header: Option<&str>) -> Option<&str> {
     sweeproute_cloud_shadow::edge::parse_bearer(header)
 }
@@ -436,18 +423,6 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
 }
 
 fn check_admin(req: &Request, env: &Env) -> ApiResult<AdminIdentity> {
-    if tour_no_auth(
-        env.var("SHADOW_ENV").ok().map(|v| v.to_string()).as_deref(),
-        env.var("SHADOW_TOUR_NO_AUTH")
-            .ok()
-            .map(|v| v.to_string())
-            .as_deref(),
-    ) {
-        return Ok(AdminIdentity {
-            id: "tour-no-auth".into(),
-            named: false,
-        });
-    }
     let header = req.headers().get("Authorization").map_err(storage_err)?;
     let identities = env
         .secret("ADMIN_IDENTITIES_JSON")
