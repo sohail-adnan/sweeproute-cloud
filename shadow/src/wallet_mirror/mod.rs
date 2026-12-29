@@ -289,6 +289,30 @@ impl Store {
         Ok(self.wallet_mirror.values().cloned().collect())
     }
 
+    /// List mirrored wallets for ONE operator (item K): the
+    /// operator's own tenant view of the mirror — his operator
+    /// wallets plus his merchants' wallets, and nothing from
+    /// any other operator. The caller must hold the config-read
+    /// scope and must be that operator (`require_self`); a
+    /// cross-operator read is refused with the store's existing
+    /// fail-closed `Forbidden`. Cross-operator listing stays
+    /// with named platform admins only (`list_wallets` above,
+    /// audited admin paths).
+    pub fn list_wallets_for_operator(
+        &self,
+        identity: &Identity,
+        operator_id: &str,
+    ) -> Result<Vec<WalletMirrorEntry>> {
+        identity.require(Scope::ConfigRead)?;
+        identity.require_self(operator_id)?;
+        Ok(self
+            .wallet_mirror
+            .values()
+            .filter(|entry| entry.operator_id == operator_id)
+            .cloned()
+            .collect())
+    }
+
     fn wallet_policy_write(
         &mut self,
         admin: &AdminIdentity,
