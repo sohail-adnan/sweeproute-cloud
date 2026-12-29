@@ -216,6 +216,14 @@
     },
     {
       "method": "GET",
+      "path": "/admin/revoked-count",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
       "path": "/admin/policies",
       "caller": "admin",
       "scope": null,

@@ -321,3 +321,35 @@ pub(crate) async fn list_licences(env: &Env) -> ApiResult<Response> {
     .await?;
     ok(&serde_json::json!({ "licences": rows }))
 }
+
+// ------------------------------------------------------------ revoked count
+
+/// One COUNT(*) result row, shared by both counts below.
+#[cfg(feature = "mod-signed-config")]
+#[derive(Deserialize)]
+pub(crate) struct CountRow {
+    n: i64,
+}
+
+#[cfg(feature = "mod-signed-config")]
+async fn count_rows(env: &Env, sql: &str) -> ApiResult<i64> {
+    let rows = list_rows::<CountRow>(env, sql).await?;
+    Ok(rows.first().map(|row| row.n).unwrap_or(0))
+}
+
+/// Revocation totals for the admin panel header: how many
+/// licences are revoked and how many operator keys are revoked.
+#[cfg(feature = "mod-signed-config")]
+pub(crate) async fn revoked_count(env: &Env) -> ApiResult<Response> {
+    let licences = count_rows(
+        env,
+        "SELECT COUNT(*) AS n FROM licence_state WHERE revoked_at IS NOT NULL",
+    )
+    .await?;
+    let keys = count_rows(
+        env,
+        "SELECT COUNT(*) AS n FROM operator_keys WHERE revoked <> 0",
+    )
+    .await?;
+    ok(&serde_json::json!({ "revokedLicences": licences, "revokedKeys": keys }))
+}
