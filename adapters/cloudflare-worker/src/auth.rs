@@ -15,7 +15,7 @@ thread_local! {
 }
 
 fn rate_limited(key: &str) -> bool {
-    let now = worker::Date::now().as_millis() / 1000;
+    let now = crate::now_unix_seconds();
     let global_ok = GLOBAL_RATE_LIMITER.with(|rl| rl.borrow_mut().allow("__global__", now));
     let key_ok = RATE_LIMITER.with(|rl| rl.borrow_mut().allow(key, now));
     !(global_ok && key_ok)

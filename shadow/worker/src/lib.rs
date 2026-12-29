@@ -39,6 +39,15 @@ use worker::*;
 pub(crate) type ApiError = (u16, String);
 pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 
+/// The one clock for the shadow worker (hand-rolled list
+/// row 36): unix seconds from the Worker `Date` API. Every
+/// wall-clock "now" in this worker comes from here. (It cannot
+/// live in the portable core crates: it needs the Worker
+/// runtime.)
+pub(crate) fn now_unix_seconds() -> u64 {
+    (worker::Date::now().as_millis() / 1000) as u64
+}
+
 pub(crate) fn err(status: u16, message: &str) -> ApiError {
     (status, message.to_string())
 }

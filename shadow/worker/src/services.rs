@@ -160,7 +160,7 @@ pub(crate) async fn report_secret_health(
         sweeproute_cloud_shadow::SecretHealthStatus::Expired => "expired",
         sweeproute_cloud_shadow::SecretHealthStatus::Missing => "missing",
     };
-    let reported_at = (worker::Date::now().as_millis() / 1000) as i64;
+    let reported_at = crate::now_unix_seconds() as i64;
     db(env)?
         .prepare(
             "INSERT INTO credential_health (operator_id, name, fingerprint, status, \
