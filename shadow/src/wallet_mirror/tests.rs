@@ -358,6 +358,7 @@ fn fee_sweep_caps_refuse_bad_pairs_and_unnamed_admins() {
             Some(500_000),
         )
         .is_err());
+}
 
 #[test]
 fn operator_mirror_view_shows_only_its_own_tenant() {
