@@ -144,13 +144,7 @@ pub(crate) fn compiled_in(module: &OperatorModule) -> bool {
 /// explicit false value disables it, and anything else fails
 /// closed so a mistyped variable can never widen the surface.
 pub(crate) fn runtime_allows(value: Option<&str>) -> bool {
-    match value {
-        None => true,
-        Some(raw) => matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "true" | "1" | "on" | "yes"
-        ),
-    }
+    sweeproute_core::edge::env_flag_allows(value)
 }
 
 /// The one enablement rule: compiled in AND runtime-allowed.

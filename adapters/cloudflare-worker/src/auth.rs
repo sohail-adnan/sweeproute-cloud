@@ -55,13 +55,10 @@ pub(crate) fn admin_auth_decision(
 }
 
 fn presented_bearer(req: &Request) -> String {
-    let header = req
-        .headers()
-        .get("authorization")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    header.strip_prefix("Bearer ").unwrap_or("").to_string()
+    let header = req.headers().get("authorization").ok().flatten();
+    sweeproute_core::edge::parse_bearer(header.as_deref())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn rate_limit_bucket(token: &str) -> String {
@@ -107,13 +104,8 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| (503, "API_AUTH_TOKEN secret not configured".to_string()))?;
-    let header = req
-        .headers()
-        .get("authorization")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let token = header.strip_prefix("Bearer ").unwrap_or("");
+    let header = req.headers().get("authorization").ok().flatten();
+    let token = sweeproute_core::edge::parse_bearer(header.as_deref()).unwrap_or("");
     // Bucket by a hash of the presented token; never key on, or compare
     // against, the secret itself before the constant-time check below.
     let bucket = rate_limit_bucket(token);

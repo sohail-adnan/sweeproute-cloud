@@ -848,6 +848,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sweeproute-core",
+ "sweeproute-edge",
  "thiserror",
  "zeroize",
 ]
@@ -867,6 +868,10 @@ dependencies = [
  "tiny-keccak",
  "url",
 ]
+
+[[package]]
+name = "sweeproute-edge"
+version = "0.1.0"
 
 [[package]]
 name = "sweeproute-fee-terms"
