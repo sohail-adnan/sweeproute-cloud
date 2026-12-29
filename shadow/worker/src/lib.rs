@@ -527,6 +527,8 @@ async fn dispatch(
         #[cfg(feature = "mod-deployments")]
         ("PUT", "/admin/deployments") => upsert_deployment(body, env, actor).await,
         #[cfg(feature = "mod-heartbeat")]
+        ("GET", "/admin/heartbeats") => list_heartbeats(env).await,
+        #[cfg(feature = "mod-heartbeat")]
         ("POST", "/operator/heartbeat") => heartbeat(body, env, identity).await,
         #[cfg(feature = "mod-heartbeat")]
         ("POST", "/operator/catchup") => catchup(body, env, identity).await,
@@ -556,8 +558,10 @@ pub(crate) fn audit_stmt(
 
 mod approvals;
 mod handlers;
+mod services;
 use approvals::*;
 use handlers::*;
+use services::*;
 
 #[cfg(feature = "mod-policy")]
 mod policy;

@@ -52,6 +52,12 @@ paths:
       operationId: adminPage
       summary: Admin page shell. Holds no token and no data.
       responses: { "200": { description: HTML admin shell }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/heartbeats:
+    get:
+      operationId: adminListHeartbeats
+      summary: Latest heartbeat per operator, admin view.
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/operators:
     get:
       operationId: adminListOperators
