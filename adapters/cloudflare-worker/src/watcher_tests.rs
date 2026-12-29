@@ -230,4 +230,3 @@ fn typed_log_shape_keeps_the_per_field_error_messages() {
         "RPC Transfer log has malformed topics"
     );
 }
-
