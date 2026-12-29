@@ -202,4 +202,32 @@ pub(crate) async fn list_keys(env: &Env) -> ApiResult<Response> {
         });
     }
     ok(&serde_json::json!({ "keys": rows }))
+// ------------------------------------------------------------ licences
+
+#[cfg(feature = "mod-signed-config")]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LicenceRow {
+    operator_id: String,
+    operator_name: String,
+    epoch: i64,
+    expires_at: i64,
+    grace_secs: i64,
+    revoked_at: Option<i64>,
+}
+
+/// Licence state per operator, joined with the operator name so
+/// the admin panel shows whose licence each row is.
+#[cfg(feature = "mod-signed-config")]
+pub(crate) async fn list_licences(env: &Env) -> ApiResult<Response> {
+    let rows = list_rows::<LicenceRow>(
+        env,
+        "SELECT l.operator_id AS operator_id, o.name AS operator_name, \
+                l.epoch AS epoch, l.expires_at AS expires_at, \
+                l.grace_secs AS grace_secs, l.revoked_at AS revoked_at \
+         FROM licence_state l JOIN operators o ON o.id = l.operator_id \
+         ORDER BY l.operator_id LIMIT 100",
+    )
+    .await?;
+    ok(&serde_json::json!({ "licences": rows }))
 }

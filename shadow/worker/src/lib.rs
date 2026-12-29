@@ -501,6 +501,8 @@ async fn dispatch(
         #[cfg(feature = "mod-signed-config")]
         ("POST", "/admin/licence/revoke") => revoke_licence(body, env, actor).await,
         #[cfg(feature = "mod-signed-config")]
+        ("GET", "/admin/licences") => list_licences(env).await,
+        #[cfg(feature = "mod-signed-config")]
         ("POST", "/admin/approvals") => create_pending_action(body, env, admin).await,
         #[cfg(feature = "mod-signed-config")]
         ("GET", "/admin/approvals") => list_pending_actions(env).await,
