@@ -149,6 +149,17 @@ impl CorsDecision {
 /// Normalise an exact `scheme://host[:port]` origin, or reject it.
 /// Scheme/host are lower-cased and a default port is dropped so operator
 /// config matches the serialised `Origin` a browser sends.
+///
+/// The parsing is the `url` crate's (hand-rolled list row 24): the
+/// hand parser (scheme split, IPv6 brackets, port parsing, host
+/// character rules) is deleted. The strict reject rules on top stay
+/// ours: no credentials, query, fragment, path, or port 0. Known
+/// differences from the hand parser, all in what `Url::parse`
+/// accepts: IDNA names are punycoded (a browser sends punycode
+/// already), an underscore or trailing dot in a host is accepted,
+/// and an IPv6 zone id is rejected. Both the allowlist entries and
+/// the presented origin go through this same function, so matching
+/// stays consistent.
 fn normalize_origin(raw: &str) -> Option<String> {
     if raw.is_empty()
         || raw == "*"
@@ -156,77 +167,70 @@ fn normalize_origin(raw: &str) -> Option<String> {
         || raw
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '*')
+        || raw.contains('@')
+        || raw.contains('?')
+        || raw.contains('#')
     {
         return None;
     }
-    let (scheme, rest) = raw.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "http" && url.scheme() != "https" {
         return None;
     }
-    // No credentials, query or fragment; path must be empty or a lone `/`.
-    if rest.contains('@') || rest.contains('?') || rest.contains('#') {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+    {
         return None;
     }
-    let authority = match rest.split_once('/') {
-        Some((authority, "")) => authority,
-        Some(_) => return None,
-        None => rest,
-    };
-    if authority.is_empty() {
+    if !url.path().is_empty() && url.path() != "/" {
         return None;
     }
-    let (host, port) = split_host_port(authority)?;
-    let host = host.to_ascii_lowercase();
-    if !valid_host(&host) {
+    let origin = url.origin();
+    if !origin.is_tuple() {
         return None;
     }
-    let default_port = if scheme == "https" { 443 } else { 80 };
-    match port {
-        Some(p) if p != default_port => Some(format!("{scheme}://{host}:{p}")),
-        _ => Some(format!("{scheme}://{host}")),
-    }
+    Some(origin.ascii_serialization())
 }
 
-fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
-    if let Some(rest) = authority.strip_prefix('[') {
-        // IPv6 literal: [::1] or [::1]:8080
-        let (host, tail) = rest.split_once(']')?;
-        let port = match tail {
-            "" => None,
-            _ => Some(parse_port(tail.strip_prefix(':')?)?),
-        };
-        // Keep brackets in the normalised host.
-        let host_len = host.len() + 2;
-        return Some((&authority[..host_len], port));
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') => Some((host, Some(parse_port(port)?))),
-        Some(_) => None, // bare IPv6 without brackets is not a valid origin
-        None => Some((authority, None)),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn parse_port(raw: &str) -> Option<u16> {
-    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    fn parsed(config: &str) -> Vec<String> {
+        CorsAllowlist::parse(Some(config)).origins().to_vec()
     }
-    raw.parse::<u16>().ok().filter(|p| *p != 0)
-}
 
-fn valid_host(host: &str) -> bool {
-    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        return !inner.is_empty()
-            && inner
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '%'));
+    #[test]
+    fn origin_normalization_via_url_crate() {
+        assert_eq!(
+            parsed("HTTPS://Example.COM:443"),
+            vec!["https://example.com"]
+        );
+        assert_eq!(
+            parsed("http://example.com:8080"),
+            vec!["http://example.com:8080"]
+        );
+        assert_eq!(
+            parsed("http://[::1]:8080"),
+            vec!["http://[::1]:8080".to_string()]
+        );
+        assert_eq!(parsed("https://example.com/"), vec!["https://example.com"]);
+        for rejected in [
+            "*",
+            "null",
+            "https://example.com/path",
+            "https://user@example.com",
+            "https://example.com:0",
+            "https://example.com:99999",
+            "ftp://example.com",
+            "https://example.com?x=1",
+            "https://exam ple.com",
+            "::1",
+        ] {
+            assert!(parsed(rejected).is_empty(), "expected drop: {rejected}");
+        }
     }
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.starts_with(['.', '-'])
-        && !host.ends_with(['.', '-'])
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-        && !host.contains("..")
 }

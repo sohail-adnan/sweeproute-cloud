@@ -850,6 +850,7 @@ dependencies = [
  "sweeproute-core",
  "sweeproute-edge",
  "thiserror",
+ "url",
  "zeroize",
 ]
 
