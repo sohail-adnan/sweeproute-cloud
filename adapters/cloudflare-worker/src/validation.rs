@@ -9,11 +9,13 @@ pub(crate) fn err_validation_json(
     msg: impl Into<String>,
     field_errors: BTreeMap<String, String>,
 ) -> Result<Response> {
-    Ok(Response::from_json(&serde_json::json!({
-        "error": msg.into(),
-        "fieldErrors": field_errors
-    }))?
-    .with_status(400))
+    crate::with_security_headers(
+        Response::from_json(&serde_json::json!({
+            "error": msg.into(),
+            "fieldErrors": field_errors
+        }))?
+        .with_status(400),
+    )
 }
 
 pub(crate) fn err_field_json(env: &Env, field: &str, msg: impl Into<String>) -> Result<Response> {

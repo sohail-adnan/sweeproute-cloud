@@ -5,9 +5,10 @@
 //! every shadow response builder and must be kept equal to the
 //! live core's copy until both workers share one crate.
 
-/// Content-Security-Policy, frame, content-type and referrer
+/// Content-Security-Policy, frame, content-type, referrer and
+/// HSTS (OWASP LOW-5, 2026-12-29)
 /// headers for document responses.
-pub const SECURITY_HEADERS: [(&str, &str); 4] = [
+pub const SECURITY_HEADERS: [(&str, &str); 5] = [
     (
         "content-security-policy",
         "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
@@ -15,4 +16,8 @@ pub const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("x-frame-options", "DENY"),
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "no-referrer"),
+    (
+        "strict-transport-security",
+        "max-age=31536000; includeSubDomains",
+    ),
 ];
