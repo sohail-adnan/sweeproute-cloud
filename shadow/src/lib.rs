@@ -80,6 +80,7 @@ pub const MODULES: &[Module] = &[
             ("POST", "/admin/signed-config"),
             ("POST", "/admin/licence/revoke"),
             ("GET", "/admin/licences"),
+            ("GET", "/admin/revoked-count"),
             ("POST", "/admin/approvals"),
             ("GET", "/admin/approvals"),
             ("POST", "/admin/approvals/approve"),

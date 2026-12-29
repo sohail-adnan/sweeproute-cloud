@@ -104,6 +104,12 @@ paths:
       summary: Licence state per operator, admin view.
       security: [{ adminCredential: [] }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/revoked-count:
+    get:
+      operationId: adminRevokedCount
+      summary: Counts of revoked licences and revoked operator keys, admin view.
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/licence/revoke:
     post:
       operationId: adminRevokeLicence
