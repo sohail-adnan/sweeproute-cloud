@@ -69,8 +69,8 @@ fn test_predict_invoice_calldata_use_stored_policy_not_caller_fees() {
     assert_eq!(built.terms.operator_fee_bps, 150);
 
     // Predict, invoice snapshot and calldata commit to the same salt/terms.
-    let predict = predict_response(CHAIN, &factory(), &built);
-    let invoice = invoice_response(&built.snapshot);
+    let predict = predict_response(CHAIN, &factory(), &built).unwrap();
+    let invoice = invoice_response(&built.snapshot).unwrap();
     let calldata = calldata_sweep_response(CHAIN, &factory(), &built, 48_500_000).unwrap();
     assert_eq!(predict["salt"], invoice["salt"]);
     assert_eq!(predict["salt"], calldata["salt"]);
@@ -143,8 +143,8 @@ fn test_no_policy_default_predict_invoice_calldata_identical() {
     assert_eq!(built.resolved.policy_epoch, 0);
     assert_eq!(built.resolved.policy_source, "default");
 
-    let predict = predict_response(CHAIN, &factory(), &built);
-    let invoice = invoice_response(&built.snapshot);
+    let predict = predict_response(CHAIN, &factory(), &built).unwrap();
+    let invoice = invoice_response(&built.snapshot).unwrap();
     let calldata = calldata_sweep_response(CHAIN, &factory(), &built, 48_500_000).unwrap();
     assert_eq!(predict["salt"], invoice["salt"]);
     assert_eq!(predict["salt"], calldata["salt"]);
@@ -391,8 +391,8 @@ fn test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata() {
         assert_eq!(policy.operator_fee_bps, 150, "daily {daily_usd}");
         assert_eq!(policy.epoch, 7, "daily {daily_usd}");
         let built = build(&format!("ord-tier-{i}"), Some(policy));
-        let predict = predict_response(CHAIN, &factory(), &built);
-        let invoice = invoice_response(&built.snapshot);
+        let predict = predict_response(CHAIN, &factory(), &built).unwrap();
+        let invoice = invoice_response(&built.snapshot).unwrap();
         let calldata = calldata_sweep_response(CHAIN, &factory(), &built, 47_000_000).unwrap();
         assert_eq!(predict["feeTerms"], invoice["feeTerms"]);
         assert_eq!(predict["feeTerms"], calldata["feeTerms"]);

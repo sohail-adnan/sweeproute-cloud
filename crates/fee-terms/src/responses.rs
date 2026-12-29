@@ -1,10 +1,11 @@
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use sweeproute_core::evm::{
     SweepItem, ZERO_ADDRESS, encode_sweep_calldata, encode_sweep_many_calldata, format_eip55,
     parse_address,
 };
 use sweeproute_core::{
-    FeePolicyConfig, SplitRequest, payment_plane::validate_calldata_guard, quote_split,
+    FeePolicyConfig, SplitQuote, SplitRequest, payment_plane::validate_calldata_guard, quote_split,
 };
 
 use crate::{BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms, resolve_fee_terms};
@@ -28,57 +29,132 @@ pub fn ensure_invoice_sweepable(chain_id: u64, built: &BuiltTerms) -> Result<(),
     validate_calldata_guard(&quote, built.terms.min_gross_amount, 1).map_err(|e| e.to_string())
 }
 
-fn fee_terms_json(resolved: &ResolvedFeeTerms) -> Value {
-    json!({
-        "flatFeeUsdMicros": resolved.flat_fee_usd_micros,
-        "platformFeeBps": resolved.platform_fee_bps,
-        "operatorFeeBps": resolved.operator_fee_bps,
-        "policyEpoch": resolved.policy_epoch,
-        "policySource": resolved.policy_source,
+/// Typed response views (hand-rolled list row 8): the wire
+/// shapes are serde structs, not hand-built `json!` maps. Field
+/// order here is the document order; serde_json maps are
+/// key-sorted either way in this workspace (no preserve_order),
+/// so the emitted bytes are unchanged.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeeTermsView {
+    flat_fee_usd_micros: u32,
+    platform_fee_bps: u16,
+    operator_fee_bps: u16,
+    policy_epoch: u64,
+    policy_source: String,
+}
+
+fn fee_terms_view(resolved: &ResolvedFeeTerms) -> FeeTermsView {
+    FeeTermsView {
+        flat_fee_usd_micros: resolved.flat_fee_usd_micros,
+        platform_fee_bps: resolved.platform_fee_bps,
+        operator_fee_bps: resolved.operator_fee_bps,
+        policy_epoch: resolved.policy_epoch,
+        policy_source: resolved.policy_source.clone(),
+    }
+}
+
+fn to_json<T: Serialize>(view: &T) -> Result<Value, String> {
+    serde_json::to_value(view).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PredictResponse {
+    chain_id: u64,
+    factory: String,
+    token: String,
+    expected_decimals: u8,
+    recipient: String,
+    operator_collector: String,
+    order_id: String,
+    min_gross_amount: String,
+    salt: String,
+    deposit_address: String,
+    fee_terms: FeeTermsView,
+    custody: &'static str,
+}
+
+pub fn predict_response(
+    chain_id: u64,
+    factory: &[u8; 20],
+    built: &BuiltTerms,
+) -> Result<Value, String> {
+    to_json(&PredictResponse {
+        chain_id,
+        factory: format_eip55(factory),
+        token: format_eip55(&built.terms.token),
+        expected_decimals: built.terms.expected_decimals,
+        recipient: built.snapshot.recipient.clone(),
+        operator_collector: built.snapshot.operator_collector.clone(),
+        order_id: built.snapshot.order_id.clone(),
+        min_gross_amount: built.snapshot.min_gross_amount.clone(),
+        salt: built.snapshot.salt.clone(),
+        deposit_address: built.snapshot.deposit_address.clone(),
+        fee_terms: fee_terms_view(&built.resolved),
+        custody: "none",
     })
 }
 
-pub fn predict_response(chain_id: u64, factory: &[u8; 20], built: &BuiltTerms) -> Value {
-    json!({
-        "chainId": chain_id,
-        "factory": format_eip55(factory),
-        "token": format_eip55(&built.terms.token),
-        "expectedDecimals": built.terms.expected_decimals,
-        "recipient": built.snapshot.recipient,
-        "operatorCollector": built.snapshot.operator_collector,
-        "orderId": built.snapshot.order_id,
-        "minGrossAmount": built.snapshot.min_gross_amount,
-        "salt": built.snapshot.salt,
-        "depositAddress": built.snapshot.deposit_address,
-        "feeTerms": fee_terms_json(&built.resolved),
-        "custody": "none"
-    })
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvoiceResponse {
+    id: String,
+    chain_id: u64,
+    order_id: String,
+    recipient: String,
+    operator_collector: String,
+    token: String,
+    expected_decimals: u8,
+    expected_amount: String,
+    min_gross_amount: String,
+    salt: String,
+    deposit_address: String,
+    status: String,
+    received_amount: String,
+    fee_terms: FeeTermsView,
+    custody: &'static str,
 }
 
-pub fn invoice_response(snapshot: &PersistedInvoiceTerms) -> Value {
-    json!({
-        "id": snapshot.salt,
-        "chainId": snapshot.chain_id,
-        "orderId": snapshot.order_id,
-        "recipient": snapshot.recipient,
-        "operatorCollector": snapshot.operator_collector,
-        "token": snapshot.token_address,
-        "expectedDecimals": snapshot.token_decimals,
-        "expectedAmount": snapshot.min_gross_amount,
-        "minGrossAmount": snapshot.min_gross_amount,
-        "salt": snapshot.salt,
-        "depositAddress": snapshot.deposit_address,
-        "status": snapshot.status,
-        "receivedAmount": snapshot.received_amount,
-        "feeTerms": fee_terms_json(&ResolvedFeeTerms {
+pub fn invoice_response(snapshot: &PersistedInvoiceTerms) -> Result<Value, String> {
+    to_json(&InvoiceResponse {
+        id: snapshot.salt.clone(),
+        chain_id: snapshot.chain_id,
+        order_id: snapshot.order_id.clone(),
+        recipient: snapshot.recipient.clone(),
+        operator_collector: snapshot.operator_collector.clone(),
+        token: snapshot.token_address.clone(),
+        expected_decimals: snapshot.token_decimals,
+        expected_amount: snapshot.min_gross_amount.clone(),
+        min_gross_amount: snapshot.min_gross_amount.clone(),
+        salt: snapshot.salt.clone(),
+        deposit_address: snapshot.deposit_address.clone(),
+        status: snapshot.status.clone(),
+        received_amount: snapshot.received_amount.clone(),
+        fee_terms: fee_terms_view(&ResolvedFeeTerms {
             flat_fee_usd_micros: snapshot.flat_fee_usd_micros,
             platform_fee_bps: snapshot.platform_fee_bps,
             operator_fee_bps: snapshot.operator_fee_bps,
             policy_epoch: snapshot.policy_epoch,
             policy_source: snapshot.policy_source.clone(),
         }),
-        "custody": "none"
+        custody: "none",
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CalldataSweepResponse {
+    chain_id: u64,
+    to: String,
+    value: &'static str,
+    method: &'static str,
+    policy_epoch: u64,
+    fee_terms: FeeTermsView,
+    salt: String,
+    deposit_address: String,
+    data: String,
+    custody: &'static str,
 }
 
 pub fn calldata_sweep_response(
@@ -90,18 +166,37 @@ pub fn calldata_sweep_response(
     let quote = quote_for(chain_id, built)?;
     validate_calldata_guard(&quote, built.terms.min_gross_amount, min_net_amount)
         .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "chainId": chain_id,
-        "to": format_eip55(factory),
-        "value": "0",
-        "method": "sweep",
-        "policyEpoch": built.resolved.policy_epoch,
-        "feeTerms": fee_terms_json(&built.resolved),
-        "salt": built.snapshot.salt,
-        "depositAddress": built.snapshot.deposit_address,
-        "data": encode_sweep_calldata(&SweepItem { terms: built.terms, min_net_amount }),
-        "custody": "none"
-    }))
+    to_json(&CalldataSweepResponse {
+        chain_id,
+        to: format_eip55(factory),
+        value: "0",
+        method: "sweep",
+        policy_epoch: built.resolved.policy_epoch,
+        fee_terms: fee_terms_view(&built.resolved),
+        salt: built.snapshot.salt.clone(),
+        deposit_address: built.snapshot.deposit_address.clone(),
+        data: encode_sweep_calldata(&SweepItem {
+            terms: built.terms,
+            min_net_amount,
+        }),
+        custody: "none",
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CalldataSweepManyResponse {
+    chain_id: u64,
+    to: String,
+    value: &'static str,
+    method: &'static str,
+    item_count: usize,
+    policy_epochs: Vec<u64>,
+    fee_terms: Vec<FeeTermsView>,
+    salts: Vec<String>,
+    deposit_addresses: Vec<String>,
+    data: String,
+    custody: &'static str,
 }
 
 pub fn calldata_sweep_many_response(
@@ -119,19 +214,34 @@ pub fn calldata_sweep_many_response(
             min_net_amount: *min_net_amount,
         });
     }
-    Ok(json!({
-        "chainId": chain_id,
-        "to": format_eip55(factory),
-        "value": "0",
-        "method": "sweepMany",
-        "itemCount": items.len(),
-        "policyEpochs": items.iter().map(|(b, _)| b.resolved.policy_epoch).collect::<Vec<_>>(),
-        "feeTerms": items.iter().map(|(b, _)| fee_terms_json(&b.resolved)).collect::<Vec<_>>(),
-        "salts": items.iter().map(|(b, _)| b.snapshot.salt.clone()).collect::<Vec<_>>(),
-        "depositAddresses": items.iter().map(|(b, _)| b.snapshot.deposit_address.clone()).collect::<Vec<_>>(),
-        "data": encode_sweep_many_calldata(&raw_items),
-        "custody": "none"
-    }))
+    to_json(&CalldataSweepManyResponse {
+        chain_id,
+        to: format_eip55(factory),
+        value: "0",
+        method: "sweepMany",
+        item_count: items.len(),
+        policy_epochs: items.iter().map(|(b, _)| b.resolved.policy_epoch).collect(),
+        fee_terms: items
+            .iter()
+            .map(|(b, _)| fee_terms_view(&b.resolved))
+            .collect(),
+        salts: items.iter().map(|(b, _)| b.snapshot.salt.clone()).collect(),
+        deposit_addresses: items
+            .iter()
+            .map(|(b, _)| b.snapshot.deposit_address.clone())
+            .collect(),
+        data: encode_sweep_many_calldata(&raw_items),
+        custody: "none",
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeePreviewResponse {
+    #[serde(flatten)]
+    quote: SplitQuote,
+    policy_epoch: u64,
+    fee_terms: FeeTermsView,
 }
 
 /// Fee preview from the same one source: stored policy or launch default.
@@ -160,10 +270,9 @@ pub fn fee_preview_response(
         operator_fee_bps: resolved.operator_fee_bps,
     })
     .map_err(|e| e.to_string())?;
-    let mut value = serde_json::to_value(&quote).map_err(|e| e.to_string())?;
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("policyEpoch".to_string(), json!(resolved.policy_epoch));
-        obj.insert("feeTerms".to_string(), fee_terms_json(&resolved));
-    }
-    Ok(value)
+    to_json(&FeePreviewResponse {
+        policy_epoch: resolved.policy_epoch,
+        fee_terms: fee_terms_view(&resolved),
+        quote,
+    })
 }
