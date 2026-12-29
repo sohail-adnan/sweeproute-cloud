@@ -148,8 +148,8 @@ def main():
                 f"{name} action SHA-pinned: {action}",
             )
     check(
-        "dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583" in deploy,
-        "rust-toolchain pinned by the 1.95.0 branch commit SHA",
+        "dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a" in deploy,
+        "rust-toolchain pinned by the 1.101.0 branch commit SHA",
     )
 
     pipeline = (ROOT / "scripts/deploy_pipeline.sh").read_text(encoding="utf-8")

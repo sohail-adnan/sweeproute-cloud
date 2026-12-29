@@ -305,10 +305,7 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
     let audit = audit_stmt(
         &database,
         "signed-config.publish",
-        format!(
-            "operator {} epoch {}",
-            config.operator_id, config.epoch
-        ),
+        format!("operator {} epoch {}", config.operator_id, config.epoch),
     )?;
     database
         .batch(vec![insert_config, upsert_licence, audit])
@@ -336,7 +333,9 @@ pub(crate) struct RevokeLicence {
     #[serde(default)]
     revocation_grace_days: u32,
 }
-fn default_revocation_mode() -> String { "immediate".into() }
+fn default_revocation_mode() -> String {
+    "immediate".into()
+}
 
 #[cfg(feature = "mod-signed-config")]
 pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response> {
@@ -348,9 +347,7 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
     if request.revocation_mode != "immediate" && request.revocation_mode != "grace" {
         return Err(err(400, "revocationMode must be immediate or grace"));
     }
-    if request.revocation_grace_days
-        > sweeproute_cloud_shadow::MAX_REVOCATION_GRACE_DAYS
-    {
+    if request.revocation_grace_days > sweeproute_cloud_shadow::MAX_REVOCATION_GRACE_DAYS {
         return Err(err(400, "revocation grace exceeds core limit"));
     }
     if request.revocation_mode == "immediate" && request.revocation_grace_days != 0 {
@@ -397,7 +394,14 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
     let audit = audit_stmt(
         &database,
         "licence.revoke",
-        format!("operator {} at {} mode {} graceDays {} effective {}", request.operator_id, request.revoked_at, request.revocation_mode, request.revocation_grace_days, effective_at),
+        format!(
+            "operator {} at {} mode {} graceDays {} effective {}",
+            request.operator_id,
+            request.revoked_at,
+            request.revocation_mode,
+            request.revocation_grace_days,
+            effective_at
+        ),
     )?;
     database
         .batch(vec![update, audit])
@@ -615,7 +619,11 @@ pub(crate) async fn upsert_deployment(body: &str, env: &Env) -> ApiResult<Respon
 // ------------------------------------------------------------ heartbeat
 
 #[cfg(feature = "mod-heartbeat")]
-pub(crate) async fn heartbeat(body: &str, env: &Env, identity: Option<&Identity>) -> ApiResult<Response> {
+pub(crate) async fn heartbeat(
+    body: &str,
+    env: &Env,
+    identity: Option<&Identity>,
+) -> ApiResult<Response> {
     let identity = identity.ok_or_else(|| err(401, "operator key invalid"))?;
     let beat: sweeproute_cloud_shadow::Heartbeat = parse_body(body)?;
     identity
@@ -647,7 +655,11 @@ pub(crate) async fn heartbeat(body: &str, env: &Env, identity: Option<&Identity>
 }
 
 #[cfg(feature = "mod-heartbeat")]
-pub(crate) async fn catchup(body: &str, env: &Env, identity: Option<&Identity>) -> ApiResult<Response> {
+pub(crate) async fn catchup(
+    body: &str,
+    env: &Env,
+    identity: Option<&Identity>,
+) -> ApiResult<Response> {
     let identity = identity.ok_or_else(|| err(401, "operator key invalid"))?;
     let event: sweeproute_cloud_shadow::CatchupEvent = parse_body(body)?;
     identity
@@ -683,4 +695,3 @@ pub(crate) async fn catchup(body: &str, env: &Env, identity: Option<&Identity>) 
         "applied": applied,
     }))
 }
-

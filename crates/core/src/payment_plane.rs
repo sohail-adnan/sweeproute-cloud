@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::secret_util::{sign_webhook_hmac_secret, SecretString};
+use crate::secret_util::{SecretString, sign_webhook_hmac_secret};
 use crate::{CoreError, FeePolicyConfig, SplitQuote};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

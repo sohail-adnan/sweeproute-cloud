@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{Deserialize, de::DeserializeOwned};
 
 use sweeproute_core::FeePolicyConfig;
 

@@ -4,16 +4,17 @@
 //! answer 410 tombstones; only the scheduled handler remains to drain existing work
 //! until its deletion slice.
 
-use sweeproute_core::evm::{format_eip55, parse_address, ZERO_ADDRESS};
 #[cfg(feature = "mod-admin-policies")]
 use sweeproute_core::FeePolicyConfig;
+use sweeproute_core::evm::{ZERO_ADDRESS, format_eip55, parse_address};
 #[allow(unused_imports)]
 use sweeproute_core::{
+    SUPPORTED_CHAINS,
     cors::{CorsAllowlist, CorsDecision},
-    find_chain, SUPPORTED_CHAINS,
+    find_chain,
 };
 #[allow(unused_imports)]
-use sweeproute_fee_terms::{volume_tier_policy, UpsertPolicyReq};
+use sweeproute_fee_terms::{UpsertPolicyReq, volume_tier_policy};
 use worker::*;
 
 // Strict CORS (CONTRACTS.md C4.R4/C4.E3) is applied once, in the fetch
@@ -146,13 +147,13 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     // storage; every admin JSON route below stays admin-token only.
     match (req.method(), req.path().as_str()) {
         (Method::Get, "/admin") => {
-            return admin::static_asset("text/html; charset=utf-8", admin::ADMIN_HTML)
+            return admin::static_asset("text/html; charset=utf-8", admin::ADMIN_HTML);
         }
         (Method::Get, "/admin.css") => {
-            return admin::static_asset("text/css; charset=utf-8", admin::ADMIN_CSS)
+            return admin::static_asset("text/css; charset=utf-8", admin::ADMIN_CSS);
         }
         (Method::Get, "/admin.js") => {
-            return admin::static_asset("application/javascript; charset=utf-8", admin::ADMIN_JS)
+            return admin::static_asset("application/javascript; charset=utf-8", admin::ADMIN_JS);
         }
         _ => {}
     }
@@ -205,7 +206,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                     Err(e) => return err_json(&env, 400, e.to_string()),
                 },
                 None => {
-                    return err_json(&env, 400, "operatorCollector query parameter is required")
+                    return err_json(&env, 400, "operatorCollector query parameter is required");
                 }
             };
             let recipient = match param("recipient")

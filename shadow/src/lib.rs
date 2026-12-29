@@ -265,7 +265,7 @@ pub struct FeePolicy {
 impl FeePolicy {
     pub fn validate(&self) -> Result<()> {
         use sweeproute_core::constants::{
-            find_chain, MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS,
+            MAX_OPERATOR_FEE_BPS, MAX_PLATFORM_FEE_BPS, MAX_PLATFORM_FLAT_USD_MICROS, find_chain,
         };
         if find_chain(self.chain_id).is_none() {
             return Err(ShadowError::Invalid(format!(

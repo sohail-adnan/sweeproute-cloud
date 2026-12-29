@@ -1,8 +1,8 @@
 [package]
 name = "sweeproute-cloud-shadow"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.85"
+edition = "2024"
+rust-version = "1.101"
 publish = false
 license = "LicenseRef-Proprietary"
 description = "Shadow clean SweepRoute cloud control plane. Operator control only; not deployed; live cloud untouched until cutover proof (CONTRACTS.md C25)."

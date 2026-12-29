@@ -1,8 +1,8 @@
 [package]
 name = "sweeproute-cloud-shadow-worker"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.85"
+edition = "2024"
+rust-version = "1.101"
 publish = false
 license = "LicenseRef-Proprietary"
 description = "Shadow Cloudflare Worker adapter for the clean SweepRoute cloud control plane. Operator control only; not deployed; live cloud untouched until shadow proof and cutover (CONTRACTS.md C25)."

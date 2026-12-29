@@ -246,16 +246,18 @@ fn test_mismatched_stored_policy_fails_closed() {
     // Policy stored for another recipient must not be silently applied.
     let mut wrong_recipient = stored_policy();
     wrong_recipient.recipient = "0x000000000000000000000000000000000000B002".to_string();
-    assert!(build_terms(
-        CHAIN,
-        &factory(),
-        &init_hash(),
-        &token(),
-        6,
-        &caller("ord-mismatch-1"),
-        Some(wrong_recipient),
-    )
-    .is_err());
+    assert!(
+        build_terms(
+            CHAIN,
+            &factory(),
+            &init_hash(),
+            &token(),
+            6,
+            &caller("ord-mismatch-1"),
+            Some(wrong_recipient),
+        )
+        .is_err()
+    );
     // A policy for another operator must not be silently applied.
     let mut wrong_operator = stored_policy();
     wrong_operator.operator_collector = "0x000000000000000000000000000000000000B003".to_string();
@@ -267,13 +269,15 @@ fn test_mismatched_stored_policy_fails_closed() {
     // Operator fee without an operator collector fails closed.
     let mut no_operator = stored_policy();
     no_operator.operator_collector = "0x0000000000000000000000000000000000000000".to_string();
-    assert!(resolve_fee_terms(
-        Some(no_operator),
-        CHAIN,
-        "0x0000000000000000000000000000000000000000",
-        RECIPIENT,
-    )
-    .is_err());
+    assert!(
+        resolve_fee_terms(
+            Some(no_operator),
+            CHAIN,
+            "0x0000000000000000000000000000000000000000",
+            RECIPIENT,
+        )
+        .is_err()
+    );
     // Case-insensitive address match is accepted (D1/Pg rows may differ in case).
     let mut lower = stored_policy();
     lower.operator_collector = OPERATOR.to_lowercase();
@@ -296,46 +300,54 @@ fn test_stored_policy_row_is_checked_and_preserves_operator_bps() {
     .unwrap();
     assert_eq!(policy, stored_policy());
 
-    assert!(fee_policy_from_storage(
-        CHAIN as i64,
-        OPERATOR.to_string(),
-        RECIPIENT.to_string(),
-        500_000,
-        50,
-        150,
-        -1,
-    )
-    .is_err());
-    assert!(fee_policy_from_storage(
-        CHAIN as i64,
-        OPERATOR.to_string(),
-        RECIPIENT.to_string(),
-        -1,
-        50,
-        150,
-        7,
-    )
-    .is_err());
-    assert!(fee_policy_from_storage(
-        CHAIN as i64,
-        OPERATOR.to_string(),
-        RECIPIENT.to_string(),
-        500_000,
-        101,
-        150,
-        7,
-    )
-    .is_err());
-    assert!(fee_policy_from_storage(
-        CHAIN as i64,
-        OPERATOR.to_string(),
-        RECIPIENT.to_string(),
-        500_000,
-        50,
-        1_501,
-        7,
-    )
-    .is_err());
+    assert!(
+        fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            50,
+            150,
+            -1,
+        )
+        .is_err()
+    );
+    assert!(
+        fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            -1,
+            50,
+            150,
+            7,
+        )
+        .is_err()
+    );
+    assert!(
+        fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            101,
+            150,
+            7,
+        )
+        .is_err()
+    );
+    assert!(
+        fee_policy_from_storage(
+            CHAIN as i64,
+            OPERATOR.to_string(),
+            RECIPIENT.to_string(),
+            500_000,
+            50,
+            1_501,
+            7,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -395,9 +407,11 @@ fn test_volume_tier_policy_fixed_flat_falling_bps_predict_invoice_calldata() {
     assert_eq!(VOLUME_TIERS.len(), 10);
     assert_eq!(VOLUME_TIERS[0].platform_fee_bps, 100);
     assert_eq!(VOLUME_TIERS[9].platform_fee_bps, 10);
-    assert!(VOLUME_TIERS
-        .iter()
-        .all(|t| t.flat_fee_usd_micros == 1_000_000));
+    assert!(
+        VOLUME_TIERS
+            .iter()
+            .all(|t| t.flat_fee_usd_micros == 1_000_000)
+    );
 }
 
 #[test]
@@ -416,16 +430,20 @@ fn test_webhook_input_validation_and_delivery_fields() {
     // One alone, unsafe URL, and short secret all fail closed.
     assert!(validate_webhook_input(Some("https://merchant.example.com/hook"), None).is_err());
     assert!(validate_webhook_input(None, Some("webhook-secret-for-tests-123")).is_err());
-    assert!(validate_webhook_input(
-        Some("http://merchant.example.com/hook"),
-        Some("webhook-secret-for-tests-123")
-    )
-    .is_err());
-    assert!(validate_webhook_input(
-        Some("https://127.0.0.1/hook"),
-        Some("webhook-secret-for-tests-123")
-    )
-    .is_err());
+    assert!(
+        validate_webhook_input(
+            Some("http://merchant.example.com/hook"),
+            Some("webhook-secret-for-tests-123")
+        )
+        .is_err()
+    );
+    assert!(
+        validate_webhook_input(
+            Some("https://127.0.0.1/hook"),
+            Some("webhook-secret-for-tests-123")
+        )
+        .is_err()
+    );
     assert!(
         validate_webhook_input(Some("https://merchant.example.com/hook"), Some("short")).is_err()
     );

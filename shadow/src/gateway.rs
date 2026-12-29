@@ -15,7 +15,7 @@
 //! deployed; the shadow Worker and gateway provisioning are the
 //! cutover slice, after shadow proof.
 
-use crate::{route, RouteDecision, Scope};
+use crate::{RouteDecision, Scope, route};
 
 /// One gateway route rule: exact method and path, who may call it,
 /// the scope it needs, and its per-key rate limit.
