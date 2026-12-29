@@ -71,18 +71,24 @@ fn rate_limit_bucket(token: &str) -> String {
 }
 
 /// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only.
-pub(crate) fn check_admin_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
+pub(crate) fn check_admin_auth(
+    req: &Request,
+    env: &Env,
+) -> std::result::Result<(), crate::ApiError> {
     let token = presented_bearer(req);
     if rate_limited(&rate_limit_bucket(&token)) {
-        return Err((429, "rate limit exceeded".to_string()));
+        return Err(crate::ApiError::TooManyRequests(
+            "rate limit exceeded".to_string(),
+        ));
     }
     let admin = env.secret("ADMIN_AUTH_TOKEN").ok().map(|s| s.to_string());
     let api = env.secret("API_AUTH_TOKEN").ok().map(|s| s.to_string());
     match admin_auth_decision(&token, admin.as_deref(), api.as_deref()) {
         AdminAuth::Authorized => Ok(()),
-        AdminAuth::Forbidden => Err((401, "invalid admin bearer token".to_string())),
-        AdminAuth::NotConfigured => Err((
-            503,
+        AdminAuth::Forbidden => Err(crate::ApiError::Unauthorized(
+            "invalid admin bearer token".to_string(),
+        )),
+        AdminAuth::NotConfigured => Err(crate::ApiError::Unavailable(
             "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
         )),
     }
@@ -97,23 +103,29 @@ pub(crate) fn bearer_authorized(presented: &str, secret: Option<&str>) -> bool {
     }
 }
 
-pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u16, String)> {
+pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), crate::ApiError> {
     let expected = env
         .secret("API_AUTH_TOKEN")
         .ok()
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| (503, "API_AUTH_TOKEN secret not configured".to_string()))?;
+        .ok_or_else(|| {
+            crate::ApiError::Unavailable("API_AUTH_TOKEN secret not configured".to_string())
+        })?;
     let header = req.headers().get("authorization").ok().flatten();
     let token = sweeproute_core::edge::parse_bearer(header.as_deref()).unwrap_or("");
     // Bucket by a hash of the presented token; never key on, or compare
     // against, the secret itself before the constant-time check below.
     let bucket = rate_limit_bucket(token);
     if rate_limited(&bucket) {
-        return Err((429, "rate limit exceeded".to_string()));
+        return Err(crate::ApiError::TooManyRequests(
+            "rate limit exceeded".to_string(),
+        ));
     }
     if !bearer_authorized(token, Some(&expected)) {
-        return Err((401, "invalid bearer token".to_string()));
+        return Err(crate::ApiError::Unauthorized(
+            "invalid bearer token".to_string(),
+        ));
     }
     Ok(())
 }
@@ -127,12 +139,13 @@ pub(crate) fn env_non_zero(env: &Env, key: &str) -> Option<String> {
 pub(crate) fn resolve_factory(
     env: &Env,
     chain_id: u64,
-) -> std::result::Result<[u8; 20], (u16, String)> {
-    let chain =
-        find_chain(chain_id).ok_or_else(|| (400, format!("unsupported chainId: {chain_id}")))?;
-    let raw = env_non_zero(env, chain.factory_env_var)
-        .ok_or_else(|| (503, format!("factory not pinned for chainId {chain_id}")))?;
-    parse_address(&raw).map_err(|e| (500, e.to_string()))
+) -> std::result::Result<[u8; 20], crate::ApiError> {
+    let chain = find_chain(chain_id)
+        .ok_or_else(|| crate::ApiError::BadRequest(format!("unsupported chainId: {chain_id}")))?;
+    let raw = env_non_zero(env, chain.factory_env_var).ok_or_else(|| {
+        crate::ApiError::Unavailable(format!("factory not pinned for chainId {chain_id}"))
+    })?;
+    parse_address(&raw).map_err(|e| crate::ApiError::Internal(e.to_string()))
 }
 
 #[cfg(test)]

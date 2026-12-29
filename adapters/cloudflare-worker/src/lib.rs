@@ -52,6 +52,44 @@ fn ok_json<T: serde::Serialize>(_env: &Env, v: &T) -> Result<Response> {
     Response::from_json(v)
 }
 
+/// Typed adapter error (hand-rolled list row 41): replaces
+/// the `(status, String)` tuples the handlers used to pass
+/// around. The HTTP status is a property of the variant, and
+/// the one conversion to a response happens at the handler
+/// edge through `into_response`.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ApiError {
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    Unauthorized(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    TooManyRequests(String),
+    #[error("{0}")]
+    Internal(String),
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+impl ApiError {
+    pub(crate) fn status(&self) -> u16 {
+        match self {
+            ApiError::BadRequest(_) => 400,
+            ApiError::Unauthorized(_) => 401,
+            ApiError::Conflict(_) => 409,
+            ApiError::TooManyRequests(_) => 429,
+            ApiError::Internal(_) => 500,
+            ApiError::Unavailable(_) => 503,
+        }
+    }
+
+    pub(crate) fn into_response(self, env: &Env) -> Result<Response> {
+        err_json(env, self.status(), self.to_string())
+    }
+}
+
 fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response> {
     Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
 }
@@ -175,8 +213,8 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     } else {
         check_auth(&req, &env)
     };
-    if let Err((code, msg)) = auth_result {
-        return err_json(&env, code, msg);
+    if let Err(e) = auth_result {
+        return e.into_response(&env);
     }
 
     // Admin operators/audit/deployments (C23.E2) live in admin.rs;
@@ -237,7 +275,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                         .unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id))
                 }),
             ),
-            Err((code, msg)) => err_json(env, code, msg),
+            Err(e) => e.into_response(env),
         }
     });
     #[cfg(feature = "mod-admin-policies")]
@@ -274,7 +312,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
                 env,
                 &serde_json::json!({ "status": "updated", "policy": normalized }),
             ),
-            Err((code, msg)) => err_json(env, code, msg),
+            Err(e) => e.into_response(env),
         }
     });
     let router = router.or_else_any_method_async("/*catchall", |req, ctx| async move {
