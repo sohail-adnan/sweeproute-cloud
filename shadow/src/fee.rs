@@ -51,12 +51,64 @@ impl PlatformFee {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct WeeklyTier {
     pub tier: u8,
     /// Floor of previous-week settled volume, in USD micros.
     pub min_weekly_settled_volume_usd_micros: u64,
     pub platform_fee_bps: u16,
+}
+
+/// The built-in tier table, used when a stored schedule predates
+/// editable tiers (serde default) and as the default schedule's
+/// table.
+pub fn default_weekly_tiers() -> Vec<WeeklyTier> {
+    WEEKLY_TIERS.to_vec()
+}
+
+/// Validate an editable tier table: tiers are numbered from 0 in
+/// order, volume floors start at 0 and strictly increase, and the
+/// platform percentage never rises as volume grows (tiers lower
+/// only the platform percentage) and never exceeds the shared-core
+/// platform cap.
+pub fn validate_weekly_tiers(tiers: &[WeeklyTier]) -> Result<()> {
+    if tiers.is_empty() {
+        return Err(ShadowError::Invalid("weekly tiers are empty".into()));
+    }
+    let mut previous: Option<&WeeklyTier> = None;
+    for (index, tier) in tiers.iter().enumerate() {
+        if usize::from(tier.tier) != index {
+            return Err(ShadowError::Invalid(
+                "weekly tiers must be numbered from 0 in order".into(),
+            ));
+        }
+        if tier.platform_fee_bps > MAX_PLATFORM_FEE_BPS {
+            return Err(ShadowError::Invalid(
+                "weekly tier fee exceeds shared-core bounds".into(),
+            ));
+        }
+        if let Some(previous) = previous {
+            if tier.min_weekly_settled_volume_usd_micros
+                <= previous.min_weekly_settled_volume_usd_micros
+            {
+                return Err(ShadowError::Invalid(
+                    "weekly tier volume floors must strictly increase".into(),
+                ));
+            }
+            if tier.platform_fee_bps > previous.platform_fee_bps {
+                return Err(ShadowError::Invalid(
+                    "weekly tier fee must not rise as volume grows".into(),
+                ));
+            }
+        } else if tier.min_weekly_settled_volume_usd_micros != 0 {
+            return Err(ShadowError::Invalid(
+                "first weekly tier must start at zero volume".into(),
+            ));
+        }
+        previous = Some(tier);
+    }
+    Ok(())
 }
 
 /// Weekly tiers: flat fee stays at the schedule default, only the
@@ -115,7 +167,13 @@ pub const WEEKLY_TIERS: [WeeklyTier; 10] = [
 ];
 
 pub fn weekly_tier(weekly_settled_volume_usd_micros: u64) -> WeeklyTier {
-    WEEKLY_TIERS
+    weekly_tier_in(&WEEKLY_TIERS, weekly_settled_volume_usd_micros)
+}
+
+/// The tier a settled volume falls into, within an explicit
+/// (possibly admin-edited) table.
+pub fn weekly_tier_in(tiers: &[WeeklyTier], weekly_settled_volume_usd_micros: u64) -> WeeklyTier {
+    tiers
         .iter()
         .rev()
         .find(|t| weekly_settled_volume_usd_micros >= t.min_weekly_settled_volume_usd_micros)
@@ -147,6 +205,12 @@ pub struct FeeSchedule {
     /// Operator markup, separate from the platform fee, set by the
     /// operator only. Bounded by shared core.
     pub operator_markup_bps: u16,
+    /// Weekly volume tiers for this schedule, edited through the
+    /// fee-draft approval flow like every other schedule field.
+    /// Schedules stored before editable tiers deserialize with the
+    /// built-in table.
+    #[serde(default = "default_weekly_tiers")]
+    pub weekly_tiers: Vec<WeeklyTier>,
 }
 
 impl Default for FeeSchedule {
@@ -165,6 +229,7 @@ impl FeeSchedule {
             merchant_overrides_allowed: false,
             mapped_merchants: Vec::new(),
             operator_markup_bps: 0,
+            weekly_tiers: default_weekly_tiers(),
         }
     }
 
@@ -181,6 +246,7 @@ impl FeeSchedule {
                 "operator markup exceeds shared-core bounds".into(),
             ));
         }
+        validate_weekly_tiers(&self.weekly_tiers)?;
         Ok(())
     }
 
@@ -189,7 +255,7 @@ impl FeeSchedule {
         merchant_id: Option<&str>,
         weekly_settled_volume_usd_micros: u64,
     ) -> ResolvedFee {
-        let tier = weekly_tier(weekly_settled_volume_usd_micros);
+        let tier = weekly_tier_in(&self.weekly_tiers, weekly_settled_volume_usd_micros);
         let (platform, source) = if let Some(merchant) = merchant_id.filter(|m| {
             self.merchant_overrides_allowed
                 && self.mapped_merchants.iter().any(|mapped| mapped == m)

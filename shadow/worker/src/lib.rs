@@ -519,6 +519,8 @@ async fn dispatch(
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/policies") => list_policies(env).await,
         #[cfg(feature = "mod-fee-policy")]
+        ("GET", "/admin/policies/tiers") => list_weekly_tiers(env).await,
+        #[cfg(feature = "mod-fee-policy")]
         ("PUT", "/admin/policies") => upsert_policy(body, env, actor).await,
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/audit-log") => list_audit(env).await,

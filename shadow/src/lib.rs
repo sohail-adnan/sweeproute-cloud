@@ -111,6 +111,7 @@ pub const MODULES: &[Module] = &[
         feature: "mod-fee-policy",
         routes: &[
             ("GET", "/admin/policies"),
+            ("GET", "/admin/policies/tiers"),
             ("PUT", "/admin/policies"),
             ("GET", "/admin/audit-log"),
             ("POST", "/admin/policies/drafts"),

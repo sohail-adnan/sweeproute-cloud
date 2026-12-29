@@ -178,6 +178,19 @@ pub(crate) async fn create_fee_draft(
     json_response(201, &draft).map_err(storage_err)
 }
 
+/// Weekly tier editor read model (packet 5e): the tiers of the
+/// currently applied schedule. Editing happens by proposing a fee
+/// draft whose schedule carries new weeklyTiers, through the same
+/// submit/approve/apply flow as every other schedule change.
+#[cfg(feature = "mod-fee-policy")]
+pub(crate) async fn list_weekly_tiers(env: &Env) -> ApiResult<Response> {
+    let schedule = current_schedule(env).await?;
+    ok(&serde_json::json!({
+        "epoch": schedule.epoch,
+        "weeklyTiers": schedule.weekly_tiers,
+    }))
+}
+
 #[cfg(feature = "mod-fee-policy")]
 pub(crate) async fn list_fee_drafts(env: &Env) -> ApiResult<Response> {
     let rows = db(env)?
