@@ -258,6 +258,8 @@ jobs:
           - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-fee-policy, kind: check }
           - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-admin-ui, kind: check }
           - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-gateway, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-wallet-registry, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-wallet-registry, kind: wallet-test }
           - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-operators, kind: check }
           - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-keys, kind: check }
           - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-signed-config, kind: check }
@@ -301,6 +303,14 @@ jobs:
             policy-test)
               # Packet 2: Casbin policy feature must keep its decision matrix green.
               cargo test --locked --manifest-path shadow/worker/Cargo.toml --features mod-policy
+              ;;
+            wallet-test)
+              # Items H/K follow-up: mod-wallet-registry is not in the
+              # shadow crate's default features, so the plain shadow
+              # test run never compiled the wallet mirror tests at
+              # all. Run the shadow suite with the feature on so those
+              # tests actually execute (same pattern as policy-test).
+              cargo test --locked --manifest-path shadow/Cargo.toml --features mod-wallet-registry
               ;;
             policy-wasm)
               # Packet 2: Casbin policy feature must keep building for the Worker target.
