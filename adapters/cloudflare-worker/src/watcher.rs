@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rpc::{parse_rpc_hex_u64, parse_watcher_log, rpc_logs};
-use sweeproute_core::payment_plane::{self, TransferLog};
+use sweeproute_core::payment_plane::{self};
 use worker::*;
 
 use crate::webhook_outbox::ENQUEUE_WEBHOOK_DELIVERY_SQL;

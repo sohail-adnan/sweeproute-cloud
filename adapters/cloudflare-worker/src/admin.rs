@@ -273,88 +273,89 @@ pub(crate) async fn upsert_deployment(
 /// Dispatch admin operators/audit/deployments routes. Returns `None`
 /// for any other path so the main router keeps ownership. Caller has
 /// already authorised the distinct admin token (C22.E2).
-pub(crate) async fn handle_admin_route(
-    req: &mut worker::Request,
-    env: &Env,
-) -> Result<Option<Response>> {
-    #[allow(unused_imports)]
-    use worker::Method;
-    let resp: Result<Response> = match (req.method(), req.path().as_str()) {
-        #[cfg(feature = "mod-admin-operators")]
-        (Method::Get, "/admin/operators") => match list_operators(env).await {
-            Ok(list) => crate::ok_json(env, &serde_json::json!({ "operators": list })),
-            Err((code, msg)) => crate::err_json(env, code, msg),
-        },
-        #[cfg(feature = "mod-admin-operators")]
-        (Method::Post, "/admin/operators") => {
-            let body: CreateOperatorReq = match crate::validation::read_json_body(req, env).await? {
+/// Register the admin routes on the worker crate's Router
+/// (hand-rolled list row 32; this replaced the hand
+/// `(method, path)` match that returned `Option<Response>`).
+/// Feature-off modules register nothing, exactly as the match
+/// arms were compiled out before.
+pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()> {
+    #[cfg(feature = "mod-admin-operators")]
+    let router = router.get_async("/admin/operators", |_req, ctx| async move {
+        match list_operators(&ctx.env).await {
+            Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "operators": list })),
+            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+        }
+    });
+    #[cfg(feature = "mod-admin-operators")]
+    let router = router.post_async("/admin/operators", |mut req, ctx| async move {
+        let body: CreateOperatorReq =
+            match crate::validation::read_json_body(&mut req, &ctx.env).await? {
                 Ok(b) => b,
-                Err(resp) => return Ok(Some(resp)),
+                Err(resp) => return Ok(resp),
             };
-            let (name, collector) =
-                match validate_create_operator(&body.name, &body.operator_collector) {
-                    Ok(v) => v,
-                    Err((field, msg)) => {
-                        return Ok(Some(crate::validation::err_field_json(env, field, msg)?));
-                    }
-                };
-            match create_operator(env, &name, &collector).await {
-                Ok(rec) => Ok(crate::ok_json(env, &rec)?.with_status(201)),
-                Err((code, msg)) => crate::err_json(env, code, msg),
+        let (name, collector) = match validate_create_operator(&body.name, &body.operator_collector)
+        {
+            Ok(v) => v,
+            Err((field, msg)) => {
+                return crate::validation::err_field_json(&ctx.env, field, msg);
             }
+        };
+        match create_operator(&ctx.env, &name, &collector).await {
+            Ok(rec) => Ok(crate::ok_json(&ctx.env, &rec)?.with_status(201)),
+            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
         }
-        #[cfg(feature = "mod-admin-audit")]
-        (Method::Get, "/admin/audit-log") => {
-            let raw_limit = req.url().ok().and_then(|u| {
-                u.query_pairs()
-                    .find(|(k, _)| k == "limit")
-                    .map(|(_, v)| v.into_owned())
-            });
-            let limit = match raw_limit.as_deref() {
-                None => None,
-                Some(v) => match v.parse::<i64>() {
-                    Ok(n) => Some(n),
-                    Err(_) => {
-                        return Ok(Some(crate::validation::err_field_json(
-                            env,
-                            "limit",
-                            "limit must be an integer",
-                        )?));
-                    }
-                },
-            };
-            match list_audit_log(env, clamp_audit_limit(limit)).await {
-                Ok(logs) => crate::ok_json(env, &serde_json::json!({ "auditLogs": logs })),
-                Err((code, msg)) => crate::err_json(env, code, msg),
-            }
-        }
-        #[cfg(feature = "mod-admin-deployments")]
-        (Method::Get, "/admin/deployments") => match list_deployments(env).await {
-            Ok(list) => crate::ok_json(env, &serde_json::json!({ "deployments": list })),
-            Err((code, msg)) => crate::err_json(env, code, msg),
-        },
-        #[cfg(feature = "mod-admin-deployments")]
-        (Method::Put, "/admin/deployments") => {
-            let body: FactoryDeploymentRecord =
-                match crate::validation::read_json_body(req, env).await? {
-                    Ok(b) => b,
-                    Err(resp) => return Ok(Some(resp)),
-                };
-            let rec = match validate_deployment(body) {
-                Ok(v) => v,
-                Err((field, msg)) => {
-                    return Ok(Some(crate::validation::err_field_json(env, field, msg)?));
+    });
+    #[cfg(feature = "mod-admin-audit")]
+    let router = router.get_async("/admin/audit-log", |req, ctx| async move {
+        let raw_limit = req
+            .url()
+            .ok()
+            .and_then(|u| crate::validation::query_param(&u, "limit"));
+        let limit = match raw_limit.as_deref() {
+            None => None,
+            Some(v) => match v.parse::<i64>() {
+                Ok(n) => Some(n),
+                Err(_) => {
+                    return crate::validation::err_field_json(
+                        &ctx.env,
+                        "limit",
+                        "limit must be an integer",
+                    );
                 }
-            };
-            match upsert_deployment(env, &rec).await {
-                Ok(stored) => crate::ok_json(
-                    env,
-                    &serde_json::json!({ "status": "updated", "deployment": stored }),
-                ),
-                Err((code, msg)) => crate::err_json(env, code, msg),
-            }
+            },
+        };
+        match list_audit_log(&ctx.env, clamp_audit_limit(limit)).await {
+            Ok(logs) => crate::ok_json(&ctx.env, &serde_json::json!({ "auditLogs": logs })),
+            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(resp?))
+    });
+    #[cfg(feature = "mod-admin-deployments")]
+    let router = router.get_async("/admin/deployments", |_req, ctx| async move {
+        match list_deployments(&ctx.env).await {
+            Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "deployments": list })),
+            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+        }
+    });
+    #[cfg(feature = "mod-admin-deployments")]
+    let router = router.put_async("/admin/deployments", |mut req, ctx| async move {
+        let body: FactoryDeploymentRecord =
+            match crate::validation::read_json_body(&mut req, &ctx.env).await? {
+                Ok(b) => b,
+                Err(resp) => return Ok(resp),
+            };
+        let rec = match validate_deployment(body) {
+            Ok(v) => v,
+            Err((field, msg)) => {
+                return crate::validation::err_field_json(&ctx.env, field, msg);
+            }
+        };
+        match upsert_deployment(&ctx.env, &rec).await {
+            Ok(stored) => crate::ok_json(
+                &ctx.env,
+                &serde_json::json!({ "status": "updated", "deployment": stored }),
+            ),
+            Err((code, msg)) => crate::err_json(&ctx.env, code, msg),
+        }
+    });
+    router
 }

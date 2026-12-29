@@ -181,105 +181,106 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
 
     // Admin operators/audit/deployments (C23.E2) live in admin.rs;
     // admin policies stay here with the fee-terms resolution.
-    if let Some(resp) = admin::handle_admin_route(&mut req, &env).await? {
-        return Ok(resp);
-    }
-
-    match (req.method(), req.path().as_str()) {
-        #[cfg(feature = "mod-chains")]
-        (Method::Get, "/chains") => ok_json(&env, &SUPPORTED_CHAINS),
-
-        #[cfg(feature = "mod-admin-policies")]
-        (Method::Get, "/admin/policies") => {
-            let url = match req.url() {
-                Ok(u) => u,
-                Err(e) => return err_json(&env, 400, format!("invalid URL: {e}")),
-            };
-            let param = |name: &str| {
-                url.query_pairs()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.into_owned())
-            };
-            let chain_id: u64 = match param("chainId").and_then(|v| v.parse().ok()) {
+    // Post-auth dispatch runs on the worker crate's Router
+    // (hand-rolled list row 32). The pre-auth gates above stay
+    // hand-ordered on purpose: module policy and the merchant
+    // freeze must answer before authentication, and the Router
+    // has no middleware for that.
+    let router = worker::Router::new();
+    let router = admin::register(router);
+    #[cfg(feature = "mod-chains")]
+    let router = router.get_async("/chains", |_req, ctx| async move {
+        ok_json(&ctx.env, &SUPPORTED_CHAINS)
+    });
+    #[cfg(feature = "mod-admin-policies")]
+    let router = router.get_async("/admin/policies", |req, ctx| async move {
+        let env = &ctx.env;
+        let url = match req.url() {
+            Ok(u) => u,
+            Err(e) => return err_json(env, 400, format!("invalid URL: {e}")),
+        };
+        let chain_id: u64 =
+            match validation::query_param(&url, "chainId").and_then(|v| v.parse().ok()) {
                 Some(c) => c,
-                None => return err_json(&env, 400, "chainId query parameter is required"),
+                None => return err_json(env, 400, "chainId query parameter is required"),
             };
-            if find_chain(chain_id).is_none() {
-                return err_json(&env, 400, format!("unsupported chainId: {chain_id}"));
-            }
-            let operator = match param("operatorCollector")
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                Some(s) => match parse_address(s) {
-                    Ok(a) => format_eip55(&a),
-                    Err(e) => return err_json(&env, 400, e.to_string()),
-                },
-                None => {
-                    return err_json(&env, 400, "operatorCollector query parameter is required");
-                }
-            };
-            let recipient = match param("recipient")
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                Some(s) => match parse_address(s) {
-                    Ok(a) => format_eip55(&a),
-                    Err(e) => return err_json(&env, 400, e.to_string()),
-                },
-                None => format_eip55(&ZERO_ADDRESS),
-            };
-            match load_policy(&env, chain_id, &operator, &recipient).await {
-                Ok(found) => ok_json(
-                    &env,
-                    &serde_json::json!({
-                        "policy": found
-                            .unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id))
-                    }),
-                ),
-                Err((code, msg)) => err_json(&env, code, msg),
-            }
+        if find_chain(chain_id).is_none() {
+            return err_json(env, 400, format!("unsupported chainId: {chain_id}"));
         }
-
-        #[cfg(feature = "mod-admin-policies")]
-        (Method::Put, "/admin/policies") => {
-            // Same shared C21 validation as every other write route:
-            // sanitized 400 fieldErrors, never raw serde errors.
-            let body: UpsertPolicyReq = match read_json_body(&mut req, &env).await? {
-                Ok(b) => b,
-                Err(resp) => return Ok(resp),
-            };
-            if find_chain(body.policy.chain_id).is_none() {
-                return err_json(
-                    &env,
-                    400,
-                    format!("unsupported chainId: {}", body.policy.chain_id),
-                );
-            }
-            let mut normalized = match body.previous_day_settled_volume_usd_micros {
-                Some(volume) => volume_tier_policy(body.policy, volume),
-                None => body.policy,
-            };
-            normalized.operator_collector = match parse_address(&normalized.operator_collector) {
+        let operator = match validation::query_param(&url, "operatorCollector")
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(s) => match parse_address(s) {
                 Ok(a) => format_eip55(&a),
-                Err(e) => return err_json(&env, 400, e.to_string()),
-            };
-            normalized.recipient = match parse_address(&normalized.recipient) {
-                Ok(a) => format_eip55(&a),
-                Err(e) => return err_json(&env, 400, e.to_string()),
-            };
-            // Server-assigned actor, never a self-claimed body field.
-            match upsert_policy(&env, &normalized, "admin-bearer", body.reason.as_deref()).await {
-                Ok(()) => ok_json(
-                    &env,
-                    &serde_json::json!({ "status": "updated", "policy": normalized }),
-                ),
-                Err((code, msg)) => err_json(&env, code, msg),
+                Err(e) => return err_json(env, 400, e.to_string()),
+            },
+            None => {
+                return err_json(env, 400, "operatorCollector query parameter is required");
             }
+        };
+        let recipient = match validation::query_param(&url, "recipient")
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(s) => match parse_address(s) {
+                Ok(a) => format_eip55(&a),
+                Err(e) => return err_json(env, 400, e.to_string()),
+            },
+            None => format_eip55(&ZERO_ADDRESS),
+        };
+        match load_policy(env, chain_id, &operator, &recipient).await {
+            Ok(found) => ok_json(
+                env,
+                &serde_json::json!({
+                    "policy": found
+                        .unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id))
+                }),
+            ),
+            Err((code, msg)) => err_json(env, code, msg),
         }
-
-        _ => err_json(&env, 404, format!("route not found: {}", req.path())),
-    }
+    });
+    #[cfg(feature = "mod-admin-policies")]
+    let router = router.put_async("/admin/policies", |mut req, ctx| async move {
+        let env = &ctx.env;
+        // Same shared C21 validation as every other write route:
+        // sanitized 400 fieldErrors, never raw serde errors.
+        let body: UpsertPolicyReq = match read_json_body(&mut req, env).await? {
+            Ok(b) => b,
+            Err(resp) => return Ok(resp),
+        };
+        if find_chain(body.policy.chain_id).is_none() {
+            return err_json(
+                env,
+                400,
+                format!("unsupported chainId: {}", body.policy.chain_id),
+            );
+        }
+        let mut normalized = match body.previous_day_settled_volume_usd_micros {
+            Some(volume) => volume_tier_policy(body.policy, volume),
+            None => body.policy,
+        };
+        normalized.operator_collector = match parse_address(&normalized.operator_collector) {
+            Ok(a) => format_eip55(&a),
+            Err(e) => return err_json(env, 400, e.to_string()),
+        };
+        normalized.recipient = match parse_address(&normalized.recipient) {
+            Ok(a) => format_eip55(&a),
+            Err(e) => return err_json(env, 400, e.to_string()),
+        };
+        // Server-assigned actor, never a self-claimed body field.
+        match upsert_policy(env, &normalized, "admin-bearer", body.reason.as_deref()).await {
+            Ok(()) => ok_json(
+                env,
+                &serde_json::json!({ "status": "updated", "policy": normalized }),
+            ),
+            Err((code, msg)) => err_json(env, code, msg),
+        }
+    });
+    let router = router.or_else_any_method_async("/*catchall", |req, ctx| async move {
+        err_json(&ctx.env, 404, format!("route not found: {}", req.path()))
+    });
+    router.run(req, env).await
 }
 
 mod rpc;

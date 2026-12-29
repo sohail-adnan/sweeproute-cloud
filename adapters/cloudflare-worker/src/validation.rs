@@ -42,3 +42,12 @@ pub(crate) async fn read_json_body<T: DeserializeOwned>(
         Err(e) => Ok(Err(err_validation_json(env, e.message, e.field_errors)?)),
     }
 }
+
+/// The one query-parameter reader (hand-rolled list row 32):
+/// first value for `name`, owned. Both routing sites used to
+/// hand-roll `query_pairs().find(...)` separately.
+pub(crate) fn query_param(url: &worker::Url, name: &str) -> Option<String> {
+    url.query_pairs()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}

@@ -10,12 +10,22 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def worker_routes(source: str) -> set[tuple[str, str]]:
-    return {
+    # Two dispatch shapes exist: the remaining hand tuple checks
+    # (health/root pre-auth shortcuts) and worker Router
+    # registrations (hand-rolled list row 32).
+    routes = {
         (method.upper(), path)
         for method, path in re.findall(
             r'Method::(Get|Post|Put|Delete)\s*,\s*"([^"]+)"', source
         )
     }
+    routes.update(
+        (method.upper(), path)
+        for method, path in re.findall(
+            r'\.(get|post|put|delete)(?:_async)?\s*\(\s*"(/[^"]*)"', source
+        )
+    )
+    return routes
 
 
 def documented_routes(line: str) -> set[tuple[str, str]]:
@@ -40,6 +50,21 @@ class RouteParserFixtures(unittest.TestCase):
         self.assertEqual(
             worker_routes(fixture),
             {("GET", "/"), ("GET", "/health"), ("POST", "/predict")},
+        )
+
+    def test_worker_route_fixture_includes_router_registrations(self) -> None:
+        fixture = """
+            let router = router.get_async("/admin/operators", handler);
+            let router = router.put_async("/admin/policies", handler);
+            let router = router.post("/webhooks", handler);
+        """
+        self.assertEqual(
+            worker_routes(fixture),
+            {
+                ("GET", "/admin/operators"),
+                ("PUT", "/admin/policies"),
+                ("POST", "/webhooks"),
+            },
         )
 
     def test_documented_method_fixture(self) -> None:
