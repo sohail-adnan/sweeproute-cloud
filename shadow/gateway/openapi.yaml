@@ -34,6 +34,13 @@ paths:
       security: [{ operatorKey: [heartbeat-write] }]
       requestBody: { $ref: "#/components/requestBodies/Heartbeat" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /operator/credential-health:
+    post:
+      operationId: operatorSecretHealth
+      summary: Report one secret's health as a SHA-256 fingerprint. No secret value is ever sent or stored.
+      security: [{ operatorKey: [heartbeat-write] }]
+      requestBody: { $ref: "#/components/requestBodies/Heartbeat" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /operator/heartbeat/reconcile:
     post:
       operationId: operatorHeartbeatReconcile
@@ -56,6 +63,12 @@ paths:
     get:
       operationId: adminListHeartbeats
       summary: Latest heartbeat per operator, admin view.
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/credential-health:
+    get:
+      operationId: adminListSecretHealth
+      summary: Latest secret-health report per operator and secret name. Fingerprints and metadata only.
       security: [{ adminCredential: [] }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/operators:

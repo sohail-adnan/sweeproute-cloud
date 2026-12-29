@@ -91,8 +91,10 @@ pub const MODULES: &[Module] = &[
             ("POST", "/operator/heartbeat"),
             ("POST", "/operator/catchup"),
             ("GET", "/admin/heartbeats"),
+            ("POST", "/operator/credential-health"),
+            ("GET", "/admin/credential-health"),
         ],
-        tables: &["heartbeats", "catchup_events"],
+        tables: &["heartbeats", "catchup_events", "credential_health"],
     },
     Module {
         name: "reconciliation",
@@ -397,6 +399,9 @@ impl Licence {
 pub mod admin_identity;
 pub use admin_identity::{AdminAuthOutcome, AdminIdentity, resolve_admin_identity};
 
+pub mod secret_health;
+pub use secret_health::{SecretHealthReport, SecretHealthStatus};
+
 pub mod wire;
 pub use sweeproute_core::signedconfig::MAX_REVOCATION_GRACE_DAYS;
 pub use wire::{
@@ -497,6 +502,12 @@ pub struct Store {
     pub licences: BTreeMap<String, Licence>,
     pub heartbeats: BTreeMap<String, Heartbeat>,
     pub catchup: BTreeMap<(String, u64), CatchupEvent>,
+    /// Latest secret-health report per operator and secret name,
+    /// keyed `operator_id/name` (names cannot contain `/`).
+    /// Metadata only: fingerprints, never secret values; like
+    /// heartbeats, re-reported after a restore, not exported.
+    #[serde(default)]
+    pub secret_health: BTreeMap<String, SecretHealthReport>,
     #[cfg(feature = "mod-reconciliation")]
     pub last_reconciliation_seq: BTreeMap<String, u64>,
     #[cfg(feature = "mod-reconciliation")]
@@ -678,6 +689,22 @@ impl Store {
         identity.require(Scope::HeartbeatWrite)?;
         identity.require_self(&beat.operator_id)?;
         self.heartbeats.insert(beat.operator_id.clone(), beat);
+        Ok(())
+    }
+
+    /// Record one secret-health report. Same caller rules as the
+    /// heartbeat: the operator key needs the heartbeat-write scope
+    /// and can only report its own secrets' health.
+    pub fn report_secret_health(
+        &mut self,
+        identity: &Identity,
+        report: SecretHealthReport,
+    ) -> Result<()> {
+        identity.require(Scope::HeartbeatWrite)?;
+        identity.require_self(&report.operator_id)?;
+        report.validate()?;
+        let key = format!("{}/{}", report.operator_id, report.name);
+        self.secret_health.insert(key, report);
         Ok(())
     }
 
