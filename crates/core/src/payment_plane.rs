@@ -90,13 +90,12 @@ pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
     if h.is_empty() {
         return Ok(0);
     }
-    let value = alloy_primitives::U256::from_str_radix(h, 16)
+    let value = primitive_types::U256::from_str_radix(h, 16)
         .map_err(|e| format!("invalid hex u64 '{s}': {e}"))?;
-    let limbs = value.as_limbs();
-    if limbs[1] != 0 || limbs[2] != 0 || limbs[3] != 0 {
+    if value > primitive_types::U256::from(u64::MAX) {
         return Err(format!("invalid hex u64 '{s}': overflows u64"));
     }
-    Ok(limbs[0])
+    Ok(value.as_u64())
 }
 
 pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
@@ -104,25 +103,25 @@ pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
     if h.trim_start_matches('0').is_empty() {
         return Ok(0);
     }
-    let value = alloy_primitives::U256::from_str_radix(h, 16)
+    let value = primitive_types::U256::from_str_radix(h, 16)
         .map_err(|e| format!("invalid hex u128 '{s}': {e}"))?;
-    let limbs = value.as_limbs();
-    if limbs[2] != 0 || limbs[3] != 0 {
+    if value > primitive_types::U256::from(u128::MAX) {
         return Err(format!("uint256 overflows u128: {s}"));
     }
-    Ok(u128::from(limbs[1]) << 64 | u128::from(limbs[0]))
+    Ok(value.as_u128())
 }
 
 pub fn address_to_topic(addr_hex: &str) -> String {
     let clean = strip_hex_prefix(addr_hex).to_lowercase();
-    // A valid address goes through the alloy parser and its word
-    // padding. The legacy left-pad remains only for inputs that
-    // are not valid addresses at all; production callers pass
-    // validated addresses.
-    if let Ok(bytes) = hex::decode(&clean) {
-        if let Ok(address) = alloy_primitives::Address::try_from(bytes.as_slice()) {
-            return format!("0x{}", hex::encode(address.into_word()));
-        }
+    // A valid address goes through the primitive-types parser
+    // and its word conversion. The legacy left-pad remains only
+    // for inputs that are not valid addresses at all; production
+    // callers pass validated addresses.
+    if let Ok(address) = clean.parse::<primitive_types::H160>() {
+        return format!(
+            "0x{:064x}",
+            primitive_types::U256::from_big_endian(address.as_bytes())
+        );
     }
     format!("0x{clean:0>64}")
 }
