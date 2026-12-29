@@ -65,12 +65,12 @@ fn presented_bearer(req: &Request) -> String {
 }
 
 fn rate_limit_bucket(token: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    (!token.is_empty()).hash(&mut hasher);
-    token.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    use sha2::{Digest, Sha256};
+    // First 8 bytes of the token's SHA-256, hex. DefaultHasher is
+    // not stable across Rust versions and is not a cryptographic
+    // hash; the bucket only needs a stable key that never exposes
+    // the presented token itself.
+    hex::encode(&Sha256::digest(token.as_bytes())[..8])
 }
 
 /// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only.
@@ -116,14 +116,7 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), (u
     let token = header.strip_prefix("Bearer ").unwrap_or("");
     // Bucket by a hash of the presented token; never key on, or compare
     // against, the secret itself before the constant-time check below.
-    let bucket = {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        (!token.is_empty()).hash(&mut hasher);
-        token.hash(&mut hasher);
-        format!("{:016x}", hasher.finish())
-    };
+    let bucket = rate_limit_bucket(token);
     if rate_limited(&bucket) {
         return Err((429, "rate limit exceeded".to_string()));
     }
@@ -148,4 +141,21 @@ pub(crate) fn resolve_factory(
     let raw = env_non_zero(env, chain.factory_env_var)
         .ok_or_else(|| (503, format!("factory not pinned for chainId {chain_id}")))?;
     parse_address(&raw).map_err(|e| (500, e.to_string()))
+}
+
+#[cfg(test)]
+mod bucket_tests {
+    use super::rate_limit_bucket;
+
+    #[test]
+    fn bucket_is_a_stable_16_hex_chars() {
+        // SHA-256 of the empty string starts e3b0c44298fc1c14 —
+        // a known answer that DefaultHasher could never promise
+        // across Rust versions.
+        assert_eq!(rate_limit_bucket(""), "e3b0c44298fc1c14");
+        assert_eq!(rate_limit_bucket("token-a"), rate_limit_bucket("token-a"));
+        assert_eq!(rate_limit_bucket("token-a").len(), 16);
+        assert_ne!(rate_limit_bucket("token-a"), rate_limit_bucket("token-b"));
+        assert_ne!(rate_limit_bucket(""), rate_limit_bucket("x"));
+    }
 }
