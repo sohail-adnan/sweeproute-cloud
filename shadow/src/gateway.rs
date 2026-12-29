@@ -218,6 +218,14 @@ pub const GATEWAY_RULES: &[GatewayRule] = &[
     },
     GatewayRule {
         method: "GET",
+        path: "/admin/search",
+        caller: Caller::Admin,
+        scope: None,
+        rate_limit_per_minute: 60,
+        max_body_bytes: 0,
+    },
+    GatewayRule {
+        method: "GET",
         path: "/admin/deployments",
         caller: Caller::Admin,
         scope: None,

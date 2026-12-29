@@ -114,7 +114,7 @@ mod tests {
     #[test]
     fn registry_returns_modules_in_order_with_flag_and_counts() {
         let view = registry();
-        assert_eq!(MODULES.len(), 8);
+        assert_eq!(MODULES.len(), 9);
         assert_eq!(view.len(), MODULES.len());
         for (flag, module) in view.iter().zip(MODULES) {
             assert_eq!(flag.name, module.name);

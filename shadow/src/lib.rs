@@ -134,6 +134,12 @@ pub const MODULES: &[Module] = &[
         ],
     },
     Module {
+        name: "search",
+        feature: "mod-search",
+        routes: &[("GET", "/admin/search")],
+        tables: &["audit_search"],
+    },
+    Module {
         name: "admin-ui",
         feature: "mod-admin-ui",
         routes: &[
@@ -156,6 +162,7 @@ pub fn compiled_in(module: &Module) -> bool {
         "reconciliation" => cfg!(feature = "mod-reconciliation"),
         "deployments" => cfg!(feature = "mod-deployments"),
         "fee-policy" => cfg!(feature = "mod-fee-policy"),
+        "search" => cfg!(feature = "mod-search"),
         "admin-ui" => cfg!(feature = "mod-admin-ui"),
         _ => false,
     }
@@ -731,6 +738,8 @@ pub mod gateway;
 pub mod module_registry;
 #[cfg(feature = "mod-reconciliation")]
 pub mod reconciliation;
+#[cfg(feature = "mod-search")]
+pub mod search;
 
 #[cfg(test)]
 mod tests;

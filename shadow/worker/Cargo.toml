@@ -21,6 +21,9 @@ mod-deployments = ["sweeproute-cloud-shadow/mod-deployments"]
 mod-fee-policy = ["sweeproute-cloud-shadow/mod-fee-policy"]
 mod-admin-ui = ["sweeproute-cloud-shadow/mod-admin-ui"]
 mod-gateway = ["sweeproute-cloud-shadow/mod-gateway"]
+# Admin audit search (packet 6). NOT in default: the route
+# lands default-off until deployed proof, like mod-policy.
+mod-search = ["sweeproute-cloud-shadow/mod-search"]
 # Casbin authorization engine (packet 2). NOT in default: the
 # request path uses it only when compiled in, and compiling it in
 # for a deployed shadow needs the Worker start proof first.

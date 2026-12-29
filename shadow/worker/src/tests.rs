@@ -106,6 +106,15 @@ fn test_c27_worker_body_limit_and_caller_scope() {
 }
 
 #[test]
+fn test_packet6_search_route_is_admin_only() {
+    assert_eq!(
+        required_caller("GET", "/admin/search"),
+        Some((CallerKind::Admin, None))
+    );
+    assert_eq!(max_body_bytes("GET", "/admin/search"), 0);
+}
+
+#[test]
 fn test_c25_worker_operator_key_hash_only_scoped_revocable() {
     let secret = [7u8; 32];
     let row = KeyRow {

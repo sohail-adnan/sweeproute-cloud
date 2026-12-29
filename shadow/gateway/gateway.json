@@ -256,6 +256,14 @@
     },
     {
       "method": "GET",
+      "path": "/admin/search",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "GET",
       "path": "/admin/deployments",
       "caller": "admin",
       "scope": null,

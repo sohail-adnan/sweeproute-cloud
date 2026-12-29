@@ -207,6 +207,53 @@ pub(crate) async fn list_secret_health(env: &Env) -> ApiResult<Response> {
     ok(&serde_json::json!({ "credentialHealth": rows }))
 }
 
+// ------------------------------------------------------------ search
+
+/// D1 row for one search hit. `seq` arrives as a D1 integer and
+/// is widened into the core hit shape before it leaves here.
+#[cfg(feature = "mod-search")]
+#[derive(Deserialize)]
+pub(crate) struct SearchRow {
+    seq: i64,
+    actor: String,
+    action: String,
+    detail: String,
+}
+
+/// Admin full-text search over the audit log detail text,
+/// backed by the FTS5 index in migration 0005. The core turns
+/// the raw `q` value into one quoted phrase, so user input can
+/// never act as FTS5 syntax; an invalid query is a 400.
+#[cfg(feature = "mod-search")]
+pub(crate) async fn search_audit(env: &Env, raw_query: &str) -> ApiResult<Response> {
+    let phrase = sweeproute_cloud_shadow::search::fts_match_phrase(raw_query)
+        .map_err(|_| err(400, "invalid search query"))?;
+    let rows = db(env)?
+        .prepare(
+            "SELECT l.seq AS seq, l.actor AS actor, l.action AS action, \
+                    l.detail AS detail \
+             FROM audit_search s JOIN fee_policy_audit_log l ON l.seq = s.rowid \
+             WHERE audit_search MATCH ?1 ORDER BY l.seq DESC LIMIT 50",
+        )
+        .bind(&[phrase.into()])
+        .map_err(storage_err)?
+        .all()
+        .await
+        .map_err(storage_err)?
+        .results::<SearchRow>()
+        .map_err(storage_err)?;
+    let hits: Vec<sweeproute_cloud_shadow::search::AuditSearchHit> = rows
+        .into_iter()
+        .map(|row| sweeproute_cloud_shadow::search::AuditSearchHit {
+            seq: u64::try_from(row.seq).unwrap_or(0),
+            actor: row.actor,
+            action: row.action,
+            detail: row.detail,
+        })
+        .collect();
+    ok(&serde_json::json!({ "results": hits }))
+}
+
 // ------------------------------------------------------------ heartbeats
 
 #[cfg(feature = "mod-heartbeat")]

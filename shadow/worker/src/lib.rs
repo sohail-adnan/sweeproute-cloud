@@ -307,6 +307,18 @@ fn method_str(method: &Method) -> &'static str {
 async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
     let method = method_str(&req.method());
     let path = req.path();
+    // The route table matches on the path only, so the search
+    // route's `q` parameter is read from the URL here and passed
+    // through dispatch to its handler.
+    let query = req
+        .url()
+        .map(|url| {
+            url.query_pairs()
+                .find(|(key, _)| key == "q")
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     let declared = req
         .headers()
         .get("Content-Length")
@@ -394,6 +406,7 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
         identity.as_ref(),
         admin.as_ref(),
         actor,
+        &query,
     )
     .await
 }
@@ -466,8 +479,9 @@ async fn dispatch(
     identity: Option<&Identity>,
     admin: Option<&AdminIdentity>,
     actor: &str,
+    query: &str,
 ) -> ApiResult<Response> {
-    let _ = (body, env, identity);
+    let _ = (body, env, identity, query);
     match (method, path) {
         #[cfg(feature = "mod-admin-ui")]
         ("GET", "/admin") => text_response(
@@ -533,6 +547,8 @@ async fn dispatch(
         ("PUT", "/admin/policies") => upsert_policy(body, env, actor).await,
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/audit-log") => list_audit(env).await,
+        #[cfg(feature = "mod-search")]
+        ("GET", "/admin/search") => search_audit(env, query).await,
         #[cfg(feature = "mod-deployments")]
         ("GET", "/admin/deployments") => list_deployments(env).await,
         #[cfg(feature = "mod-deployments")]
