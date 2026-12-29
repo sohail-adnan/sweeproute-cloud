@@ -51,6 +51,8 @@ fn base_heartbeat(seq: u64) -> SignedHeartbeat {
         reported_platform_units: 1_000,
         reported_operator_units: 500,
         signature_hex: String::new(),
+        #[cfg(feature = "mod-wallet-registry")]
+        wallets: Vec::new(),
     }
 }
 

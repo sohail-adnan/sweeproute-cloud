@@ -31,6 +31,15 @@ pub struct SignedHeartbeat {
     pub reported_platform_units: u64,
     pub reported_operator_units: u64,
     pub signature_hex: String,
+    /// Wallet health reports (MVP2 item H): status per wallet,
+    /// plus a fee-wallet balance only where the operator enabled
+    /// balance reporting. Empty when the wallet mirror feature is
+    /// off or the node reports no wallets; canonical bytes are
+    /// unchanged for an empty list so older signatures still
+    /// verify.
+    #[cfg(feature = "mod-wallet-registry")]
+    #[serde(default)]
+    pub wallets: Vec<crate::wallet_mirror::WalletHealthReport>,
 }
 
 impl SignedHeartbeat {
@@ -39,7 +48,7 @@ impl SignedHeartbeat {
     /// the payload signed by the operator never includes its own
     /// proof.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "operatorId": self.operator_id,
             "nodeVersion": self.node_version,
             "configEpoch": self.config_epoch,
@@ -53,6 +62,15 @@ impl SignedHeartbeat {
             "reportedPlatformUnits": self.reported_platform_units,
             "reportedOperatorUnits": self.reported_operator_units,
         });
+        // Wallet health enters the signed payload only when the
+        // node actually reports wallets, so heartbeats without
+        // wallet reports keep their pre-existing canonical bytes.
+        #[cfg(feature = "mod-wallet-registry")]
+        if !self.wallets.is_empty() {
+            if let Ok(wallets) = serde_json::to_value(&self.wallets) {
+                value["wallets"] = wallets;
+            }
+        }
         // RFC 8785 canonical JSON: signing must never depend on
         // hand-built serialization. For this flat scalar payload
         // the canonical bytes match the previous sorted-key output,
@@ -427,6 +445,14 @@ impl Store {
         self.seen_chain_events.extend(newly_seen);
         if let Some(alert) = report.alert.clone() {
             self.reconciliation_alerts.push(alert);
+        }
+
+        // Wallet health rides the same verified heartbeat into
+        // the central mirror; ingest re-checks the operator scope
+        // and refuses balances reported without opt-in.
+        #[cfg(feature = "mod-wallet-registry")]
+        if !beat.wallets.is_empty() {
+            self.ingest_wallet_health(identity, &beat.operator_id, beat.wallets.clone())?;
         }
 
         Ok(IngestOutcome {
