@@ -231,7 +231,7 @@ def main():
         "dispatch mode whitelisted in preflight (API dispatch cannot invent a mode)",
     )
     check(
-        "concurrency:" in deploy and "group:" in deploy and "'cloudflare-deploy'" in deploy,
+        "concurrency:" in deploy and "group:" in deploy and "'cloudflare-deploy-serialized'" in deploy,
         "single serialised deploy lane (no duplicate deploy)",
     )
 
@@ -248,7 +248,7 @@ def main():
         "secret names checked early, before toolchain install/build",
     )
     check(
-        "'cloudflare-deploy'" in deploy
+        "'cloudflare-deploy-serialized'" in deploy
         and "cloudflare-deploy-${{ github.event_name }}" not in deploy,
         "push and dispatch deploys share one serialised concurrency group",
     )
