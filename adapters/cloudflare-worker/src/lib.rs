@@ -69,6 +69,16 @@ mod d1_store;
 #[allow(unused_imports)]
 use d1_store::{load_policy, upsert_policy};
 
+/// The one clock for the live worker (hand-rolled list
+/// row 36): unix seconds from the Worker `Date` API. Every
+/// wall-clock "now" in this adapter comes from here; the
+/// scheduled handler uses the event's own timestamp instead.
+/// (The helper cannot live in the portable core crates: it
+/// needs the Worker runtime.)
+pub(crate) fn now_unix_seconds() -> u64 {
+    (worker::Date::now().as_millis() / 1000) as u64
+}
+
 #[event(fetch)]
 pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
     // Decide CORS before auth/handlers: a listed preflight gets the exact
@@ -283,15 +293,18 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         console_log!("scheduled watcher skipped: D1 binding unavailable");
         return;
     };
-    let now_ts = (Date::now().as_millis() / 1000) as u64;
+    // One "now" for the whole invocation (hand-rolled list
+    // row 36): the scheduled event's own timestamp, which the
+    // sweep and watcher phases already used. The outbox used
+    // to fetch a separate wall-clock now.
+    let now_ts = (event.schedule() / 1000.0) as u64;
     if dispatch_webhook_outbox(&db, now_ts).await.is_err() {
         console_log!("webhook outbox dispatch failed");
     }
     // Exactly-once sweep phase runs even when no invoice is pending:
     // confirmed invoices must sweep without waiting for new deposits.
-    let sweep_now_ts = (event.schedule() / 1000.0) as u64;
-    sweep_phase::run_sweep_phase(&env, &db, sweep_now_ts).await;
-    watcher::run_payment_watcher(&env, &db, sweep_now_ts).await;
+    sweep_phase::run_sweep_phase(&env, &db, now_ts).await;
+    watcher::run_payment_watcher(&env, &db, now_ts).await;
 }
 
 #[cfg(test)]

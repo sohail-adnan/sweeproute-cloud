@@ -135,7 +135,9 @@ pub(crate) async fn dispatch_webhook_outbox(db: &D1Database, now_unix: u64) -> R
             Err(_) => {
                 let attempt = (row.attempts.max(0) as u32).saturating_add(1);
                 let shift = attempt.saturating_sub(1).min(11);
-                let retry_delay = 60u64.saturating_mul(1u64 << shift).min(86_400);
+                let retry_delay = 60u64
+                    .saturating_mul(1u64 << shift)
+                    .min(sweeproute_core::edge::SECONDS_PER_DAY);
                 db.prepare(RETRY_WEBHOOK_DELIVERY_SQL)
                     .bind(&[
                         row.id.into(),

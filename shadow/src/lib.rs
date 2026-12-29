@@ -619,7 +619,7 @@ impl Store {
         licence.revocation_mode = mode.into();
         licence.revocation_grace_days = if mode == "grace" { grace_days } else { 0 };
         licence.revocation_effective_at = if mode == "grace" {
-            at.saturating_add(u64::from(grace_days) * 86_400)
+            at.saturating_add(u64::from(grace_days) * crate::edge::SECONDS_PER_DAY)
         } else {
             at
         };

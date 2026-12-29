@@ -5,6 +5,11 @@
 //! deliberately separate workspaces, and both depend on this
 //! leaf crate, so the two workers can never drift apart.
 
+/// Seconds in one day. Grace periods and retry caps convert
+/// days with this constant (hand-rolled list row 36) instead of
+/// a hand-written `86_400` at every site.
+pub const SECONDS_PER_DAY: u64 = 86_400;
+
 /// Parse an `Authorization` header value into the bearer token
 /// (row 13). The `Bearer ` prefix is required; surrounding
 /// whitespace is trimmed; an absent header, a wrong scheme, or

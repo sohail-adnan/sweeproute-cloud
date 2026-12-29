@@ -399,7 +399,7 @@ pub(crate) async fn execute_revoke_licence(
     }
     let effective_at = if request.revocation_mode == "grace" {
         u64::from(request.revocation_grace_days)
-            .checked_mul(86_400)
+            .checked_mul(sweeproute_cloud_shadow::edge::SECONDS_PER_DAY)
             .and_then(|span| request.revoked_at.checked_add(span))
             .ok_or_else(|| err(400, "revocation effective time overflow"))?
     } else {
