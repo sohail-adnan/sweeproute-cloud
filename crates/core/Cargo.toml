@@ -13,7 +13,7 @@ name = "sweeproute_core"
 path = "src/lib.rs"
 
 [dependencies]
-primitive-types = { version = "0.13", default-features = false, features = ["std"] }
+primitive-types = { version = "0.13", default-features = false }
 hex.workspace = true
 hmac = "0.12"
 secrecy.workspace = true

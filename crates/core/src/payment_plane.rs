@@ -77,6 +77,32 @@ pub fn sign_webhook_hmac(secret: &SecretString, timestamp: u64, body: &str) -> S
 pub const ERC20_TRANSFER_TOPIC: &str =
     "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
+/// Parse exactly 20 hex bytes into the primitive-types address
+/// type. (The crate's FromStr needs its std feature, whose
+/// getrandom chain does not build for wasm32-unknown-unknown;
+/// the hex decode is the hex crate's, the type is the library's.)
+fn parse_h160(clean_hex: &str) -> Option<primitive_types::H160> {
+    let bytes = hex::decode(clean_hex).ok()?;
+    if bytes.len() != 20 {
+        return None;
+    }
+    Some(primitive_types::H160::from_slice(&bytes))
+}
+
+/// The one lenient address check for RPC-returned values: a 0x
+/// prefix is required, then the H160 type decides (exactly 20
+/// bytes of hex, any case, no checksum rule).
+pub fn is_valid_evm_address(value: &str) -> bool {
+    let Some(digits) = strip_hex_prefix_strict(value) else {
+        return false;
+    };
+    parse_h160(digits).is_some()
+}
+
+fn strip_hex_prefix_strict(s: &str) -> Option<&str> {
+    s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))
+}
+
 fn strip_hex_prefix(s: &str) -> &str {
     let trimmed = s.trim();
     trimmed
@@ -113,11 +139,11 @@ pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
 
 pub fn address_to_topic(addr_hex: &str) -> String {
     let clean = strip_hex_prefix(addr_hex).to_lowercase();
-    // A valid address goes through the primitive-types parser
-    // and its word conversion. The legacy left-pad remains only
-    // for inputs that are not valid addresses at all; production
-    // callers pass validated addresses.
-    if let Ok(address) = clean.parse::<primitive_types::H160>() {
+    // A valid address goes through the primitive-types H160
+    // type and its word conversion. The legacy left-pad remains
+    // only for inputs that are not valid addresses at all;
+    // production callers pass validated addresses.
+    if let Some(address) = parse_h160(&clean) {
         return format!(
             "0x{:064x}",
             primitive_types::U256::from_big_endian(address.as_bytes())
