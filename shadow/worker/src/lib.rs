@@ -259,8 +259,9 @@ pub fn platform_public_key(configured: Option<&str>) -> ApiResult<[u8; 32]> {
 pub(crate) fn json_response<T: Serialize>(status: u16, value: &T) -> Result<Response> {
     let mut resp = Response::from_json(value)?.with_status(status);
     resp.headers_mut().set("Cache-Control", "no-store")?;
-    resp.headers_mut()
-        .set("X-Content-Type-Options", "nosniff")?;
+    for (name, value) in sweeproute_cloud_shadow::security_headers::SECURITY_HEADERS {
+        resp.headers_mut().set(name, value)?;
+    }
     Ok(resp)
 }
 
@@ -272,14 +273,9 @@ pub(crate) fn text_response(content_type: &str, body: &str) -> Result<Response> 
     let mut resp = Response::ok(body)?;
     resp.headers_mut().set("Content-Type", content_type)?;
     resp.headers_mut().set("Cache-Control", "no-store")?;
-    resp.headers_mut()
-        .set("X-Content-Type-Options", "nosniff")?;
-    resp.headers_mut().set(
-        "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
-    )?;
-    resp.headers_mut().set("X-Frame-Options", "DENY")?;
-    resp.headers_mut().set("Referrer-Policy", "no-referrer")?;
+    for (name, value) in sweeproute_cloud_shadow::security_headers::SECURITY_HEADERS {
+        resp.headers_mut().set(name, value)?;
+    }
     Ok(resp)
 }
 

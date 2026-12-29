@@ -28,13 +28,9 @@ pub(crate) fn static_asset(content_type: &str, body: &str) -> Result<Response> {
     let mut resp = Response::ok(body)?;
     let headers = resp.headers_mut();
     headers.set("content-type", content_type)?;
-    headers.set(
-        "content-security-policy",
-        "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
-    )?;
-    headers.set("x-frame-options", "DENY")?;
-    headers.set("x-content-type-options", "nosniff")?;
-    headers.set("referrer-policy", "no-referrer")?;
+    for (name, value) in sweeproute_core::security_headers::SECURITY_HEADERS {
+        headers.set(name, value)?;
+    }
     Ok(resp)
 }
 
@@ -204,10 +200,7 @@ pub(crate) fn validate_deployment(
     if hash == [0u8; 32] {
         return Err(("initCodeHash", "initCodeHash cannot be zero".into()));
     }
-    rec.init_code_hash = format!(
-        "0x{}",
-        hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
+    rec.init_code_hash = format!("0x{}", hex::encode(hash));
     let signer =
         parse_address(&rec.fee_policy_signer).map_err(|e| ("feePolicySigner", e.to_string()))?;
     if signer == ZERO_ADDRESS {

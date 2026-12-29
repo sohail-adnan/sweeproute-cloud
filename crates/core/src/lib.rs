@@ -30,6 +30,7 @@ pub mod payment_plane;
 #[cfg(test)]
 mod payment_plane_tests;
 pub mod secret_util;
+pub mod security_headers;
 pub mod webhook_url;
 
 /// Final contracts init-code hash pin, from shared core only (C12.E2).
