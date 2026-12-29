@@ -35,7 +35,7 @@ pub(crate) async fn list_operators(env: &Env) -> ApiResult<Response> {
 }
 
 #[cfg(feature = "mod-operators")]
-pub(crate) async fn create_operator(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn create_operator(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let operator: sweeproute_cloud_shadow::Operator = parse_body(body)?;
     if operator.id.trim().is_empty() || operator.name.trim().is_empty() {
         return Err(err(400, "operator id and name are required"));
@@ -66,6 +66,7 @@ pub(crate) async fn create_operator(body: &str, env: &Env) -> ApiResult<Response
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
+        actor,
         "operator.create",
         format!("operator {}", operator.id),
     )?;
@@ -88,7 +89,7 @@ pub(crate) struct IssueKey {
 }
 
 #[cfg(feature = "mod-keys")]
-pub(crate) async fn issue_key(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn issue_key(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let request: IssueKey = parse_body(body)?;
     if request.key_id.trim().is_empty() || request.operator_id.trim().is_empty() {
         return Err(err(400, "keyId and operatorId are required"));
@@ -135,6 +136,7 @@ pub(crate) async fn issue_key(body: &str, env: &Env) -> ApiResult<Response> {
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
+        actor,
         "key.issue",
         format!("key {} operator {}", request.key_id, request.operator_id),
     )?;
@@ -162,7 +164,7 @@ pub(crate) struct RevokeKey {
 }
 
 #[cfg(feature = "mod-keys")]
-pub(crate) async fn revoke_key(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn revoke_key(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let request: RevokeKey = parse_body(body)?;
     let database = db(env)?;
     let existing = database
@@ -179,7 +181,12 @@ pub(crate) async fn revoke_key(body: &str, env: &Env) -> ApiResult<Response> {
         .prepare("UPDATE operator_keys SET revoked = 1 WHERE id = ?1")
         .bind(&[request.key_id.clone().into()])
         .map_err(storage_err)?;
-    let audit = audit_stmt(&database, "key.revoke", format!("key {}", request.key_id))?;
+    let audit = audit_stmt(
+        &database,
+        actor,
+        "key.revoke",
+        format!("key {}", request.key_id),
+    )?;
     database
         .batch(vec![update, audit])
         .await
@@ -221,7 +228,11 @@ pub(crate) async fn operator_config(env: &Env, identity: Option<&Identity>) -> A
 }
 
 #[cfg(feature = "mod-signed-config")]
-pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn publish_signed_config(
+    body: &str,
+    env: &Env,
+    actor: &str,
+) -> ApiResult<Response> {
     let config: sweeproute_cloud_shadow::SignedConfig = parse_body(body)?;
     // Fail closed without the pinned platform public key, and
     // verify before anything is stored. Signing stays external.
@@ -304,6 +315,7 @@ pub(crate) async fn publish_signed_config(body: &str, env: &Env) -> ApiResult<Re
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
+        actor,
         "signed-config.publish",
         format!("operator {} epoch {}", config.operator_id, config.epoch),
     )?;
@@ -338,7 +350,7 @@ fn default_revocation_mode() -> String {
 }
 
 #[cfg(feature = "mod-signed-config")]
-pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn revoke_licence(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let request: RevokeLicence = parse_body(body)?;
     // Records revocation state and bumps epoch. Next externally
     // signed config carries immediate or grace mode to operator:
@@ -393,6 +405,7 @@ pub(crate) async fn revoke_licence(body: &str, env: &Env) -> ApiResult<Response>
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
+        actor,
         "licence.revoke",
         format!(
             "operator {} at {} mode {} graceDays {} effective {}",
@@ -464,7 +477,7 @@ pub(crate) async fn list_policies(env: &Env) -> ApiResult<Response> {
 }
 
 #[cfg(feature = "mod-fee-policy")]
-pub(crate) async fn upsert_policy(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn upsert_policy(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let policy: sweeproute_cloud_shadow::FeePolicy = parse_body(body)?;
     // Caps and chain validity come from shared core only.
     policy
@@ -518,6 +531,7 @@ pub(crate) async fn upsert_policy(body: &str, env: &Env) -> ApiResult<Response> 
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
+        actor,
         "policy.upsert",
         format!("chain {} epoch {}", policy.chain_id, policy.epoch),
     )?;
@@ -586,7 +600,7 @@ pub(crate) async fn list_deployments(env: &Env) -> ApiResult<Response> {
 }
 
 #[cfg(feature = "mod-deployments")]
-pub(crate) async fn upsert_deployment(body: &str, env: &Env) -> ApiResult<Response> {
+pub(crate) async fn upsert_deployment(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let deployment: sweeproute_cloud_shadow::Deployment = parse_body(body)?;
     if deployment.factory.trim().is_empty() || deployment.token.trim().is_empty() {
         return Err(err(400, "factory and token are required"));
@@ -606,6 +620,7 @@ pub(crate) async fn upsert_deployment(body: &str, env: &Env) -> ApiResult<Respon
         .map_err(storage_err)?;
     let audit = audit_stmt(
         &database,
+        actor,
         "deployment.upsert",
         format!("chain {}", deployment.chain_id),
     )?;

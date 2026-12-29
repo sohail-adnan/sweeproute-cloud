@@ -838,3 +838,82 @@ fn test_c25_grace_revocation_zero_days_refused() {
     assert!(store.revoke_licence_mode("op-a", 100, "grace", 0).is_err());
     assert!(store.revoke_licence_mode("op-a", 100, "grace", 2).is_ok());
 }
+
+#[test]
+fn test_admin_identity_named_map_resolves_each_admin() {
+    let map = r#"{"token-a": "alice", "token-b": "bob"}"#;
+    assert_eq!(
+        resolve_admin_identity(Some("token-a"), Some(map), Some("legacy")),
+        AdminAuthOutcome::Allow(AdminIdentity {
+            id: "alice".into(),
+            named: true,
+        })
+    );
+    assert_eq!(
+        resolve_admin_identity(Some("token-b"), Some(map), None),
+        AdminAuthOutcome::Allow(AdminIdentity {
+            id: "bob".into(),
+            named: true,
+        })
+    );
+}
+
+#[test]
+fn test_admin_identity_map_fences_legacy_token() {
+    let map = r#"{"token-a": "alice"}"#;
+    // The legacy shared token stops working once named identities
+    // are configured: it can never stand in for a second admin.
+    assert_eq!(
+        resolve_admin_identity(Some("legacy"), Some(map), Some("legacy")),
+        AdminAuthOutcome::Denied
+    );
+    assert_eq!(
+        resolve_admin_identity(Some("wrong"), Some(map), None),
+        AdminAuthOutcome::Denied
+    );
+    assert_eq!(
+        resolve_admin_identity(None, Some(map), None),
+        AdminAuthOutcome::Denied
+    );
+}
+
+#[test]
+fn test_admin_identity_legacy_alone_is_unnamed() {
+    assert_eq!(
+        resolve_admin_identity(Some("legacy"), None, Some("legacy")),
+        AdminAuthOutcome::Allow(AdminIdentity {
+            id: "legacy-admin".into(),
+            named: false,
+        })
+    );
+    assert_eq!(
+        resolve_admin_identity(Some("wrong"), None, Some("legacy")),
+        AdminAuthOutcome::Denied
+    );
+}
+
+#[test]
+fn test_admin_identity_fails_closed_when_unconfigured_or_broken() {
+    assert_eq!(
+        resolve_admin_identity(Some("x"), None, None),
+        AdminAuthOutcome::NotConfigured
+    );
+    assert_eq!(
+        resolve_admin_identity(Some("x"), None, Some("")),
+        AdminAuthOutcome::NotConfigured
+    );
+    // A malformed identities map is a configuration failure, never
+    // an open door and never a silent fall back to the legacy token.
+    assert_eq!(
+        resolve_admin_identity(Some("legacy"), Some("{not json"), Some("legacy")),
+        AdminAuthOutcome::NotConfigured
+    );
+    // An empty map counts as unconfigured, so the legacy path runs.
+    assert_eq!(
+        resolve_admin_identity(Some("legacy"), Some("{}"), Some("legacy")),
+        AdminAuthOutcome::Allow(AdminIdentity {
+            id: "legacy-admin".into(),
+            named: false,
+        })
+    );
+}
