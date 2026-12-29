@@ -15,9 +15,8 @@ type HmacSha256 = Hmac<Sha256>;
 /// no field-boundary ambiguity can make two different field lists
 /// hash alike. Every fingerprint in this module uses this framing.
 fn framed_bytes(domain: &str, fields: &[&str]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
-        domain.len() + fields.iter().map(|f| 8 + f.len()).sum::<usize>(),
-    );
+    let mut out =
+        Vec::with_capacity(domain.len() + fields.iter().map(|f| 8 + f.len()).sum::<usize>());
     out.extend_from_slice(domain.as_bytes());
     for field in fields {
         out.extend_from_slice(&(field.len() as u64).to_be_bytes());
