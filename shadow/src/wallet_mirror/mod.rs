@@ -20,6 +20,13 @@
 //! caller must be a named [`AdminIdentity`] (the legacy unnamed
 //! shared-token identity is fenced off), and every write appends
 //! an audit entry naming the real admin actor.
+//!
+//! Fee auto-sweep caps (`wallet.set_fee_sweep_caps`) travel in
+//! the same policy payload. On the node, a one-minute timer
+//! checks accrued platform fees against these caps: the check
+//! is near-continuous, the on-chain sweep is not — a sweep runs
+//! only when the threshold is reached, because per-second
+//! on-chain sweeps would burn gas for nothing.
 
 use crate::{AdminIdentity, AuditEntry, Identity, Result, Scope, ShadowError, Store};
 use serde::{Deserialize, Serialize};
@@ -162,6 +169,14 @@ pub struct WalletMirrorEntry {
     /// Per-payment limit in minor units set by cloud policy, when
     /// one is set.
     pub limit_minor: Option<u64>,
+    /// Platform fee auto-sweep threshold cap set by cloud
+    /// policy, in minor units; set together with the hard cap
+    /// or both `None` (feature disabled at the node).
+    pub fee_sweep_threshold_minor: Option<u64>,
+    /// Platform fee auto-sweep hard cap set by cloud policy,
+    /// in minor units: at or above it the node pauses new
+    /// invoices until a fee sweep lands.
+    pub fee_sweep_hard_cap_minor: Option<u64>,
     /// Whether cloud policy currently pauses this wallet.
     pub policy_paused: bool,
     /// Highest signed-config policy epoch issued for this wallet.
@@ -190,6 +205,13 @@ pub struct SignedWalletPolicy {
     pub paused: bool,
     /// Policy epoch; strictly increases per wallet.
     pub epoch: u64,
+    /// Platform fee auto-sweep threshold cap in minor units.
+    /// Both cap fields are set together or both `null`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_sweep_threshold_minor: Option<u64>,
+    /// Platform fee auto-sweep hard cap in minor units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_sweep_hard_cap_minor: Option<u64>,
 }
 
 /// Mirror key: operator, then merchant (or the literal
@@ -246,6 +268,8 @@ impl Store {
                             operator_id: operator_id.to_string(),
                             health: report,
                             limit_minor: None,
+                            fee_sweep_threshold_minor: None,
+                            fee_sweep_hard_cap_minor: None,
                             policy_paused: false,
                             policy_epoch: 0,
                         },
@@ -273,6 +297,8 @@ impl Store {
         wallet_id: &str,
         limit_minor: Option<u64>,
         paused: bool,
+        fee_sweep_threshold_minor: Option<u64>,
+        fee_sweep_hard_cap_minor: Option<u64>,
         action: &str,
     ) -> Result<SignedWalletPolicy> {
         require_named_admin(admin)?;
@@ -284,6 +310,8 @@ impl Store {
         entry.policy_epoch += 1;
         entry.limit_minor = limit_minor;
         entry.policy_paused = paused;
+        entry.fee_sweep_threshold_minor = fee_sweep_threshold_minor;
+        entry.fee_sweep_hard_cap_minor = fee_sweep_hard_cap_minor;
         if paused {
             entry.health.status = WalletMirrorStatus::Paused;
         }
@@ -293,6 +321,8 @@ impl Store {
             limit_minor,
             paused,
             epoch: entry.policy_epoch,
+            fee_sweep_threshold_minor,
+            fee_sweep_hard_cap_minor,
         };
         let seq = self.audit.len() as u64 + 1;
         self.audit.push(AuditEntry {
@@ -300,7 +330,7 @@ impl Store {
             actor: admin.id.clone(),
             action: action.to_string(),
             detail: format!(
-                "operator {operator_id} merchant {:?} wallet {wallet_id} epoch {} limit {limit_minor:?} paused {paused}",
+                "operator {operator_id} merchant {:?} wallet {wallet_id} epoch {} limit {limit_minor:?} paused {paused} feeSweepThreshold {fee_sweep_threshold_minor:?} feeSweepHardCap {fee_sweep_hard_cap_minor:?}",
                 policy.merchant_id, policy.epoch
             ),
         });
@@ -319,11 +349,18 @@ impl Store {
         wallet_id: &str,
         limit_minor: Option<u64>,
     ) -> Result<SignedWalletPolicy> {
-        let paused = self
+        let existing = self
             .wallet_mirror
-            .get(&mirror_key(operator_id, merchant_id, wallet_id))
-            .map(|entry| entry.policy_paused)
-            .unwrap_or(false);
+            .get(&mirror_key(operator_id, merchant_id, wallet_id));
+        let paused = existing.map(|entry| entry.policy_paused).unwrap_or(false);
+        let (threshold, hard_cap) = existing
+            .map(|entry| {
+                (
+                    entry.fee_sweep_threshold_minor,
+                    entry.fee_sweep_hard_cap_minor,
+                )
+            })
+            .unwrap_or((None, None));
         self.wallet_policy_write(
             admin,
             operator_id,
@@ -331,6 +368,8 @@ impl Store {
             wallet_id,
             limit_minor,
             paused,
+            threshold,
+            hard_cap,
             "wallet.set_limit",
         )
     }
@@ -348,10 +387,18 @@ impl Store {
         wallet_id: &str,
         paused: bool,
     ) -> Result<SignedWalletPolicy> {
-        let limit = self
+        let existing = self
             .wallet_mirror
-            .get(&mirror_key(operator_id, merchant_id, wallet_id))
-            .and_then(|entry| entry.limit_minor);
+            .get(&mirror_key(operator_id, merchant_id, wallet_id));
+        let limit = existing.and_then(|entry| entry.limit_minor);
+        let (threshold, hard_cap) = existing
+            .map(|entry| {
+                (
+                    entry.fee_sweep_threshold_minor,
+                    entry.fee_sweep_hard_cap_minor,
+                )
+            })
+            .unwrap_or((None, None));
         self.wallet_policy_write(
             admin,
             operator_id,
@@ -359,11 +406,67 @@ impl Store {
             wallet_id,
             limit,
             paused,
+            threshold,
+            hard_cap,
             if paused {
                 "wallet.pause"
             } else {
                 "wallet.unpause"
             },
+        )
+    }
+}
+
+impl Store {
+    /// Set (or clear) a wallet's platform fee auto-sweep caps.
+    /// Named-admin, audited with the real actor, same pattern
+    /// as `wallet.set_limit` / `wallet.pause`. The caps bind
+    /// as a pair: both set with a positive threshold at or
+    /// below the hard cap, or both `None` to disable the
+    /// auto-sweep at the node. Returns the signed-config
+    /// policy payload; the mirror's limit and pause state are
+    /// carried along so setting caps never silently clears
+    /// either. The node enforces only these signed values.
+    pub fn set_fee_sweep_caps(
+        &mut self,
+        admin: &AdminIdentity,
+        operator_id: &str,
+        merchant_id: Option<&str>,
+        wallet_id: &str,
+        fee_sweep_threshold_minor: Option<u64>,
+        fee_sweep_hard_cap_minor: Option<u64>,
+    ) -> Result<SignedWalletPolicy> {
+        match (fee_sweep_threshold_minor, fee_sweep_hard_cap_minor) {
+            (Some(threshold), Some(hard_cap)) => {
+                if threshold == 0 || hard_cap < threshold {
+                    return Err(ShadowError::Invalid(
+                        "fee sweep caps need a positive threshold at or below the hard cap"
+                            .into(),
+                    ));
+                }
+            }
+            (None, None) => {}
+            _ => {
+                return Err(ShadowError::Invalid(
+                    "fee sweep threshold and hard cap must be set together".into(),
+                ));
+            }
+        }
+        let existing = self
+            .wallet_mirror
+            .get(&mirror_key(operator_id, merchant_id, wallet_id));
+        let limit = existing.and_then(|entry| entry.limit_minor);
+        let paused = existing.map(|entry| entry.policy_paused).unwrap_or(false);
+        self.wallet_policy_write(
+            admin,
+            operator_id,
+            merchant_id,
+            wallet_id,
+            limit,
+            paused,
+            fee_sweep_threshold_minor,
+            fee_sweep_hard_cap_minor,
+            "wallet.set_fee_sweep_caps",
         )
     }
 }
