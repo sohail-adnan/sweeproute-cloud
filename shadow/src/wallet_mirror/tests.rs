@@ -358,4 +358,56 @@ fn fee_sweep_caps_refuse_bad_pairs_and_unnamed_admins() {
             Some(500_000),
         )
         .is_err());
+
+#[test]
+fn operator_mirror_view_shows_only_its_own_tenant() {
+    // Item K: the operator-scoped mirror view returns the
+    // operator's own wallets and his merchants' wallets, and
+    // never another operator's rows.
+    let mut store = store_with_wallet();
+    let op_b = Identity {
+        operator_id: "op-b".into(),
+        scopes: vec![Scope::HeartbeatWrite],
+    };
+    let mut b_health = upi_health();
+    b_health.wallet_id = "upi-b".into();
+    b_health.identifier = "other@okbank".into();
+    store
+        .ingest_wallet_health(&op_b, "op-b", vec![b_health])
+        .expect("ingest op-b");
+    let mut merchant_health = upi_health();
+    merchant_health.wallet_id = "upi-merchant-a".into();
+    merchant_health.merchant_id = Some("merchant-a".into());
+    store
+        .ingest_wallet_health(&operator_identity(), "op-a", vec![merchant_health])
+        .expect("ingest merchant wallet");
+
+    let reader_a = Identity {
+        operator_id: "op-a".into(),
+        scopes: vec![Scope::ConfigRead],
+    };
+    let mine = store
+        .list_wallets_for_operator(&reader_a, "op-a")
+        .expect("own tenant view");
+    assert_eq!(mine.len(), 2);
+    assert!(mine.iter().all(|entry| entry.operator_id == "op-a"));
+    assert!(
+        mine.iter()
+            .any(|entry| entry.health.merchant_id.as_deref() == Some("merchant-a")),
+        "the operator view includes his merchants' wallets"
+    );
+
+    // Cross-operator reads are refused, and a caller without
+    // the read scope is refused even for its own tenant.
+    assert!(store.list_wallets_for_operator(&reader_a, "op-b").is_err());
+    let writer_only = Identity {
+        operator_id: "op-a".into(),
+        scopes: vec![Scope::HeartbeatWrite],
+    };
+    assert!(store.list_wallets_for_operator(&writer_only, "op-a").is_err());
+
+    // The named-admin cross-operator list is unchanged: it is
+    // the platform level's audited path, not an operator path.
+    let all = store.list_wallets(&named_admin()).expect("admin list");
+    assert_eq!(all.len(), 3);
 }
