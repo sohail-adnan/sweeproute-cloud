@@ -83,6 +83,14 @@ fn test_c27_worker_body_limit_and_caller_scope() {
     );
     assert_eq!(max_body_bytes("GET", "/admin/heartbeats"), 0);
     assert_eq!(
+        required_caller("POST", "/operator/credential-health"),
+        Some((CallerKind::Operator, Some(Scope::HeartbeatWrite)))
+    );
+    assert_eq!(
+        required_caller("GET", "/admin/credential-health"),
+        Some((CallerKind::Admin, None))
+    );
+    assert_eq!(
         required_caller("GET", "/admin"),
         Some((CallerKind::Public, None))
     );

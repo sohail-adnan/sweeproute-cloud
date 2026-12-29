@@ -71,6 +71,9 @@ pub fn required_caller(method: &str, path: &str) -> Option<(CallerKind, Option<S
         }
         ("GET", "/operator/config") => (CallerKind::Operator, Some(Scope::ConfigRead)),
         ("POST", "/operator/heartbeat") => (CallerKind::Operator, Some(Scope::HeartbeatWrite)),
+        ("POST", "/operator/credential-health") => {
+            (CallerKind::Operator, Some(Scope::HeartbeatWrite))
+        }
         ("POST", "/operator/catchup") => (CallerKind::Operator, Some(Scope::CatchupWrite)),
         _ if path.starts_with("/admin/") => (CallerKind::Admin, None),
         _ => return None,
@@ -532,6 +535,10 @@ async fn dispatch(
         ("PUT", "/admin/deployments") => upsert_deployment(body, env, actor).await,
         #[cfg(feature = "mod-heartbeat")]
         ("GET", "/admin/heartbeats") => list_heartbeats(env).await,
+        #[cfg(feature = "mod-heartbeat")]
+        ("POST", "/operator/credential-health") => report_secret_health(body, env, identity).await,
+        #[cfg(feature = "mod-heartbeat")]
+        ("GET", "/admin/credential-health") => list_secret_health(env).await,
         #[cfg(feature = "mod-heartbeat")]
         ("POST", "/operator/heartbeat") => heartbeat(body, env, identity).await,
         #[cfg(feature = "mod-heartbeat")]

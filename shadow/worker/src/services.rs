@@ -119,6 +119,94 @@ pub(crate) async fn execute_collector_change(
     }))
 }
 
+// ------------------------------------------------------------ secret health
+
+#[cfg(feature = "mod-heartbeat")]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecretHealthRow {
+    operator_id: String,
+    operator_name: String,
+    name: String,
+    fingerprint: String,
+    status: String,
+    expires_at: Option<i64>,
+    reported_at: i64,
+}
+
+/// Operator ingest: one secret-health report. The core type
+/// refuses anything that is not a name plus a SHA-256 fingerprint,
+/// and the caller must be that operator with the heartbeat-write
+/// scope (checked again here against the body, like the heartbeat
+/// handler). Only metadata is stored; there is no field a secret
+/// value could occupy.
+#[cfg(feature = "mod-heartbeat")]
+pub(crate) async fn report_secret_health(
+    body: &str,
+    env: &Env,
+    identity: Option<&Identity>,
+) -> ApiResult<Response> {
+    let identity = identity.ok_or_else(|| err(401, "operator key invalid"))?;
+    let report: sweeproute_cloud_shadow::SecretHealthReport = parse_body(body)?;
+    identity
+        .require_self(&report.operator_id)
+        .map_err(|_| err(403, "cross-operator access refused"))?;
+    report
+        .validate()
+        .map_err(|_| err(400, "secret health report invalid"))?;
+    let status_text = match report.status {
+        sweeproute_cloud_shadow::SecretHealthStatus::Ok => "ok",
+        sweeproute_cloud_shadow::SecretHealthStatus::Expiring => "expiring",
+        sweeproute_cloud_shadow::SecretHealthStatus::Expired => "expired",
+        sweeproute_cloud_shadow::SecretHealthStatus::Missing => "missing",
+    };
+    let reported_at = (worker::Date::now().as_millis() / 1000) as i64;
+    db(env)?
+        .prepare(
+            "INSERT INTO credential_health (operator_id, name, fingerprint, status, \
+                    expires_at, reported_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (operator_id, name) DO UPDATE SET \
+               fingerprint = excluded.fingerprint, status = excluded.status, \
+               expires_at = excluded.expires_at, reported_at = excluded.reported_at",
+        )
+        .bind(&[
+            report.operator_id.clone().into(),
+            report.name.clone().into(),
+            report.fingerprint.clone().into(),
+            status_text.into(),
+            report
+                .expires_at
+                .map_or(worker::wasm_bindgen::JsValue::NULL, |v| (v as f64).into()),
+            (reported_at as f64).into(),
+        ])
+        .map_err(storage_err)?
+        .run()
+        .await
+        .map_err(storage_err)?;
+    ok(&serde_json::json!({
+        "status": "recorded",
+        "operatorId": report.operator_id,
+        "name": report.name,
+    }))
+}
+
+/// Admin list: latest secret-health report per operator and
+/// secret name, fingerprints and metadata only.
+#[cfg(feature = "mod-heartbeat")]
+pub(crate) async fn list_secret_health(env: &Env) -> ApiResult<Response> {
+    let rows = list_rows::<SecretHealthRow>(
+        env,
+        "SELECT s.operator_id AS operator_id, o.name AS operator_name, \
+                s.name AS name, s.fingerprint AS fingerprint, s.status AS status, \
+                s.expires_at AS expires_at, s.reported_at AS reported_at \
+         FROM credential_health s JOIN operators o ON o.id = s.operator_id \
+         ORDER BY s.operator_id, s.name LIMIT 100",
+    )
+    .await?;
+    ok(&serde_json::json!({ "credentialHealth": rows }))
+}
+
 // ------------------------------------------------------------ heartbeats
 
 #[cfg(feature = "mod-heartbeat")]

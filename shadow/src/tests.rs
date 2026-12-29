@@ -236,6 +236,43 @@ fn test_c25_heartbeat_allowlist_and_catchup_dedupe_isolation() {
     assert!(store.catchup(&identity, foreign).is_err());
 }
 
+#[cfg(feature = "mod-heartbeat")]
+#[test]
+fn test_c25_secret_health_fingerprints_only_and_self_isolated() {
+    let mut store = Store::default();
+    store.register_operator(operator("op-a")).unwrap();
+    let secret = [5u8; 32];
+    store
+        .issue_key("k1", "op-a", vec![Scope::HeartbeatWrite], &secret)
+        .unwrap();
+    let identity = store.authenticate("k1", &secret).unwrap();
+    let fingerprint = "a".repeat(64);
+    let report: SecretHealthReport = serde_json::from_str(&format!(
+        r#"{{"operatorId":"op-a","name":"node-master-key","fingerprint":"{fingerprint}","status":"ok","expiresAt":null}}"#
+    ))
+    .unwrap();
+    store
+        .report_secret_health(&identity, report.clone())
+        .unwrap();
+    assert_eq!(store.secret_health.len(), 1);
+    // A secret value cannot ride along: unknown fields are refused,
+    // and a fingerprint that is not one sha256 digest is refused.
+    assert!(serde_json::from_str::<SecretHealthReport>(
+        r#"{"operatorId":"op-a","name":"x","fingerprint":"abc","status":"ok","expiresAt":null,"secretValue":"leak"}"#
+    )
+    .is_err());
+    let mut short = report.clone();
+    short.fingerprint = "abcd".into();
+    assert!(store.report_secret_health(&identity, short).is_err());
+    let mut upper = report.clone();
+    upper.fingerprint = "A".repeat(64);
+    assert!(store.report_secret_health(&identity, upper).is_err());
+    // Another operator's health is not this key's to report.
+    let mut foreign = report.clone();
+    foreign.operator_id = "op-b".into();
+    assert!(store.report_secret_health(&identity, foreign).is_err());
+}
+
 #[test]
 fn test_c25_export_restore_round_trip_operator_policy_audit() {
     let mut store = Store::default();
