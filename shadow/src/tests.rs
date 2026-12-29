@@ -483,6 +483,27 @@ fn test_c26_fee_locked_at_invoice_and_enforced_from_cache_offline() {
     assert!(licence.state_at(2_000).can_settle_existing());
 }
 
+#[cfg(feature = "mod-fee-policy")]
+#[test]
+fn test_lock_fee_terms_hash_uses_rfc8785_canonical_json() {
+    use crate::fee::*;
+    // Pins the exact canonical bytes the terms hash commits to:
+    // RFC 8785 (keys sorted, no whitespace), not struct field order.
+    let resolved = ResolvedFee {
+        epoch: 3,
+        platform: PlatformFee {
+            flat_fee_usd_micros: 1_000_000,
+            platform_fee_bps: 100,
+        },
+        operator_markup_bps: 250,
+        source: FeeSource::WeeklyTier,
+        tier: 2,
+    };
+    let locked = lock_fee("dep-9", resolved);
+    let expected = "{\"epoch\":3,\"operatorMarkupBps\":250,\"platform\":{\"flatFeeUsdMicros\":1000000,\"platformFeeBps\":100},\"source\":\"weekly-tier\",\"tier\":2}";
+    assert_eq!(locked.terms_hash, crate::sha256_hex(expected.as_bytes()));
+}
+
 #[test]
 fn test_c26_admin_cannot_move_funds_trap_or_read_secrets() {
     for module in MODULES {

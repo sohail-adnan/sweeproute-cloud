@@ -53,8 +53,13 @@ impl SignedHeartbeat {
             "reportedPlatformUnits": self.reported_platform_units,
             "reportedOperatorUnits": self.reported_operator_units,
         });
+        // RFC 8785 canonical JSON: signing must never depend on
+        // hand-built serialization. For this flat scalar payload
+        // the canonical bytes match the previous sorted-key output,
+        // so signatures made before this change still verify; the
+        // golden-bytes test in tests.rs pins that.
         let mut out = b"sweeproute-heartbeat-v1\n".to_vec();
-        out.extend_from_slice(&serde_json::to_vec(&value).unwrap_or_default());
+        out.extend_from_slice(&serde_json_canonicalizer::to_vec(&value).unwrap_or_default());
         out
     }
 

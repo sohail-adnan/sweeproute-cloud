@@ -60,6 +60,23 @@ fn sign(beat: &mut SignedHeartbeat) {
 }
 
 #[test]
+fn test_heartbeat_canonical_bytes_are_golden() {
+    // Pins the exact signed bytes. The RFC 8785 canonicalizer
+    // replaced the hand-built serde_json output; for this flat
+    // scalar payload the bytes are unchanged, so signatures made
+    // before the swap still verify.
+    let beat = base_heartbeat(1);
+    let expected = concat!(
+        "sweeproute-heartbeat-v1\n",
+        "{\"chainId\":84532,\"configEpoch\":1,\"healthy\":true,",
+        "\"licenceState\":\"active\",\"nodeVersion\":\"0.1.0\",\"operatorId\":\"op-a\",",
+        "\"reportedOperatorUnits\":500,\"reportedPlatformUnits\":1000,",
+        "\"reportedSettledCount\":1,\"seq\":1,\"windowEndBlock\":200,\"windowStartBlock\":100}"
+    );
+    assert_eq!(beat.canonical_bytes(), expected.as_bytes());
+}
+
+#[test]
 fn test_ext03_exact_match_sweep_and_transfer() {
     let mut store = store_with_op();
     let mut beat = base_heartbeat(1);
