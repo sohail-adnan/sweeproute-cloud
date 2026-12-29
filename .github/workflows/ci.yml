@@ -170,6 +170,10 @@ jobs:
           # Shadow Worker adapter: built and tested, never deployed by CI.
           cargo test --locked --manifest-path shadow/worker/Cargo.toml
           cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features
+          # Packet 2: Casbin policy feature must keep building for
+          # the Worker target and keep its decision matrix green.
+          cargo test --locked --manifest-path shadow/worker/Cargo.toml --features mod-policy
+          cargo check --locked --target wasm32-unknown-unknown --manifest-path shadow/worker/Cargo.toml --features mod-policy
           for feature in mod-operators mod-keys mod-signed-config mod-heartbeat mod-deployments mod-fee-policy mod-admin-ui mod-gateway; do
             cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features --features "$feature"
           done

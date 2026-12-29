@@ -21,6 +21,10 @@ mod-deployments = ["sweeproute-cloud-shadow/mod-deployments"]
 mod-fee-policy = ["sweeproute-cloud-shadow/mod-fee-policy"]
 mod-admin-ui = ["sweeproute-cloud-shadow/mod-admin-ui"]
 mod-gateway = ["sweeproute-cloud-shadow/mod-gateway"]
+# Casbin authorization engine (packet 2). NOT in default: the
+# request path uses it only when compiled in, and compiling it in
+# for a deployed shadow needs the Worker start proof first.
+mod-policy = ["dep:casbin"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -33,7 +37,11 @@ hex = "0.4"
 subtle = "2"
 getrandom = { version = "0.2", features = ["js"] }
 worker = { version = "0.10", features = ["d1"] }
+casbin = { version = "3.0.0", optional = true, default-features = false, features = ["runtime-async-std"] }
 sweeproute-cloud-shadow = { path = ".." }
+
+[dev-dependencies]
+async-std = "1"
 
 [profile.release]
 opt-level = "s"
