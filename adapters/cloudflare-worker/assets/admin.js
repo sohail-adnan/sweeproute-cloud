@@ -3,7 +3,6 @@
 (function () {
   "use strict";
   var adminToken = "";
-  var tourMode = false;
   var state = { operators: null, policies: null, audit: null, deployments: null, errors: [] };
 
   function $(id) { return document.getElementById(id); }
@@ -62,12 +61,12 @@
     $("login-view").classList.add("hidden");
     $("app-view").classList.remove("hidden");
     $("bottom-nav").classList.remove("hidden");
-    $("session-pill").textContent = tourMode ? "Test shadow tour" : "Signed in";
+    $("session-pill").textContent = "Signed in";
     $("session-detail").textContent = detail;
     showPage();
   }
   function logout() {
-    adminToken = ""; tourMode = false;
+    adminToken = "";
     $("admin-token-input").value = "";
     $("key-secret").value = "";
     $("login-view").classList.remove("hidden");
@@ -181,9 +180,7 @@
     state.errors.forEach(function (e) { rows.push(["A cloud service did not answer", e]); });
     if (!rows.length) rows.push(["No alerts", "Counts loaded from the cloud. Planned items are listed under Safety."]);
     rows.forEach(function (r) { alerts.appendChild(ledgerRow(r[0], r[1], el("span", "badge", "Alert"))); });
-    $("dash-note").textContent = tourMode ?
-      "Test shadow tour. Token is disabled for this tour on the test shadow only. Production stays locked." :
-      "Signed in with the admin token. Counts come from the cloud services below.";
+    $("dash-note").textContent = "Signed in with the admin token. Counts come from the cloud services below.";
   }
   function renderAll() { renderOperators(); renderPolicies(); renderAudit(); renderDeployments(); renderCounts(); }
 
@@ -226,8 +223,8 @@
   /* ---------- sign in ---------- */
   $("login-form").addEventListener("submit", async function (e) {
     e.preventDefault();
-    adminToken = $("admin-token-input").value.trim(); tourMode = false;
-    if (!adminToken) { $("login-err").textContent = "Paste the admin token first, or use the test shadow tour on the test shadow."; return; }
+    adminToken = $("admin-token-input").value.trim();
+    if (!adminToken) { $("login-err").textContent = "Paste the admin token first."; return; }
     try {
       await loadAll();
       $("admin-token-input").value = "";
@@ -235,16 +232,6 @@
     } catch (ex) {
       adminToken = "";
       $("login-err").textContent = "Sign in failed. " + ex.message + " Check the token and try again.";
-    }
-  });
-  $("tour-btn").addEventListener("click", async function () {
-    adminToken = ""; tourMode = true;
-    try {
-      await loadAll();
-      setSignedIn("Test shadow tour, no token. This works on the test shadow only.");
-    } catch (ex) {
-      tourMode = false;
-      $("login-err").textContent = "The tour did not open. This is not the test shadow, or the tour is off. Production stays locked. Sign in with the admin token.";
     }
   });
 
