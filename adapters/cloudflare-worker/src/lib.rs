@@ -48,8 +48,21 @@ fn health_body() -> serde_json::Value {
     serde_json::json!({ "status": "ok" })
 }
 
+/// Apply the one shared security header set (including HSTS,
+/// OWASP LOW-5, 2026-12-29) to a response. The shadow worker
+/// already sets this set on every JSON response; the main
+/// worker only set it on admin static assets, so its JSON
+/// responses went out bare. Every JSON response builder below
+/// passes through here.
+fn with_security_headers(mut resp: Response) -> Result<Response> {
+    for (name, value) in sweeproute_core::security_headers::SECURITY_HEADERS {
+        resp.headers_mut().set(name, value)?;
+    }
+    Ok(resp)
+}
+
 fn ok_json<T: serde::Serialize>(_env: &Env, v: &T) -> Result<Response> {
-    Response::from_json(v)
+    with_security_headers(Response::from_json(v)?)
 }
 
 /// Typed adapter error (hand-rolled list row 41): replaces
@@ -91,7 +104,22 @@ impl ApiError {
 }
 
 fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response> {
-    Ok(Response::from_json(&serde_json::json!({ "error": msg.into() }))?.with_status(status))
+    // OWASP LOW-4 (2026-12-29): a 500 body never carries the
+    // underlying error text (D1/storage/parser internals ride
+    // in `Internal` variants). The original is logged
+    // server-side only; the client gets the shared shape with
+    // a generic message. Client-error messages are deliberate
+    // API text and pass through unchanged.
+    let msg = msg.into();
+    let msg = if status >= 500 {
+        console_log!("internal error response sanitised: {msg}");
+        "internal error".to_string()
+    } else {
+        msg
+    };
+    with_security_headers(
+        Response::from_json(&serde_json::json!({ "error": msg }))?.with_status(status),
+    )
 }
 
 mod admin;
@@ -142,9 +170,10 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
             Ok(resp)
         }
         CorsDecision::PreflightRefused => {
-            let mut resp =
+            let mut resp = with_security_headers(
                 Response::from_json(&serde_json::json!({ "error": "origin not allowed" }))?
-                    .with_status(403);
+                    .with_status(403),
+            )?;
             apply_cors_headers(&mut resp, &decision)?;
             Ok(resp)
         }

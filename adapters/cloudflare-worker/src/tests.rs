@@ -217,3 +217,21 @@ fn test_c23_admin_ui_matches_worker_contract() {
     assert!(admin.contains("\"operator already exists\""));
     assert!(!admin.contains("or storage failure"));
 }
+
+#[test]
+fn owasp_low_security_headers_include_hsts() {
+    // OWASP LOW-5 (2026-12-29): the shared set the main worker
+    // now applies to every JSON response carries HSTS. The
+    // detached shadow copy of the set carries the same pair
+    // (stated in shadow/src/security_headers.rs; the crates are
+    // deliberately not linked, so equality is by the constants'
+    // shared wording, checked in review).
+    let live = sweeproute_core::security_headers::SECURITY_HEADERS;
+    assert!(
+        live.contains(&(
+            "strict-transport-security",
+            "max-age=31536000; includeSubDomains"
+        )),
+        "HSTS must be in the shared security header set"
+    );
+}
