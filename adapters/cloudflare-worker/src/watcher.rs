@@ -76,23 +76,39 @@ pub(crate) fn validate_outbound_url(raw: &str) -> bool {
     if sweeproute_core::webhook_url::validate_webhook_url(raw).is_ok() {
         return true;
     }
-    for prefix in ["http://127.0.0.1", "http://localhost"] {
-        if let Some(rest) = raw.strip_prefix(prefix) {
-            let rest = rest.strip_prefix(':').map_or(rest, |after_colon| {
-                let digits = after_colon
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>();
-                if digits.is_empty() {
-                    rest
-                } else {
-                    &after_colon[digits.len()..]
-                }
-            });
-            return rest.is_empty() || rest.starts_with('/');
+    // Local-testnet exception, parsed as values with the url
+    // crate, never by prefix: exactly http on 127.0.0.1 or
+    // localhost, no userinfo, a numeric port if one is written,
+    // and nothing after the authority but a path. Url::parse also
+    // normalizes case and loopback spellings such as 127.1 to the
+    // same host; the exception rule itself is unchanged.
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let host_ok = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Domain(domain)) => domain == "localhost",
+        _ => false,
+    };
+    if !host_ok {
+        return false;
+    }
+    let Some(authority) = raw.split("://").nth(1) else {
+        return false;
+    };
+    let tail_at = authority
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(authority.len());
+    let (authority, tail) = authority.split_at(tail_at);
+    if let Some((_, port)) = authority.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
         }
     }
-    false
+    tail.is_empty() || tail.starts_with('/')
 }
 
 pub(crate) async fn worker_rpc_call(
@@ -153,24 +169,25 @@ fn rpc_logs(value: &serde_json::Value) -> std::result::Result<&[serde_json::Valu
 }
 
 fn parse_rpc_hex_u64(raw: &str, field: &str) -> std::result::Result<u64, String> {
-    let digits = raw
+    // RPC quantities are strict: a 0x prefix and at least one
+    // digit are required (the shared parser alone would accept a
+    // bare or empty value). The numeric parse itself is the one
+    // shared parser; the old hand hex-digit scan duplicated it.
+    let strict = raw
         .strip_prefix("0x")
         .or_else(|| raw.strip_prefix("0X"))
-        .filter(|digits| !digits.is_empty())
-        .ok_or_else(|| format!("malformed RPC {field}"))?;
-    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        .is_some_and(|digits| !digits.is_empty());
+    if !strict {
         return Err(format!("malformed RPC {field}"));
     }
     payment_plane::parse_hex_u64(raw).map_err(|_| format!("malformed RPC {field}"))
 }
 
 fn valid_evm_address(value: &str) -> bool {
-    value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-        .is_some_and(|digits| {
-            digits.len() == 40 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+    // The one lenient address check lives in the core crate
+    // (row 27): 0x prefix required, the H160 type decides, no
+    // checksum rule. No second copy in the watcher.
+    payment_plane::is_valid_evm_address(value)
 }
 
 fn parse_watcher_log(
@@ -222,38 +239,24 @@ fn parse_watcher_log(
             .as_bool()
             .ok_or_else(|| "RPC log has malformed removed flag".to_string())?,
     };
-    let topic0_hex = topic0
-        .strip_prefix("0x")
-        .or_else(|| topic0.strip_prefix("0X"));
-    let topic1_hex = topic1
-        .strip_prefix("0x")
-        .or_else(|| topic1.strip_prefix("0X"));
-    let topic2_hex = topic2
-        .strip_prefix("0x")
-        .or_else(|| topic2.strip_prefix("0X"));
-    if !topic0_hex.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        || !topic1_hex.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        || !topic2_hex.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    // Every 32-byte field is validated by the one shared bytes32
+    // parser (it also tolerates whitespace padding and a bare
+    // 64-hex value, which the hand checks rejected). The indexed
+    // address check reads the parsed bytes, not string slices.
+    if sweeproute_core::evm::parse_bytes32(topic0).is_err() {
         return Err("RPC log has malformed indexed topic".to_string());
     }
-    if !topic1_hex.is_some_and(|s| s[..24].bytes().all(|b| b == b'0'))
-        || !topic2_hex.is_some_and(|s| s[..24].bytes().all(|b| b == b'0'))
-    {
+    let topic1_bytes = sweeproute_core::evm::parse_bytes32(topic1)
+        .map_err(|_| "RPC log has malformed indexed topic".to_string())?;
+    let topic2_bytes = sweeproute_core::evm::parse_bytes32(topic2)
+        .map_err(|_| "RPC log has malformed indexed topic".to_string())?;
+    if topic1_bytes[..12].iter().any(|b| *b != 0) || topic2_bytes[..12].iter().any(|b| *b != 0) {
         return Err("RPC log has malformed indexed address".to_string());
     }
-    if !data
-        .strip_prefix("0x")
-        .or_else(|| data.strip_prefix("0X"))
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    if sweeproute_core::evm::parse_bytes32(data).is_err() {
         return Err("RPC log has malformed data".to_string());
     }
-    if !tx_hash
-        .strip_prefix("0x")
-        .or_else(|| tx_hash.strip_prefix("0X"))
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    if sweeproute_core::evm::parse_bytes32(tx_hash).is_err() {
         return Err("RPC log has malformed transactionHash".to_string());
     }
     let parsed_index = parse_rpc_hex_u64(log_index, "logIndex")?;

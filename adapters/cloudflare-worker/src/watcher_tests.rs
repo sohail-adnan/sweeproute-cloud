@@ -151,3 +151,36 @@ fn test_watcher_recent_segment_before_lookback_and_progress_resumes() {
         vec![(19_850, 20_100)]
     );
 }
+
+#[test]
+fn outbound_url_local_exception_matches_exact_endpoints_only() {
+    // The local-testnet exception: exact loopback endpoints pass.
+    for ok in [
+        "http://127.0.0.1",
+        "http://127.0.0.1:8545",
+        "http://127.0.0.1:8545/",
+        "http://127.0.0.1:8545/rpc",
+        "http://localhost",
+        "http://localhost:8545",
+        "http://localhost:8545/rpc?key=1",
+    ] {
+        assert!(validate_outbound_url(ok), "expected pass: {ok}");
+    }
+    // Lookalikes, userinfo, bad ports and bare query/fragment
+    // tails never pass through the exception.
+    for no in [
+        "http://localhost.evil.example",
+        "http://127.0.0.1.evil.example",
+        "http://127.0.0.1@evil.example",
+        "http://user@localhost:8545",
+        "http://localhost:abc",
+        "http://localhost:",
+        "http://localhost:8545extra",
+        "http://localhost?x=1",
+        "http://localhost#frag",
+        "https://localhost:8545",
+        "http://192.168.1.1:8545",
+    ] {
+        assert!(!validate_outbound_url(no), "expected refuse: {no}");
+    }
+}
