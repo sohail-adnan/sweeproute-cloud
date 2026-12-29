@@ -64,6 +64,14 @@ impl WalletMirrorStatus {
 pub struct WalletHealthReport {
     /// Wallet id in the operator's registry.
     pub wallet_id: String,
+    /// Owning merchant id when the wallet is merchant-scoped;
+    /// absent for operator-scope wallets. Health is reported
+    /// per merchant wallet (not aggregated), so cloud admins see
+    /// exactly which merchant a wallet belongs to. A merchant
+    /// wallet never carries a balance: balance reporting applies
+    /// to the operator fee wallet only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merchant_id: Option<String>,
     /// Rail or chain wire name, for example `upi` or `base`.
     pub rail_or_chain: String,
     /// Public identifier: VPA, IBAN, Pix key, QR identifier or
@@ -102,6 +110,19 @@ impl WalletHealthReport {
             return Err(ShadowError::Invalid(
                 "balance reported for a wallet with balance reporting disabled".into(),
             ));
+        }
+        if self.merchant_id.is_some() && self.balance_minor.is_some() {
+            return Err(ShadowError::Invalid(
+                "merchant-scope wallets never report a balance; balance reporting is operator fee wallet only"
+                    .into(),
+            ));
+        }
+        if let Some(merchant_id) = &self.merchant_id {
+            if merchant_id.trim().is_empty() || merchant_id.len() > 64 {
+                return Err(ShadowError::Invalid(
+                    "wallet health merchantId must be 1-64 characters".into(),
+                ));
+            }
         }
         if !matches!(
             self.verification_label.as_str(),
@@ -145,12 +166,31 @@ pub struct WalletMirrorEntry {
 pub struct SignedWalletPolicy {
     /// Wallet the policy applies to.
     pub wallet_id: String,
+    /// Owning merchant id when the wallet is merchant-scoped;
+    /// absent for operator-scope wallets. The node binds the
+    /// policy only when this matches the entry's scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merchant_id: Option<String>,
     /// New per-payment limit in minor units; `null` clears it.
     pub limit_minor: Option<u64>,
     /// Whether the wallet is paused by cloud policy.
     pub paused: bool,
     /// Policy epoch; strictly increases per wallet.
     pub epoch: u64,
+}
+
+/// Mirror key: operator, then merchant (or the literal
+/// `operator` for operator-scope wallets), then wallet id — so
+/// two merchants of one operator can hold wallets without their
+/// rows ever colliding, and an operator-scope row can never be
+/// confused with a merchant-scope one.
+fn mirror_key(operator_id: &str, merchant_id: Option<&str>, wallet_id: &str) -> String {
+    format!(
+        "{}/{}/{}",
+        operator_id,
+        merchant_id.unwrap_or("operator"),
+        wallet_id
+    )
 }
 
 fn require_named_admin(admin: &AdminIdentity) -> Result<()> {
@@ -179,7 +219,11 @@ impl Store {
         identity.require_self(operator_id)?;
         for report in reports {
             report.validate()?;
-            let key = format!("{operator_id}/{}", report.wallet_id);
+            let key = mirror_key(
+                operator_id,
+                report.merchant_id.as_deref(),
+                &report.wallet_id,
+            );
             match self.wallet_mirror.get_mut(&key) {
                 Some(entry) => entry.health = report,
                 None => {
@@ -212,13 +256,14 @@ impl Store {
         &mut self,
         admin: &AdminIdentity,
         operator_id: &str,
+        merchant_id: Option<&str>,
         wallet_id: &str,
         limit_minor: Option<u64>,
         paused: bool,
         action: &str,
     ) -> Result<SignedWalletPolicy> {
         require_named_admin(admin)?;
-        let key = format!("{operator_id}/{wallet_id}");
+        let key = mirror_key(operator_id, merchant_id, wallet_id);
         let entry = self
             .wallet_mirror
             .get_mut(&key)
@@ -231,6 +276,7 @@ impl Store {
         }
         let policy = SignedWalletPolicy {
             wallet_id: wallet_id.to_string(),
+            merchant_id: merchant_id.map(str::to_string),
             limit_minor,
             paused,
             epoch: entry.policy_epoch,
@@ -241,8 +287,8 @@ impl Store {
             actor: admin.id.clone(),
             action: action.to_string(),
             detail: format!(
-                "operator {operator_id} wallet {wallet_id} epoch {} limit {limit_minor:?} paused {paused}",
-                policy.epoch
+                "operator {operator_id} merchant {:?} wallet {wallet_id} epoch {} limit {limit_minor:?} paused {paused}",
+                policy.merchant_id, policy.epoch
             ),
         });
         Ok(policy)
@@ -256,17 +302,19 @@ impl Store {
         &mut self,
         admin: &AdminIdentity,
         operator_id: &str,
+        merchant_id: Option<&str>,
         wallet_id: &str,
         limit_minor: Option<u64>,
     ) -> Result<SignedWalletPolicy> {
         let paused = self
             .wallet_mirror
-            .get(&format!("{operator_id}/{wallet_id}"))
+            .get(&mirror_key(operator_id, merchant_id, wallet_id))
             .map(|entry| entry.policy_paused)
             .unwrap_or(false);
         self.wallet_policy_write(
             admin,
             operator_id,
+            merchant_id,
             wallet_id,
             limit_minor,
             paused,
@@ -283,16 +331,18 @@ impl Store {
         &mut self,
         admin: &AdminIdentity,
         operator_id: &str,
+        merchant_id: Option<&str>,
         wallet_id: &str,
         paused: bool,
     ) -> Result<SignedWalletPolicy> {
         let limit = self
             .wallet_mirror
-            .get(&format!("{operator_id}/{wallet_id}"))
+            .get(&mirror_key(operator_id, merchant_id, wallet_id))
             .and_then(|entry| entry.limit_minor);
         self.wallet_policy_write(
             admin,
             operator_id,
+            merchant_id,
             wallet_id,
             limit,
             paused,

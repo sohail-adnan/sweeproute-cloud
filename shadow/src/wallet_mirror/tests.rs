@@ -18,6 +18,7 @@ fn operator_identity() -> Identity {
 fn upi_health() -> WalletHealthReport {
     WalletHealthReport {
         wallet_id: "upi-main".into(),
+        merchant_id: None,
         rail_or_chain: "upi".into(),
         identifier: "operator@okbank".into(),
         currency: "INR".into(),
@@ -61,7 +62,9 @@ fn ingest_stores_status_only_when_reporting_disabled() {
         .ingest_wallet_health(&operator_identity(), "op-a", vec![enabled])
         .expect("ingest enabled");
     assert_eq!(
-        store.wallet_mirror["op-a/upi-main"].health.balance_minor,
+        store.wallet_mirror["op-a/operator/upi-main"]
+            .health
+            .balance_minor,
         Some(123)
     );
 }
@@ -89,30 +92,31 @@ fn ingest_requires_operator_scope_and_self() {
 fn admin_limit_and_pause_are_audited_with_real_actor() {
     let mut store = store_with_wallet();
     let policy = store
-        .set_wallet_limit(&named_admin(), "op-a", "upi-main", Some(50_000))
+        .set_wallet_limit(&named_admin(), "op-a", None, "upi-main", Some(50_000))
         .expect("set limit");
     assert_eq!(
         policy,
         SignedWalletPolicy {
             wallet_id: "upi-main".into(),
+            merchant_id: None,
             limit_minor: Some(50_000),
             paused: false,
             epoch: 1,
         }
     );
     let pause = store
-        .set_wallet_paused(&named_admin(), "op-a", "upi-main", true)
+        .set_wallet_paused(&named_admin(), "op-a", None, "upi-main", true)
         .expect("pause");
     // The pause policy carries the existing limit along.
     assert_eq!(pause.limit_minor, Some(50_000));
     assert!(pause.paused);
     assert_eq!(pause.epoch, 2);
     assert_eq!(
-        store.wallet_mirror["op-a/upi-main"].health.status,
+        store.wallet_mirror["op-a/operator/upi-main"].health.status,
         WalletMirrorStatus::Paused
     );
     let unpause = store
-        .set_wallet_paused(&named_admin(), "op-a", "upi-main", false)
+        .set_wallet_paused(&named_admin(), "op-a", None, "upi-main", false)
         .expect("unpause");
     assert!(!unpause.paused);
     assert_eq!(unpause.epoch, 3);
@@ -140,13 +144,13 @@ fn unnamed_admin_is_fenced_off_wallet_writes() {
     };
     assert!(
         store
-            .set_wallet_paused(&legacy, "op-a", "upi-main", true)
+            .set_wallet_paused(&legacy, "op-a", None, "upi-main", true)
             .is_err()
     );
     assert!(store.list_wallets(&legacy).is_err());
     assert!(
         store
-            .set_wallet_limit(&named_admin(), "op-a", "missing", Some(1))
+            .set_wallet_limit(&named_admin(), "op-a", None, "missing", Some(1))
             .is_err()
     );
 }
@@ -170,7 +174,7 @@ fn secret_shaped_fields_are_rejected_on_the_wire() {
 fn health_ingest_preserves_cloud_policy() {
     let mut store = store_with_wallet();
     store
-        .set_wallet_limit(&named_admin(), "op-a", "upi-main", Some(10))
+        .set_wallet_limit(&named_admin(), "op-a", None, "upi-main", Some(10))
         .expect("limit");
     // A later health report updates status but never policy.
     let mut again = upi_health();
@@ -178,8 +182,77 @@ fn health_ingest_preserves_cloud_policy() {
     store
         .ingest_wallet_health(&operator_identity(), "op-a", vec![again])
         .expect("ingest");
-    let entry = &store.wallet_mirror["op-a/upi-main"];
+    let entry = &store.wallet_mirror["op-a/operator/upi-main"];
     assert_eq!(entry.limit_minor, Some(10));
     assert_eq!(entry.policy_epoch, 1);
     assert_eq!(entry.health.status, WalletMirrorStatus::Verified);
+}
+
+#[test]
+fn merchant_scope_wallets_are_keyed_and_managed_per_merchant() {
+    let mut store = Store::default();
+    let mut merchant_health = upi_health();
+    merchant_health.wallet_id = "m-upi".into();
+    merchant_health.merchant_id = Some("merchant-a".into());
+    store
+        .ingest_wallet_health(
+            &operator_identity(),
+            "op-a",
+            vec![merchant_health, upi_health()],
+        )
+        .expect("ingest both scopes");
+    // Same operator, two scopes, two distinct rows; the admin
+    // listing shows which merchant each wallet belongs to.
+    let wallets = store.list_wallets(&named_admin()).expect("list");
+    assert_eq!(wallets.len(), 2);
+    let merchant_row = wallets
+        .iter()
+        .find(|w| w.health.wallet_id == "m-upi")
+        .expect("merchant row");
+    assert_eq!(
+        merchant_row.health.merchant_id.as_deref(),
+        Some("merchant-a")
+    );
+    assert!(store.wallet_mirror.contains_key("op-a/merchant-a/m-upi"));
+    assert!(store.wallet_mirror.contains_key("op-a/operator/upi-main"));
+    // A policy addressed at the operator scope cannot reach the
+    // merchant wallet, and vice versa.
+    assert!(
+        store
+            .set_wallet_paused(&named_admin(), "op-a", None, "m-upi", true)
+            .is_err()
+    );
+    assert!(
+        store
+            .set_wallet_paused(&named_admin(), "op-a", Some("merchant-b"), "m-upi", true)
+            .is_err()
+    );
+    // The matching merchant scope pauses it, with merchantId in
+    // the signed-config policy payload.
+    let policy = store
+        .set_wallet_paused(&named_admin(), "op-a", Some("merchant-a"), "m-upi", true)
+        .expect("pause merchant wallet");
+    assert_eq!(policy.merchant_id.as_deref(), Some("merchant-a"));
+    assert!(policy.paused);
+    let json = serde_json::to_string(&policy).expect("serialize policy");
+    assert!(json.contains("\"merchantId\":\"merchant-a\""));
+    // The operator-scope wallet is untouched.
+    assert_eq!(
+        store.wallet_mirror["op-a/operator/upi-main"].health.status,
+        WalletMirrorStatus::Active
+    );
+}
+
+#[test]
+fn merchant_wallets_never_report_a_balance() {
+    let mut store = Store::default();
+    let mut bad = upi_health();
+    bad.merchant_id = Some("merchant-a".into());
+    bad.balance_reporting_enabled = true;
+    bad.balance_minor = Some(999);
+    assert!(
+        store
+            .ingest_wallet_health(&operator_identity(), "op-a", vec![bad])
+            .is_err()
+    );
 }
