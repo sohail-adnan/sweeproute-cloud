@@ -202,6 +202,8 @@ pub(crate) async fn list_keys(env: &Env) -> ApiResult<Response> {
         });
     }
     ok(&serde_json::json!({ "keys": rows }))
+}
+
 // ------------------------------------------------------------ licences
 
 #[cfg(feature = "mod-signed-config")]
