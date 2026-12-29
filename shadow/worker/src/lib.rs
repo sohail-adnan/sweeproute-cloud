@@ -350,15 +350,33 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
         CallerKind::Admin => Some(check_admin(&req, &env)?),
         _ => None,
     };
+    // With mod-policy compiled in, Casbin decides admin route
+    // access (named vs legacy role). Compiled out, the typed core
+    // policy stands alone. Same matrix, held by tests on both
+    // sides; see policy.rs for the proof record.
+    #[cfg(feature = "mod-policy")]
+    if let Some(admin_identity) = &admin {
+        if !policy::admin_allowed(admin_identity, method, &path).await {
+            return Err(err(403, "admin role may not use this route"));
+        }
+    }
     let identity = match caller {
         CallerKind::Public => None,
         CallerKind::Admin => None,
         CallerKind::Operator => {
             let identity = check_operator(&req, &env).await?;
             if let Some(scope) = scope {
+                #[cfg(not(feature = "mod-policy"))]
                 identity
                     .require(scope)
                     .map_err(|_| err(403, "operator key scope missing"))?;
+                #[cfg(feature = "mod-policy")]
+                {
+                    let _ = scope;
+                    if !policy::operator_allowed(&identity, method, &path).await {
+                        return Err(err(403, "operator key scope missing"));
+                    }
+                }
             }
             Some(identity)
         }
@@ -509,6 +527,9 @@ pub(crate) fn audit_stmt(
 
 mod handlers;
 use handlers::*;
+
+#[cfg(feature = "mod-policy")]
+mod policy;
 
 #[cfg(test)]
 mod tests;
