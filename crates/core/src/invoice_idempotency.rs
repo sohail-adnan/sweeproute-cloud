@@ -5,7 +5,50 @@
 //! create payload, and resolves create/replay/conflict against the stored
 //! fingerprint under a unique index on the key. No keys, no custody.
 
+use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Frame fields for fingerprinting: the domain prefix, then each
+/// field as an 8-byte big-endian length followed by its bytes, so
+/// no field-boundary ambiguity can make two different field lists
+/// hash alike. Every fingerprint in this module uses this framing.
+fn framed_bytes(domain: &str, fields: &[&str]) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(domain.len() + fields.iter().map(|f| 8 + f.len()).sum::<usize>());
+    out.extend_from_slice(domain.as_bytes());
+    for field in fields {
+        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        out.extend_from_slice(field.as_bytes());
+    }
+    out
+}
+
+/// SHA-256 hex fingerprint over framed fields under a domain prefix.
+pub fn framed_fingerprint(domain: &str, fields: &[&str]) -> String {
+    hex::encode(Sha256::digest(framed_bytes(domain, fields)))
+}
+
+/// HMAC-SHA256 hex over framed fields under a domain prefix. The
+/// key enters only as the HMAC key and never appears in the output,
+/// so a secret can bind a fingerprint without being stored in it
+/// or recoverable from it.
+pub fn hmac_framed_fingerprint(domain: &str, key: &[u8], fields: &[&str]) -> String {
+    let bytes = framed_bytes(domain, fields);
+    // HMAC-SHA256 accepts keys of any length, so new_from_slice
+    // cannot fail; the nested fallback only keeps this function
+    // total, with no panic path, if that ever changed.
+    let mut mac = match HmacSha256::new_from_slice(key) {
+        Ok(mac) => mac,
+        Err(_) => match HmacSha256::new_from_slice(&[]) {
+            Ok(mac) => mac,
+            Err(_) => return hex::encode(Sha256::digest(&bytes)),
+        },
+    };
+    mac.update(&bytes);
+    hex::encode(mac.finalize().into_bytes())
+}
 
 /// Maximum accepted `Idempotency-Key` length (characters).
 pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
@@ -64,13 +107,8 @@ impl InvoiceCreatePayload<'_> {
             self.token_decimals.to_string(),
             self.expected_amount.to_string(),
         ];
-        let mut hasher = Sha256::new();
-        hasher.update(b"sweeproute-invoice-create-v1");
-        for field in &fields {
-            hasher.update((field.len() as u64).to_be_bytes());
-            hasher.update(field.as_bytes());
-        }
-        hex::encode(hasher.finalize())
+        let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
+        framed_fingerprint("sweeproute-invoice-create-v1", &refs)
     }
 }
 
@@ -240,5 +278,35 @@ mod tests {
         assert_eq!(decide_idempotency(None, &fp), IdempotencyDecision::Create);
         // No key keeps the previous behaviour (no idempotency claim made).
         assert_eq!(validate_idempotency_key(None), Ok(None));
+    }
+
+    #[test]
+    fn test_framed_fingerprint_has_no_field_boundary_ambiguity() {
+        // The old string-glued scheme could alias different field
+        // splits; length-prefix framing cannot.
+        let a = framed_fingerprint("d", &["ab", "c"]);
+        let b = framed_fingerprint("d", &["a", "bc"]);
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64);
+        // Domain separation: same fields under another domain differ.
+        assert_ne!(a, framed_fingerprint("e", &["ab", "c"]));
+        // Stability: same input, same fingerprint.
+        assert_eq!(a, framed_fingerprint("d", &["ab", "c"]));
+    }
+
+    #[test]
+    fn test_hmac_framed_fingerprint_is_keyed_and_stable() {
+        let url = "https://example.com/hook";
+        let a = hmac_framed_fingerprint("d", b"secret-1", &[url]);
+        assert_eq!(a, hmac_framed_fingerprint("d", b"secret-1", &[url]));
+        assert_eq!(a.len(), 64);
+        // Another secret or another URL is another fingerprint, and
+        // the keyed value differs from the unkeyed framing.
+        assert_ne!(a, hmac_framed_fingerprint("d", b"secret-2", &[url]));
+        assert_ne!(
+            a,
+            hmac_framed_fingerprint("d", b"secret-1", &["https://example.com/other"])
+        );
+        assert_ne!(a, framed_fingerprint("d", &[url]));
     }
 }

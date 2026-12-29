@@ -22,7 +22,8 @@ use sweeproute_core::evm::{
     normalize_order_id, parse_address,
 };
 use sweeproute_core::{
-    FeePolicyConfig, invoice_idempotency::InvoiceCreatePayload,
+    FeePolicyConfig,
+    invoice_idempotency::{InvoiceCreatePayload, framed_fingerprint, hmac_framed_fingerprint},
     payment_plane::select_effective_policy,
 };
 
@@ -421,22 +422,31 @@ pub fn invoice_idempotency_fingerprint(snapshot: &PersistedInvoiceTerms) -> Stri
 
 /// Idempotency fingerprint including the webhook destination (C22.E1):
 /// a replay with a different or newly added webhook conflicts instead
-/// of silently keeping the first destination. The secret enters only
-/// as an HMAC, never plaintext.
+/// of silently keeping the first destination. Built with the core
+/// framed-fingerprint helpers (length-prefixed fields, domain
+/// separated): the secret enters only as an HMAC key over the framed
+/// URL, never plaintext, and the webhook signing function is no
+/// longer borrowed as a general HMAC tool. The value is a single
+/// hex digest; it differs from the previous string-glued format, so
+/// a fingerprint stored by the old format resolves as a conflict,
+/// never a false replay.
 pub fn invoice_idempotency_fingerprint_with_webhook(
     snapshot: &PersistedInvoiceTerms,
     webhook: Option<&crate::requests::WebhookInput>,
 ) -> String {
     let base = invoice_idempotency_fingerprint(snapshot);
     match webhook {
-        None => format!("{base}|wh:none"),
+        None => framed_fingerprint("sweeproute-invoice-webhook-v1", &[&base, "none"]),
         Some(wh) => {
-            let sig = sweeproute_core::payment_plane::sign_webhook_hmac(
-                &sweeproute_core::secret_util::SecretString::from(wh.secret.clone()),
-                0,
-                &wh.url,
+            let secret_mac = hmac_framed_fingerprint(
+                "sweeproute-webhook-secret-v1",
+                wh.secret.as_bytes(),
+                &[&wh.url],
             );
-            format!("{base}|wh:{}|{sig}", wh.url)
+            framed_fingerprint(
+                "sweeproute-invoice-webhook-v1",
+                &[&base, "some", &wh.url, &secret_mac],
+            )
         }
     }
 }

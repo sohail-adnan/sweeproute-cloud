@@ -807,6 +807,7 @@ name = "sweeproute-cloud-core"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "hmac",
  "secrecy",
  "serde",
  "serde_json",
