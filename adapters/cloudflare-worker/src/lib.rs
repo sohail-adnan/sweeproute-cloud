@@ -282,6 +282,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     }
 }
 
+mod rpc;
 mod sweep_phase;
 mod watcher;
 mod webhook_outbox;

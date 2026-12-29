@@ -398,6 +398,37 @@ struct HttpRelayer {
     auth_token: String,
 }
 
+/// Typed relayer submit response (hand-rolled list row 12):
+/// the transaction hash under either spelling. A non-string
+/// value reads as absent, exactly as the old `.and_then(as_str)`
+/// extraction behaved.
+#[derive(serde::Deserialize)]
+struct RelayerSubmitResponse {
+    #[serde(
+        default,
+        rename = "txHash",
+        deserialize_with = "crate::rpc::value_as_str"
+    )]
+    tx_hash_camel: Option<String>,
+    #[serde(
+        default,
+        rename = "tx_hash",
+        deserialize_with = "crate::rpc::value_as_str"
+    )]
+    tx_hash_snake: Option<String>,
+}
+
+/// Typed transaction-receipt shape (row 12). A non-string
+/// `status` or `to` reads as absent, as the old extraction
+/// behaved.
+#[derive(serde::Deserialize)]
+struct RpcReceipt {
+    #[serde(default, deserialize_with = "crate::rpc::value_as_str")]
+    status: Option<String>,
+    #[serde(default, deserialize_with = "crate::rpc::value_as_str")]
+    to: Option<String>,
+}
+
 impl Relayer for HttpRelayer {
     async fn submit(&self, req: &RelayerRequest) -> RelayerOutcome {
         let headers = Headers::new();
@@ -446,12 +477,11 @@ impl Relayer for HttpRelayer {
             }
         };
         let status = resp.status_code();
-        let tx_hash = resp.json::<serde_json::Value>().await.ok().and_then(|v| {
-            v.get("txHash")
-                .or_else(|| v.get("tx_hash"))
-                .and_then(|t| t.as_str())
-                .map(|s| s.to_string())
-        });
+        let tx_hash = resp
+            .json::<RelayerSubmitResponse>()
+            .await
+            .ok()
+            .and_then(|v| v.tx_hash_camel.or(v.tx_hash_snake));
         classify_relayer_http(status, tx_hash.as_deref())
     }
 }
@@ -476,11 +506,10 @@ impl ReceiptSource for RpcReceipts {
         if val.is_null() {
             return Ok(ReceiptOutcome::Pending);
         }
-        let to = val
-            .get("to")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        match val.get("status").and_then(|v| v.as_str()) {
+        let receipt: RpcReceipt = serde_json::from_value(val)
+            .map_err(|_| "receipt with unknown status: None".to_string())?;
+        let to = receipt.to;
+        match receipt.status.as_deref() {
             Some("0x1") => Ok(ReceiptOutcome::Success {
                 to: to.ok_or("receipt success without to")?,
             }),
