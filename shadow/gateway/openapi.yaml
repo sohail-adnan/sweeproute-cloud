@@ -107,6 +107,63 @@ paths:
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/policies/drafts:
+    get:
+      operationId: adminListFeeDrafts
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+    post:
+      operationId: adminCreateFeeDraft
+      summary: Create a fee schedule draft. Named admin only; nothing applies without second-admin approval.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "201": { description: Created }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "409": { description: Draft id or epoch conflict }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/policies/drafts/preview:
+    post:
+      operationId: adminPreviewFeeDraft
+      summary: Exact shared-core preview math for a draft schedule. Read-only.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Draft not found }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/policies/drafts/submit:
+    post:
+      operationId: adminSubmitFeeDraft
+      summary: Proposer moves their own draft to pending approval.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Draft not found }, "409": { description: Draft not in draft state }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/policies/drafts/approve:
+    post:
+      operationId: adminApproveFeeDraft
+      summary: Second approval by a different named admin. Self-approval is refused.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Draft not found }, "409": { description: Draft not pending approval }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/policies/drafts/apply:
+    post:
+      operationId: adminApplyFeeDraft
+      summary: Apply an approved draft to the fee schedule, with audit.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Draft not found }, "409": { description: Draft not approved }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/approvals:
+    get:
+      operationId: adminListApprovals
+      security: [{ adminCredential: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+    post:
+      operationId: adminRequestApproval
+      summary: Propose a signed-config publish or licence revocation for second-admin approval. Named admin only; nothing executes until a different named admin approves.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "201": { description: Created }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "409": { description: Action id conflict }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/approvals/approve:
+    post:
+      operationId: adminApproveAction
+      summary: Approve a pending action as a different named admin; approval executes it through the same verified path as the direct route.
+      security: [{ adminCredential: [] }]
+      requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Action not found }, "409": { description: Action not pending }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/signed-config:
     post:
       operationId: adminPublishSignedConfig
