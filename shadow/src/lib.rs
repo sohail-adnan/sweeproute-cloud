@@ -378,6 +378,9 @@ impl Licence {
     }
 }
 
+pub mod admin_identity;
+pub use admin_identity::{AdminAuthOutcome, AdminIdentity, resolve_admin_identity};
+
 pub mod wire;
 pub use sweeproute_core::signedconfig::MAX_REVOCATION_GRACE_DAYS;
 pub use wire::{

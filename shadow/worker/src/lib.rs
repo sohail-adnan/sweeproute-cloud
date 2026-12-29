@@ -30,7 +30,10 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 #[cfg(feature = "mod-operators")]
 use sweeproute_cloud_shadow::OperatorStatus;
-use sweeproute_cloud_shadow::{Identity, RouteDecision, Scope, route, sha256_hex};
+use sweeproute_cloud_shadow::{
+    AdminAuthOutcome, AdminIdentity, Identity, RouteDecision, Scope, resolve_admin_identity, route,
+    sha256_hex,
+};
 use worker::*;
 
 pub(crate) type ApiError = (u16, String);
@@ -343,12 +346,13 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
     };
     let (caller, scope) =
         required_caller(method, &path).ok_or_else(|| err(404, "route not found"))?;
+    let admin = match caller {
+        CallerKind::Admin => Some(check_admin(&req, &env)?),
+        _ => None,
+    };
     let identity = match caller {
         CallerKind::Public => None,
-        CallerKind::Admin => {
-            check_admin(&req, &env)?;
-            None
-        }
+        CallerKind::Admin => None,
         CallerKind::Operator => {
             let identity = check_operator(&req, &env).await?;
             if let Some(scope) = scope {
@@ -359,10 +363,11 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
             Some(identity)
         }
     };
-    dispatch(method, &path, &body, &env, identity.as_ref()).await
+    let actor = admin.as_ref().map_or("unknown", |a| a.id.as_str());
+    dispatch(method, &path, &body, &env, identity.as_ref(), actor).await
 }
 
-fn check_admin(req: &Request, env: &Env) -> ApiResult<()> {
+fn check_admin(req: &Request, env: &Env) -> ApiResult<AdminIdentity> {
     if tour_no_auth(
         env.var("SHADOW_ENV").ok().map(|v| v.to_string()).as_deref(),
         env.var("SHADOW_TOUR_NO_AUTH")
@@ -370,14 +375,25 @@ fn check_admin(req: &Request, env: &Env) -> ApiResult<()> {
             .map(|v| v.to_string())
             .as_deref(),
     ) {
-        return Ok(());
+        return Ok(AdminIdentity {
+            id: "tour-no-auth".into(),
+            named: false,
+        });
     }
     let header = req.headers().get("Authorization").map_err(storage_err)?;
-    let configured = env.secret("ADMIN_AUTH_TOKEN").ok().map(|s| s.to_string());
-    match admin_auth_decision(bearer_token(header.as_deref()), configured.as_deref()) {
-        AdminAuth::Allow => Ok(()),
-        AdminAuth::NotConfigured => Err(err(503, "admin credential not configured")),
-        AdminAuth::Denied => Err(err(401, "admin credential invalid")),
+    let identities = env
+        .secret("ADMIN_IDENTITIES_JSON")
+        .ok()
+        .map(|s| s.to_string());
+    let legacy = env.secret("ADMIN_AUTH_TOKEN").ok().map(|s| s.to_string());
+    match resolve_admin_identity(
+        bearer_token(header.as_deref()),
+        identities.as_deref(),
+        legacy.as_deref(),
+    ) {
+        AdminAuthOutcome::Allow(identity) => Ok(identity),
+        AdminAuthOutcome::NotConfigured => Err(err(503, "admin credential not configured")),
+        AdminAuthOutcome::Denied => Err(err(401, "admin credential invalid")),
     }
 }
 
@@ -417,6 +433,7 @@ async fn dispatch(
     body: &str,
     env: &Env,
     identity: Option<&Identity>,
+    actor: &str,
 ) -> ApiResult<Response> {
     let _ = (body, env, identity);
     match (method, path) {
@@ -441,27 +458,27 @@ async fn dispatch(
         #[cfg(feature = "mod-operators")]
         ("GET", "/admin/operators") => list_operators(env).await,
         #[cfg(feature = "mod-operators")]
-        ("POST", "/admin/operators") => create_operator(body, env).await,
+        ("POST", "/admin/operators") => create_operator(body, env, actor).await,
         #[cfg(feature = "mod-keys")]
-        ("POST", "/admin/operators/keys") => issue_key(body, env).await,
+        ("POST", "/admin/operators/keys") => issue_key(body, env, actor).await,
         #[cfg(feature = "mod-keys")]
-        ("DELETE", "/admin/operators/keys") => revoke_key(body, env).await,
+        ("DELETE", "/admin/operators/keys") => revoke_key(body, env, actor).await,
         #[cfg(feature = "mod-signed-config")]
         ("GET", "/operator/config") => operator_config(env, identity).await,
         #[cfg(feature = "mod-signed-config")]
-        ("POST", "/admin/signed-config") => publish_signed_config(body, env).await,
+        ("POST", "/admin/signed-config") => publish_signed_config(body, env, actor).await,
         #[cfg(feature = "mod-signed-config")]
-        ("POST", "/admin/licence/revoke") => revoke_licence(body, env).await,
+        ("POST", "/admin/licence/revoke") => revoke_licence(body, env, actor).await,
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/policies") => list_policies(env).await,
         #[cfg(feature = "mod-fee-policy")]
-        ("PUT", "/admin/policies") => upsert_policy(body, env).await,
+        ("PUT", "/admin/policies") => upsert_policy(body, env, actor).await,
         #[cfg(feature = "mod-fee-policy")]
         ("GET", "/admin/audit-log") => list_audit(env).await,
         #[cfg(feature = "mod-deployments")]
         ("GET", "/admin/deployments") => list_deployments(env).await,
         #[cfg(feature = "mod-deployments")]
-        ("PUT", "/admin/deployments") => upsert_deployment(body, env).await,
+        ("PUT", "/admin/deployments") => upsert_deployment(body, env, actor).await,
         #[cfg(feature = "mod-heartbeat")]
         ("POST", "/operator/heartbeat") => heartbeat(body, env, identity).await,
         #[cfg(feature = "mod-heartbeat")]
@@ -480,12 +497,13 @@ pub(crate) fn ok<T: Serialize>(value: &T) -> ApiResult<Response> {
 #[allow(dead_code)]
 pub(crate) fn audit_stmt(
     database: &worker::d1::D1Database,
+    actor: &str,
     action: &str,
     detail: String,
 ) -> ApiResult<worker::d1::D1PreparedStatement> {
     database
         .prepare("INSERT INTO fee_policy_audit_log (actor, action, detail) VALUES (?1, ?2, ?3)")
-        .bind(&["admin-bearer".into(), action.into(), detail.into()])
+        .bind(&[actor.into(), action.into(), detail.into()])
         .map_err(storage_err)
 }
 
