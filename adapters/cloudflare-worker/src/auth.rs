@@ -20,6 +20,49 @@ fn rate_limited(key: &str) -> bool {
     let key_ok = RATE_LIMITER.with(|rl| rl.borrow_mut().allow(key, now));
     !(global_ok && key_ok)
 }
+
+/// Whether the Cloudflare rate-limit binding is switched on
+/// (hand-rolled list row 20). Default OFF: the binding is
+/// provisioned outside this code (a `[[ratelimits]]` entry in
+/// wrangler config is an account-side change), and until it
+/// exists and this flag is set, the per-isolate limiters above
+/// remain the authority. The flag value itself follows the one
+/// edge on/off rule.
+fn binding_enabled(env: &Env) -> bool {
+    env.var("RATE_LIMIT_BINDING_ENABLED")
+        .ok()
+        .map(|v| v.to_string())
+        .is_some_and(|v| sweeproute_core::edge::env_flag_allows(Some(&v)))
+}
+
+/// Ask the Cloudflare rate-limit binding (row 20). Returns
+/// `Some(limited)` when the binding answered — the platform
+/// limiter is then the authority and the per-isolate buckets
+/// are not consulted. Returns `None` when the binding is off,
+/// absent, or errored, and the caller falls back to the
+/// per-isolate limiters (which still limit, just not
+/// globally). One binding call per request, keyed by the same
+/// hashed bucket as the fallback.
+async fn binding_rate_limited(env: &Env, key: &str) -> Option<bool> {
+    if !binding_enabled(env) {
+        return None;
+    }
+    let limiter = env.rate_limiter("RATE_LIMITER").ok()?;
+    match limiter.limit(key.to_string()).await {
+        Ok(outcome) => Some(!outcome.success),
+        Err(_) => None,
+    }
+}
+
+/// The rate-limit decision for one auth check: the platform
+/// binding when it answers, the per-isolate limiters
+/// otherwise (row 20).
+async fn is_rate_limited(env: &Env, key: &str) -> bool {
+    match binding_rate_limited(env, key).await {
+        Some(limited) => limited,
+        None => rate_limited(key),
+    }
+}
 use sweeproute_core::evm::parse_address;
 use sweeproute_core::secret_util::{SecretString, constant_time_eq_secret};
 use worker::*;
@@ -71,12 +114,12 @@ fn rate_limit_bucket(token: &str) -> String {
 }
 
 /// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only.
-pub(crate) fn check_admin_auth(
+pub(crate) async fn check_admin_auth(
     req: &Request,
     env: &Env,
 ) -> std::result::Result<(), crate::ApiError> {
     let token = presented_bearer(req);
-    if rate_limited(&rate_limit_bucket(&token)) {
+    if is_rate_limited(env, &rate_limit_bucket(&token)).await {
         return Err(crate::ApiError::TooManyRequests(
             "rate limit exceeded".to_string(),
         ));
@@ -103,7 +146,10 @@ pub(crate) fn bearer_authorized(presented: &str, secret: Option<&str>) -> bool {
     }
 }
 
-pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), crate::ApiError> {
+pub(crate) async fn check_auth(
+    req: &Request,
+    env: &Env,
+) -> std::result::Result<(), crate::ApiError> {
     let expected = env
         .secret("API_AUTH_TOKEN")
         .ok()
@@ -117,7 +163,7 @@ pub(crate) fn check_auth(req: &Request, env: &Env) -> std::result::Result<(), cr
     // Bucket by a hash of the presented token; never key on, or compare
     // against, the secret itself before the constant-time check below.
     let bucket = rate_limit_bucket(token);
-    if rate_limited(&bucket) {
+    if is_rate_limited(env, &bucket).await {
         return Err(crate::ApiError::TooManyRequests(
             "rate limit exceeded".to_string(),
         ));
