@@ -48,7 +48,7 @@ pub(crate) async fn create_operator(body: &str, env: &Env, actor: &str) -> ApiRe
         .prepare("SELECT id FROM operators WHERE id = ?1")
         .bind(&[operator.id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<IdRow>(None)
         .await
         .map_err(storage_err)?;
     if existing.is_some() {
@@ -98,10 +98,10 @@ pub(crate) async fn issue_key(body: &str, env: &Env, actor: &str) -> ApiResult<R
         return Err(err(400, "at least one scope is required"));
     }
     let operator = db(env)?
-        .prepare("SELECT status FROM operators WHERE id = ?1")
+        .prepare("SELECT id FROM operators WHERE id = ?1")
         .bind(&[request.operator_id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<IdRow>(None)
         .await
         .map_err(storage_err)?;
     if operator.is_none() {
@@ -111,7 +111,7 @@ pub(crate) async fn issue_key(body: &str, env: &Env, actor: &str) -> ApiResult<R
         .prepare("SELECT id FROM operator_keys WHERE id = ?1")
         .bind(&[request.key_id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<IdRow>(None)
         .await
         .map_err(storage_err)?;
     if existing.is_some() {
@@ -171,7 +171,7 @@ pub(crate) async fn revoke_key(body: &str, env: &Env, actor: &str) -> ApiResult<
         .prepare("SELECT id FROM operator_keys WHERE id = ?1")
         .bind(&[request.key_id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<IdRow>(None)
         .await
         .map_err(storage_err)?;
     if existing.is_none() {
@@ -268,13 +268,10 @@ pub(crate) async fn execute_publish_signed_config(
         )
         .bind(&[config.operator_id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<EpochRow>(None)
         .await
         .map_err(storage_err)?;
-    let last_epoch = latest
-        .as_ref()
-        .and_then(|v| v.get("epoch"))
-        .and_then(serde_json::Value::as_u64);
+    let last_epoch = latest.map(|row| row.epoch);
     if last_epoch.is_some_and(|last| config.epoch <= last) {
         return Err(err(409, "config epoch must increase"));
     }
@@ -287,7 +284,7 @@ pub(crate) async fn execute_publish_signed_config(
         .prepare("SELECT id FROM operators WHERE id = ?1")
         .bind(&[config.operator_id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<IdRow>(None)
         .await
         .map_err(storage_err)?;
     if operator.is_none() {
@@ -410,7 +407,7 @@ pub(crate) async fn execute_revoke_licence(
         .prepare("SELECT operator_id FROM licence_state WHERE operator_id = ?1")
         .bind(&[request.operator_id.clone().into()])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<OperatorIdRow>(None)
         .await
         .map_err(storage_err)?;
     if existing.is_none() {
@@ -522,14 +519,10 @@ pub(crate) async fn upsert_policy(body: &str, env: &Env, actor: &str) -> ApiResu
             policy.recipient.clone().into(),
         ])
         .map_err(storage_err)?
-        .first::<serde_json::Value>(None)
+        .first::<EpochRow>(None)
         .await
         .map_err(storage_err)?;
-    if let Some(epoch) = existing
-        .as_ref()
-        .and_then(|v| v.get("epoch"))
-        .and_then(serde_json::Value::as_u64)
-    {
+    if let Some(epoch) = existing.map(|row| row.epoch) {
         if policy.epoch <= epoch {
             return Err(err(409, "policy epoch must increase"));
         }

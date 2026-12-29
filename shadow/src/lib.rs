@@ -464,6 +464,33 @@ pub struct Store {
     pub fee_drafts: BTreeMap<String, fee::FeeDraft>,
 }
 
+/// The typed migration export body (row 11): exactly the four
+/// collections an export carries, nothing else from the store.
+#[derive(Serialize)]
+struct MigrationBody<'a> {
+    audit: &'a Vec<AuditEntry>,
+    deployments: &'a BTreeMap<u64, Deployment>,
+    operators: &'a BTreeMap<String, Operator>,
+    policies: &'a BTreeMap<String, FeePolicy>,
+}
+
+/// Owned form of [`MigrationBody`] for restore.
+#[derive(Deserialize)]
+struct MigrationBodyOwned {
+    audit: Vec<AuditEntry>,
+    deployments: BTreeMap<u64, Deployment>,
+    operators: BTreeMap<String, Operator>,
+    policies: BTreeMap<String, FeePolicy>,
+}
+
+/// The typed migration export envelope (row 11): the body as a
+/// string plus the SHA-256 of its bytes.
+#[derive(Serialize, Deserialize)]
+struct MigrationEnvelope {
+    body: String,
+    sha256: String,
+}
+
 impl Store {
     pub fn register_operator(&mut self, operator: Operator) -> Result<()> {
         if operator.id.trim().is_empty() || operator.name.trim().is_empty() {
@@ -689,37 +716,42 @@ impl Store {
     /// Keys, licences, heartbeats, and catch-up are re-issued or
     /// re-synced at cutover, never copied as credential material.
     pub fn export_migration(&self) -> String {
-        let value = serde_json::json!({
-            "operators": self.operators,
-            "policies": self.policies,
-            "audit": self.audit,
-            "deployments": self.deployments,
-        });
-        let body = serde_json::to_string(&value).unwrap_or_default();
-        serde_json::json!({ "sha256": sha256_hex(body.as_bytes()), "body": body }).to_string()
+        // Typed envelope and body (hand-rolled list row 11): the
+        // old code hand-built a JSON body, hashed it, and wrapped
+        // it in a second hand-made object with the body as a
+        // string, then pulled fields back out by string index.
+        // Field order in these structs matches the old `json!`
+        // key order (serde_json sorts map keys), so the exported
+        // bytes — and therefore the hash — are unchanged.
+        let body = MigrationBody {
+            audit: &self.audit,
+            deployments: &self.deployments,
+            operators: &self.operators,
+            policies: &self.policies,
+        };
+        let body = serde_json::to_string(&body).unwrap_or_default();
+        let envelope = MigrationEnvelope {
+            sha256: sha256_hex(body.as_bytes()),
+            body,
+        };
+        serde_json::to_string(&envelope).unwrap_or_default()
     }
 
     pub fn restore_migration(export: &str) -> Result<Store> {
-        let envelope: serde_json::Value =
+        let envelope: MigrationEnvelope =
             serde_json::from_str(export).map_err(|e| ShadowError::Invalid(e.to_string()))?;
-        let body = envelope["body"].as_str().unwrap_or_default();
-        if envelope["sha256"].as_str() != Some(&sha256_hex(body.as_bytes())) {
+        if envelope.sha256 != sha256_hex(envelope.body.as_bytes()) {
             return Err(ShadowError::Invalid("export hash mismatch".into()));
         }
-        let value: serde_json::Value =
-            serde_json::from_str(body).map_err(|e| ShadowError::Invalid(e.to_string()))?;
-        let store = Store {
-            operators: serde_json::from_value(value["operators"].clone())
-                .map_err(|e| ShadowError::Invalid(e.to_string()))?,
-            policies: serde_json::from_value(value["policies"].clone())
-                .map_err(|e| ShadowError::Invalid(e.to_string()))?,
-            audit: serde_json::from_value(value["audit"].clone())
-                .map_err(|e| ShadowError::Invalid(e.to_string()))?,
-            deployments: serde_json::from_value(value["deployments"].clone())
-                .map_err(|e| ShadowError::Invalid(e.to_string()))?,
+        let body: MigrationBodyOwned =
+            serde_json::from_str(&envelope.body).map_err(|e| ShadowError::Invalid(e.to_string()))?;
+        Ok(Store {
+            operators: body.operators,
+            policies: body.policies,
+            audit: body.audit,
+            deployments: body.deployments,
             ..Store::default()
-        };
-        Ok(store)
+        })
     }
 }
 
