@@ -462,6 +462,12 @@ pub struct Store {
     pub fee_schedule: fee::FeeSchedule,
     #[cfg(feature = "mod-fee-policy")]
     pub fee_drafts: BTreeMap<String, fee::FeeDraft>,
+    /// Central wallet registry mirror (MVP2 item H), keyed
+    /// `operator_id/wallet_id`. Public identifiers, status,
+    /// limits and pauses only — never secrets, keys or funds.
+    #[cfg(feature = "mod-wallet-registry")]
+    #[serde(default)]
+    pub wallet_mirror: crate::wallet_mirror::WalletMirrorTable,
 }
 
 /// The typed migration export body (row 11): exactly the four
@@ -743,8 +749,8 @@ impl Store {
         if envelope.sha256 != sha256_hex(envelope.body.as_bytes()) {
             return Err(ShadowError::Invalid("export hash mismatch".into()));
         }
-        let body: MigrationBodyOwned =
-            serde_json::from_str(&envelope.body).map_err(|e| ShadowError::Invalid(e.to_string()))?;
+        let body: MigrationBodyOwned = serde_json::from_str(&envelope.body)
+            .map_err(|e| ShadowError::Invalid(e.to_string()))?;
         Ok(Store {
             operators: body.operators,
             policies: body.policies,
@@ -773,6 +779,8 @@ pub mod reconciliation;
 #[cfg(feature = "mod-search")]
 pub mod search;
 pub mod security_headers;
+#[cfg(feature = "mod-wallet-registry")]
+pub mod wallet_mirror;
 pub use sweeproute_edge as edge;
 
 #[cfg(test)]
