@@ -504,8 +504,7 @@ pub struct Store {
     pub catchup: BTreeMap<(String, u64), CatchupEvent>,
     /// Latest secret-health report per operator and secret name,
     /// keyed `operator_id/name` (names cannot contain `/`).
-    /// Metadata only: fingerprints, never secret values; like
-    /// heartbeats, re-reported after a restore, not exported.
+    /// Metadata only; re-reported after a restore, not exported.
     #[serde(default)]
     pub secret_health: BTreeMap<String, SecretHealthReport>,
     #[cfg(feature = "mod-reconciliation")]
