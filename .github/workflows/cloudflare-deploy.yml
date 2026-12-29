@@ -50,17 +50,26 @@ name: Cloudflare deploy (CI/CD, testnet)
 permissions:
   contents: read
 
-# Deploy routes (push + dispatch) share ONE group so they can never race
-# migrations/rollback; PR previews are separate per ref and never queue
-# behind an approval-waiting deploy.
-concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('cloudflare-preview-{0}', github.ref) || 'cloudflare-deploy' }}
-  cancel-in-progress: false
-
+# Concurrency lives on the jobs, never at workflow level. Proven
+# cause of the December 2026 deploy freeze: a workflow-level group
+# is held by a run whose deploy job WAITS for the environment
+# approval, so every later push/dispatch run queued behind it
+# with zero jobs created, and each new arrival cancelled the
+# previous queued run. Run 52025498725 (push, 2026-12-26) sat in
+# that waiting state holding the group while a day of deploys
+# silently cancelled each other. With the group on the deploy job
+# only, the gate jobs of every run execute and stay visible, only
+# the secret-bearing deploy step serialises, and the approval
+# request surfaces on the run that actually waits.
 jobs:
   preview:
     name: preview (PR, secret-free build)
     if: github.event_name == 'pull_request'
+    # PR previews are separate per ref and never queue behind a
+    # deploy: each PR gets its own group.
+    concurrency:
+      group: ${{ format('cloudflare-preview-{0}', github.ref) }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -142,6 +151,14 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || inputs.confirm == 'deploy-testnet')
+    # Push and dispatch deploys share ONE group so the
+    # secret-bearing step can never race migrations/rollback.
+    # The group is on this job only (see the note at the top):
+    # a deploy waiting for its environment approval must not
+    # freeze the gate jobs of every later run.
+    concurrency:
+      group: 'cloudflare-deploy'
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
