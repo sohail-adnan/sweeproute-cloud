@@ -196,7 +196,11 @@ pub fn classify_relayer_http(status: u16, tx_hash: Option<&str>) -> RelayerOutco
 }
 
 pub fn is_tx_hash(s: &str) -> bool {
-    s.len() == 66 && s.starts_with("0x") && s[2..].chars().all(|c| c.is_ascii_hexdigit())
+    // The one shared bytes32 parser: exactly 64 hex digits. It
+    // also tolerates surrounding whitespace, a 0X prefix, or a
+    // bare hash, which the previous hand check rejected;
+    // relayer-returned hashes are unaffected.
+    sweeproute_core::evm::parse_bytes32(s).is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

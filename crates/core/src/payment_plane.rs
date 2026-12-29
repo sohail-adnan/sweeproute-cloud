@@ -77,41 +77,53 @@ pub fn sign_webhook_hmac(secret: &SecretString, timestamp: u64, body: &str) -> S
 pub const ERC20_TRANSFER_TOPIC: &str =
     "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
-pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
-    let h = s
-        .trim()
+fn strip_hex_prefix(s: &str) -> &str {
+    let trimmed = s.trim();
+    trimmed
         .strip_prefix("0x")
-        .or_else(|| s.trim().strip_prefix("0X"))
-        .unwrap_or(s.trim());
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed)
+}
+
+pub fn parse_hex_u64(s: &str) -> Result<u64, String> {
+    let h = strip_hex_prefix(s);
     if h.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(h, 16).map_err(|e| format!("invalid hex u64 '{s}': {e}"))
+    let value = alloy_primitives::U256::from_str_radix(h, 16)
+        .map_err(|e| format!("invalid hex u64 '{s}': {e}"))?;
+    let limbs = value.as_limbs();
+    if limbs[1] != 0 || limbs[2] != 0 || limbs[3] != 0 {
+        return Err(format!("invalid hex u64 '{s}': overflows u64"));
+    }
+    Ok(limbs[0])
 }
 
 pub fn parse_hex_u128(s: &str) -> Result<u128, String> {
-    let h = s
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| s.trim().strip_prefix("0X"))
-        .unwrap_or(s.trim());
-    let trimmed = h.trim_start_matches('0');
-    if trimmed.is_empty() {
+    let h = strip_hex_prefix(s);
+    if h.trim_start_matches('0').is_empty() {
         return Ok(0);
     }
-    if trimmed.len() > 32 {
+    let value = alloy_primitives::U256::from_str_radix(h, 16)
+        .map_err(|e| format!("invalid hex u128 '{s}': {e}"))?;
+    let limbs = value.as_limbs();
+    if limbs[2] != 0 || limbs[3] != 0 {
         return Err(format!("uint256 overflows u128: {s}"));
     }
-    u128::from_str_radix(trimmed, 16).map_err(|e| format!("invalid hex u128 '{s}': {e}"))
+    Ok(u128::from(limbs[1]) << 64 | u128::from(limbs[0]))
 }
 
 pub fn address_to_topic(addr_hex: &str) -> String {
-    let clean = addr_hex
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| addr_hex.trim().strip_prefix("0X"))
-        .unwrap_or(addr_hex.trim())
-        .to_lowercase();
+    let clean = strip_hex_prefix(addr_hex).to_lowercase();
+    // A valid address goes through the alloy parser and its word
+    // padding. The legacy left-pad remains only for inputs that
+    // are not valid addresses at all; production callers pass
+    // validated addresses.
+    if let Ok(bytes) = hex::decode(&clean) {
+        if let Ok(address) = alloy_primitives::Address::try_from(bytes.as_slice()) {
+            return format!("0x{}", hex::encode(address.into_word()));
+        }
+    }
     format!("0x{clean:0>64}")
 }
 
@@ -128,21 +140,19 @@ pub fn parse_erc20_transfer_fields(
     if !topic0.eq_ignore_ascii_case(ERC20_TRANSFER_TOPIC) {
         return None;
     }
-    let clean_t2 = topic2
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| topic2.trim().strip_prefix("0X"))?;
-    if clean_t2.len() != 64 {
-        return None;
-    }
-    let to_address = format!("0x{}", clean_t2[24..64].to_lowercase());
+    // The one shared bytes32 parser validates the topic and the
+    // transaction hash (the old hand slicing never checked the
+    // topic was hex at all). It also tolerates a bare 64-hex or
+    // 0X-prefixed value, which the hand checks rejected.
+    let topic2_bytes = crate::evm::parse_bytes32(topic2).ok()?;
+    let to_address = format!("0x{}", hex::encode(&topic2_bytes[12..]));
     let amount = parse_hex_u128(data_hex).ok()?;
     let log_index = parse_hex_u64(log_index_hex).ok()? as u32;
     let block_number = parse_hex_u64(block_number_hex).ok()?;
-    let tx_clean = tx_hash.trim().to_lowercase();
-    if tx_clean.len() != 66 || !tx_clean.starts_with("0x") {
+    if crate::evm::parse_bytes32(tx_hash).is_err() {
         return None;
     }
+    let tx_clean = tx_hash.trim().to_lowercase();
     Some(TransferLog {
         chain_id,
         tx_hash: tx_clean,

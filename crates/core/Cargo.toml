@@ -13,6 +13,7 @@ name = "sweeproute_core"
 path = "src/lib.rs"
 
 [dependencies]
+alloy-primitives = "1"
 hex.workspace = true
 hmac = "0.12"
 secrecy.workspace = true
