@@ -30,7 +30,6 @@ mod-chains = []
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-alloy-primitives = "1"
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

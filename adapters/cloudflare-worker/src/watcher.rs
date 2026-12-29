@@ -184,17 +184,10 @@ fn parse_rpc_hex_u64(raw: &str, field: &str) -> std::result::Result<u64, String>
 }
 
 fn valid_evm_address(value: &str) -> bool {
-    // A 0x prefix is required, then the alloy parser decides:
-    // exactly 20 bytes of hex, any case (no checksum rule, as
-    // before — RPC-returned addresses are not user input).
-    let Some(digits) = value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    else {
-        return false;
-    };
-    hex::decode(digits)
-        .is_ok_and(|bytes| alloy_primitives::Address::try_from(bytes.as_slice()).is_ok())
+    // The one lenient address check lives in the core crate
+    // (row 27): 0x prefix required, the H160 type decides, no
+    // checksum rule. No second copy in the watcher.
+    payment_plane::is_valid_evm_address(value)
 }
 
 fn parse_watcher_log(
