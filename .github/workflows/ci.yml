@@ -1,12 +1,28 @@
 name: CI
 
+# Speed layout (2026-12-29, mirroring the node CI split): the old
+# single verify job ran every gate in series (measured 475-625s
+# on main). The gates now run as parallel jobs and the branch
+# protection check name "verify" is a summary job that needs all
+# of them and fails if any failed, was cancelled, or was
+# skipped. Every gate command is byte-identical to the old job;
+# only the distribution across jobs changed, plus compile
+# caching (sccache + rust-cache with shared keys, so pull
+# requests restore the cache main built) and prebuilt installs
+# for the three cargo tools the old job compiled from source
+# every run (cargo-deny, cargo-audit, cargo-llvm-cov were the
+# three longest steps: up to 170s, 118s, and 72s). The shadow
+# per-feature check loops moved into a matrix job, one leg per
+# feature, exactly as the node feature matrix split did.
+
 on:
   push:
     branches: [main]
   pull_request:
 
 jobs:
-  verify:
+  static:
+    name: static (probes, scans, contract gate)
     runs-on: ubuntu-latest
     steps:
       - name: Fresh checkout
@@ -16,7 +32,6 @@ jobs:
           # against the base revision (clause-deletion protection).
           fetch-depth: 0
 
-
       - name: ci_secret_scan_gitleaks
         run: |
           curl -fsSL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
@@ -24,13 +39,6 @@ jobs:
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks git --log-opts="--all" . --redact=100 --no-banner
           /tmp/gitleaks dir . --redact=100 --no-banner
-
-      - name: Install Rust toolchain
-        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
-        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
-        with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
 
       - name: ci_cloudflare_deploy_gate_probe
         run: |
@@ -40,11 +48,6 @@ jobs:
           python3 scripts/test_relayer_multichain.py
           python3 scripts/d1_restore_drill.py --self-test
           if HEALTH_ALERT_SIMULATE_FAIL=1 python3 scripts/health_alert.py; then echo 'FAIL: simulated health failure must exit 1'; exit 1; fi
-
-      - name: ci_cargo_deny_licenses
-        run: |
-          cargo install --locked cargo-deny
-          cargo deny --locked check licenses advisories bans sources
 
       - name: ci_static_zero_signing_keys
         run: |
@@ -119,6 +122,219 @@ jobs:
           python3 scripts/check_core_pin_drift.py --self-test
           python3 scripts/check_core_pin_drift.py
 
+      - name: ci_d1_backup_observability_probe
+        run: python3 scripts/observability_probe.py
+
+      - name: ci_verify_contract_clauses
+        run: |
+          python3 scripts/verify_contracts.py --self-test
+          python3 scripts/verify_contracts.py --gate pr --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
+
+  licenses:
+    name: licenses (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      # Prebuilt binary of the pinned version instead of a
+      # from-source cargo install on every run (was 87-118s).
+      # The gate command below is unchanged.
+      - name: Install cargo-deny (prebuilt, pinned)
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-deny@0.22.3
+
+      - name: ci_cargo_deny_licenses
+        run: |
+          cargo deny --locked check licenses advisories bans sources
+
+  audit:
+    name: audit (cargo-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      # Prebuilt binary of the pinned version instead of a
+      # from-source cargo install on every run (was 124-170s,
+      # the longest single step). The gate command is unchanged.
+      - name: Install cargo-audit (prebuilt, pinned)
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-audit@0.23.0
+
+      - name: ci_cargo_audit
+        run: |
+          cargo audit --deny warnings
+
+  shadow:
+    name: shadow (core probe)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Setup sccache (shared GHA cache)
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      - name: Setup rust-cache (shared with main)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            shadow
+            shadow/worker
+          shared-key: shadow
+
+      # The per-feature check loops and the mod-policy pair moved
+      # to the shadow-matrix job; every other command of the old
+      # step is unchanged and in the same order.
+      - name: ci_shadow_cloud_probe
+        run: |
+          # C25: shadow clean control plane. Live cloud untouched;
+          # shadow is not deployed and not a live workspace member.
+          cargo test --locked --manifest-path shadow/Cargo.toml
+          python3 scripts/validate_shadow_gateway.py
+          cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features
+          cargo build --locked --release --manifest-path shadow/Cargo.toml
+          ls -l shadow/target/release/sweeproute-cloud-shadow
+          # Shadow Worker adapter: built and tested, never deployed by CI.
+          cargo test --locked --manifest-path shadow/worker/Cargo.toml
+          cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features
+          cargo check --locked --target wasm32-unknown-unknown --manifest-path shadow/worker/Cargo.toml
+          grep -q '\[env.shadow\]' shadow/wrangler.toml
+          grep -q 'binding = "DB"' shadow/wrangler.toml
+          if grep -nE 'crons|custom_domain' shadow/wrangler.toml; then
+            echo "FAIL: shadow wrangler must have no cron or custom domain before shadow proof"
+            exit 1
+          fi
+          if grep -rnE 'webhook_secret|CREATE TABLE (invoices|sweep_batches|watcher_cursors|webhook_deliveries|deposit_events)' shadow/migrations/; then
+            echo "FAIL: merchant table or credential column in shadow schema (C25.R1)"
+            exit 1
+          fi
+          echo "OK: shadow control plane green (C25)"
+
+  shadow-matrix:
+    name: shadow-matrix (${{ matrix.crate }} ${{ matrix.feature }} ${{ matrix.kind }})
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-operators, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-keys, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-signed-config, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-heartbeat, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-deployments, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-fee-policy, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-admin-ui, kind: check }
+          - { crate: shadow, manifest: shadow/Cargo.toml, feature: mod-gateway, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-operators, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-keys, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-signed-config, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-heartbeat, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-deployments, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-fee-policy, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-admin-ui, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-gateway, kind: check }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-policy, kind: policy-test }
+          - { crate: worker, manifest: shadow/worker/Cargo.toml, feature: mod-policy, kind: policy-wasm }
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Setup sccache (shared GHA cache)
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      - name: Setup rust-cache (shared with main)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            shadow
+            shadow/worker
+          shared-key: shadow-matrix-${{ matrix.crate }}
+
+      # The same commands the old ci_shadow_cloud_probe loops ran,
+      # one leg per feature so they execute in parallel.
+      - name: ci_shadow_feature_matrix
+        run: |
+          case "${{ matrix.kind }}" in
+            check)
+              cargo check --locked --manifest-path "${{ matrix.manifest }}" --no-default-features --features "${{ matrix.feature }}"
+              ;;
+            policy-test)
+              # Packet 2: Casbin policy feature must keep its decision matrix green.
+              cargo test --locked --manifest-path shadow/worker/Cargo.toml --features mod-policy
+              ;;
+            policy-wasm)
+              # Packet 2: Casbin policy feature must keep building for the Worker target.
+              cargo check --locked --target wasm32-unknown-unknown --manifest-path shadow/worker/Cargo.toml --features mod-policy
+              ;;
+          esac
+
+  test:
+    name: test (workspace tests, golden, wasm)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Setup sccache (shared GHA cache)
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      - name: Setup rust-cache (shared with main)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: root
+
       - name: ci_golden_vectors
         run: cargo test --locked -p sweeproute-cloud-core golden_vector_matches_solidity_byte_for_byte
 
@@ -155,41 +371,6 @@ jobs:
           cargo check --locked -p sweeproute-cf-worker
           echo "OK: operator module feature matrix builds (C24.E2)"
 
-      - name: ci_shadow_cloud_probe
-        run: |
-          # C25: shadow clean control plane. Live cloud untouched;
-          # shadow is not deployed and not a live workspace member.
-          cargo test --locked --manifest-path shadow/Cargo.toml
-          python3 scripts/validate_shadow_gateway.py
-          cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features
-          for feature in mod-operators mod-keys mod-signed-config mod-heartbeat mod-deployments mod-fee-policy mod-admin-ui mod-gateway; do
-            cargo check --locked --manifest-path shadow/Cargo.toml --no-default-features --features "$feature"
-          done
-          cargo build --locked --release --manifest-path shadow/Cargo.toml
-          ls -l shadow/target/release/sweeproute-cloud-shadow
-          # Shadow Worker adapter: built and tested, never deployed by CI.
-          cargo test --locked --manifest-path shadow/worker/Cargo.toml
-          cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features
-          # Packet 2: Casbin policy feature must keep building for
-          # the Worker target and keep its decision matrix green.
-          cargo test --locked --manifest-path shadow/worker/Cargo.toml --features mod-policy
-          cargo check --locked --target wasm32-unknown-unknown --manifest-path shadow/worker/Cargo.toml --features mod-policy
-          for feature in mod-operators mod-keys mod-signed-config mod-heartbeat mod-deployments mod-fee-policy mod-admin-ui mod-gateway; do
-            cargo check --locked --manifest-path shadow/worker/Cargo.toml --no-default-features --features "$feature"
-          done
-          cargo check --locked --target wasm32-unknown-unknown --manifest-path shadow/worker/Cargo.toml
-          grep -q '\[env.shadow\]' shadow/wrangler.toml
-          grep -q 'binding = "DB"' shadow/wrangler.toml
-          if grep -nE 'crons|custom_domain' shadow/wrangler.toml; then
-            echo "FAIL: shadow wrangler must have no cron or custom domain before shadow proof"
-            exit 1
-          fi
-          if grep -rnE 'webhook_secret|CREATE TABLE (invoices|sweep_batches|watcher_cursors|webhook_deliveries|deposit_events)' shadow/migrations/; then
-            echo "FAIL: merchant table or credential column in shadow schema (C25.R1)"
-            exit 1
-          fi
-          echo "OK: shadow control plane green (C25)"
-
       - name: ci_cargo_test
         run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-cf-worker
 
@@ -198,6 +379,32 @@ jobs:
           cargo check --target wasm32-unknown-unknown -p sweeproute-cf-worker
           cargo check --target wasm32-unknown-unknown -p sweeproute-cloud-core
 
+  quality:
+    name: quality (gate, fmt, clippy)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Setup sccache (shared GHA cache)
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      - name: Setup rust-cache (shared with main)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: root
 
       - name: ci_rust_quality_gate
         run: python3 scripts/quality_gate.py
@@ -209,20 +416,58 @@ jobs:
         run: |
           cargo clippy --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep --all-targets -- -D warnings -W clippy::pedantic -A clippy::module_name_repetitions -A clippy::must_use_candidate -A clippy::missing_errors_doc -A clippy::missing_panics_doc -A clippy::cast_possible_truncation -A clippy::cast_sign_loss -A clippy::cast_possible_wrap -A clippy::cast_precision_loss -A clippy::too_many_lines -A clippy::too_many_arguments -A clippy::similar_names -A clippy::many_single_char_names -A clippy::doc_markdown -A clippy::needless_pass_by_value -A clippy::redundant_closure_for_method_calls -A clippy::match_same_arms -A clippy::if_not_else -A clippy::unused_self -A clippy::struct_excessive_bools -A clippy::fn_params_excessive_bools -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic
 
-      - name: ci_cargo_audit
-        run: |
-          cargo install --locked cargo-audit
-          cargo audit --deny warnings
+  coverage:
+    name: coverage (llvm-cov gate)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Setup sccache (shared GHA cache)
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      - name: Setup rust-cache (shared with main)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: root
+
+      # Prebuilt binary of the pinned version instead of a
+      # from-source cargo install on every run (was 52-72s).
+      # The gate command below is unchanged.
+      - name: Install cargo-llvm-cov (prebuilt, pinned)
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
 
       - name: ci_coverage_gate
         run: |
-          cargo install --locked cargo-llvm-cov
           cargo llvm-cov --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep --fail-under-lines 30 --summary-only
 
-      - name: ci_d1_backup_observability_probe
-        run: python3 scripts/observability_probe.py
-
-      - name: ci_verify_contract_clauses
+  # Summary gate: branch protection requires the check named
+  # "verify". This job runs only after every gate job and fails
+  # unless all of them succeeded, so the split cannot mask a
+  # failure the old single job would have caught.
+  verify:
+    name: verify
+    needs: [static, licenses, audit, shadow, shadow-matrix, test, quality, coverage]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All gate jobs passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          python3 scripts/verify_contracts.py --self-test
-          python3 scripts/verify_contracts.py --gate pr --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
+          echo "$RESULTS" | python3 -c "import json,sys; needs=json.load(sys.stdin); results={k: v['result'] for k, v in needs.items()}; print('gate job results:', results); bad={k: r for k, r in results.items() if r != 'success'}; sys.exit(1 if bad else 0)"
+          echo "OK: every gate job passed"
