@@ -39,13 +39,21 @@ pub const CLAIM_CONFIRMED_SQL: &str = "UPDATE invoices SET sweep_batch_id = ?1 \
 
 /// Batch row is created (status `claiming`) *before* claiming, so a crash
 /// after claim still leaves a resumable batch. Idempotency key = batch id.
-/// Params: ?1 chain_id, ?2 now_unix.
+/// Params: ?1 batch id (from `new_batch_id`), ?2 chain_id, ?3 now_unix.
 pub const CREATE_BATCH_SQL: &str = "INSERT INTO sweep_batches \
      (id, chain_id, idempotency_key, invoice_ids, calldata, status, attempts, created_at_unix, updated_at_unix) \
-     WITH new_batch(id) AS (SELECT 'sweep-' || lower(hex(randomblob(16)))) \
-     SELECT id, ?1, id, '[]', NULL, 'claiming', 0, ?2, ?2 FROM new_batch \
+     VALUES (?1, ?2, ?1, '[]', NULL, 'claiming', 0, ?3, ?3) \
      RETURNING id, chain_id, idempotency_key, invoice_ids, calldata, tx_hash, status, \
                attempts, last_error, created_at_unix, updated_at_unix";
+
+/// A new sweep batch ID, generated in Rust with the `uuid`
+/// crate (v4) instead of inside SQL (hand-rolled list row 38):
+/// `sweep-` plus the 32 lowercase hex digits of the UUID, the
+/// same shape the old `randomblob` SQL produced, but visible
+/// to Rust-side review and tests.
+pub fn new_batch_id() -> String {
+    format!("sweep-{}", uuid::Uuid::new_v4().simple())
+}
 
 /// Params: ?1 batch_id, ?2 now_unix.
 pub const CONFIRM_BATCH_SQL: &str = "UPDATE sweep_batches SET status = 'confirmed', \
@@ -76,28 +84,19 @@ pub enum BatchStatus {
 }
 
 impl BatchStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            BatchStatus::Claiming => "claiming",
-            BatchStatus::Queued => "queued",
-            BatchStatus::Submitting => "submitting",
-            BatchStatus::Submitted => "submitted",
-            BatchStatus::SubmissionUnknown => "submission_unknown",
-            BatchStatus::Confirmed => "confirmed",
-            BatchStatus::Failed => "failed",
+    /// The storage name, taken from the serde `snake_case`
+    /// derive on the enum (hand-rolled list row 50): the derive
+    /// is the single source for both directions, so the two
+    /// hand match blocks are gone.
+    pub fn as_str(&self) -> String {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => name,
+            _ => String::new(),
         }
     }
     pub fn parse_status(s: &str) -> Result<Self, String> {
-        Ok(match s {
-            "claiming" => BatchStatus::Claiming,
-            "queued" => BatchStatus::Queued,
-            "submitting" => BatchStatus::Submitting,
-            "submitted" => BatchStatus::Submitted,
-            "submission_unknown" => BatchStatus::SubmissionUnknown,
-            "confirmed" => BatchStatus::Confirmed,
-            "failed" => BatchStatus::Failed,
-            other => return Err(format!("unknown sweep batch status: {other}")),
-        })
+        serde_json::from_value(serde_json::Value::String(s.to_string()))
+            .map_err(|_| format!("unknown sweep batch status: {s}"))
     }
     pub fn is_open(&self) -> bool {
         !matches!(self, BatchStatus::Confirmed | BatchStatus::Failed)
@@ -671,5 +670,41 @@ where
             report.submission_unknown += 1;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_status_names_come_from_the_serde_derive() {
+        for (status, name) in [
+            (BatchStatus::Claiming, "claiming"),
+            (BatchStatus::Queued, "queued"),
+            (BatchStatus::Submitting, "submitting"),
+            (BatchStatus::Submitted, "submitted"),
+            (BatchStatus::SubmissionUnknown, "submission_unknown"),
+            (BatchStatus::Confirmed, "confirmed"),
+            (BatchStatus::Failed, "failed"),
+        ] {
+            assert_eq!(status.as_str(), name);
+            assert_eq!(BatchStatus::parse_status(name), Ok(status));
+        }
+        assert!(BatchStatus::parse_status("bogus").is_err());
+    }
+
+    #[test]
+    fn batch_ids_have_the_sweep_shape() {
+        let a = new_batch_id();
+        let b = new_batch_id();
+        assert_ne!(a, b);
+        let digits = a.strip_prefix("sweep-").expect("prefix");
+        assert_eq!(digits.len(), 32);
+        assert!(
+            digits
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
     }
 }
