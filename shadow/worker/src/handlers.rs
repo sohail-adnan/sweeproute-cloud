@@ -6,35 +6,6 @@ use sweeproute_cloud_shadow::SignedConfigExt as _;
 // ------------------------------------------------------------ operators
 
 #[cfg(feature = "mod-operators")]
-#[derive(Deserialize)]
-pub(crate) struct OperatorRow {
-    id: String,
-    name: String,
-    collector: String,
-    status: String,
-}
-
-#[cfg(feature = "mod-operators")]
-pub(crate) async fn list_operators(env: &Env) -> ApiResult<Response> {
-    let rows = db(env)?
-        .prepare("SELECT id, name, collector, status FROM operators ORDER BY id LIMIT 100")
-        .all()
-        .await
-        .map_err(storage_err)?
-        .results::<OperatorRow>()
-        .map_err(storage_err)?;
-    let operators: Vec<_> = rows
-        .into_iter()
-        .map(|r| {
-            serde_json::json!({
-                "id": r.id, "name": r.name, "collector": r.collector, "status": r.status
-            })
-        })
-        .collect();
-    ok(&serde_json::json!({ "operators": operators }))
-}
-
-#[cfg(feature = "mod-operators")]
 pub(crate) async fn create_operator(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let operator: sweeproute_cloud_shadow::Operator = parse_body(body)?;
     if operator.id.trim().is_empty() || operator.name.trim().is_empty() {
@@ -455,51 +426,6 @@ pub(crate) async fn execute_revoke_licence(
 // ------------------------------------------------------------ fee policy
 
 #[cfg(feature = "mod-fee-policy")]
-#[derive(Deserialize)]
-pub(crate) struct PolicyRow {
-    chain_id: i64,
-    operator_collector: String,
-    recipient: String,
-    flat_fee_usd_micros: i64,
-    platform_fee_bps: i64,
-    operator_fee_bps: i64,
-    epoch: i64,
-}
-
-#[cfg(feature = "mod-fee-policy")]
-impl From<PolicyRow> for sweeproute_cloud_shadow::FeePolicy {
-    fn from(r: PolicyRow) -> Self {
-        Self {
-            chain_id: r.chain_id as u64,
-            operator_collector: r.operator_collector,
-            recipient: r.recipient,
-            flat_fee_usd_micros: r.flat_fee_usd_micros as u32,
-            platform_fee_bps: r.platform_fee_bps as u16,
-            operator_fee_bps: r.operator_fee_bps as u16,
-            epoch: r.epoch as u64,
-        }
-    }
-}
-
-#[cfg(feature = "mod-fee-policy")]
-pub(crate) async fn list_policies(env: &Env) -> ApiResult<Response> {
-    let rows = db(env)?
-        .prepare(
-            "SELECT chain_id, operator_collector, recipient, flat_fee_usd_micros, \
-                    platform_fee_bps, operator_fee_bps, epoch \
-             FROM fee_policies ORDER BY chain_id, operator_collector, recipient LIMIT 100",
-        )
-        .all()
-        .await
-        .map_err(storage_err)?
-        .results::<PolicyRow>()
-        .map_err(storage_err)?;
-    let policies: Vec<sweeproute_cloud_shadow::FeePolicy> =
-        rows.into_iter().map(Into::into).collect();
-    ok(&serde_json::json!({ "policies": policies }))
-}
-
-#[cfg(feature = "mod-fee-policy")]
 pub(crate) async fn upsert_policy(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
     let policy: sweeproute_cloud_shadow::FeePolicy = parse_body(body)?;
     // Caps and chain validity come from shared core only.
@@ -561,62 +487,7 @@ pub(crate) async fn upsert_policy(body: &str, env: &Env, actor: &str) -> ApiResu
     ok(&serde_json::json!({ "status": "updated", "policy": policy }))
 }
 
-#[cfg(feature = "mod-fee-policy")]
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AuditRow {
-    seq: i64,
-    actor: String,
-    action: String,
-    detail: String,
-}
-
-#[cfg(feature = "mod-fee-policy")]
-pub(crate) async fn list_audit(env: &Env) -> ApiResult<Response> {
-    let rows = db(env)?
-        .prepare(
-            "SELECT seq, actor, action, detail FROM fee_policy_audit_log \
-             ORDER BY seq DESC LIMIT 100",
-        )
-        .all()
-        .await
-        .map_err(storage_err)?
-        .results::<AuditRow>()
-        .map_err(storage_err)?;
-    ok(&serde_json::json!({ "auditLog": rows }))
-}
-
 // ------------------------------------------------------------ deployments
-
-#[cfg(feature = "mod-deployments")]
-#[derive(Deserialize)]
-pub(crate) struct DeploymentRow {
-    chain_id: i64,
-    factory: String,
-    token: String,
-}
-
-#[cfg(feature = "mod-deployments")]
-pub(crate) async fn list_deployments(env: &Env) -> ApiResult<Response> {
-    let rows = db(env)?
-        .prepare(
-            "SELECT chain_id, factory, token FROM factory_deployments ORDER BY chain_id LIMIT 100",
-        )
-        .all()
-        .await
-        .map_err(storage_err)?
-        .results::<DeploymentRow>()
-        .map_err(storage_err)?;
-    let deployments: Vec<_> = rows
-        .into_iter()
-        .map(|r| {
-            serde_json::json!({
-                "chainId": r.chain_id, "factory": r.factory, "token": r.token
-            })
-        })
-        .collect();
-    ok(&serde_json::json!({ "deployments": deployments }))
-}
 
 #[cfg(feature = "mod-deployments")]
 pub(crate) async fn upsert_deployment(body: &str, env: &Env, actor: &str) -> ApiResult<Response> {
