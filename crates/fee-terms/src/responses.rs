@@ -8,9 +8,14 @@ use sweeproute_core::{
     FeePolicyConfig, SplitQuote, SplitRequest, payment_plane::validate_calldata_guard, quote_split,
 };
 
-use crate::{BuiltTerms, PersistedInvoiceTerms, ResolvedFeeTerms, resolve_fee_terms};
+use crate::{
+    BuiltTerms, FeeTermsError, PersistedInvoiceTerms, ResolvedFeeTerms, resolve_fee_terms,
+};
 
-fn quote_for(chain_id: u64, built: &BuiltTerms) -> Result<sweeproute_core::SplitQuote, String> {
+fn quote_for(
+    chain_id: u64,
+    built: &BuiltTerms,
+) -> Result<sweeproute_core::SplitQuote, FeeTermsError> {
     quote_split(&SplitRequest {
         chain_id,
         amount: built.terms.min_gross_amount.to_string(),
@@ -19,14 +24,14 @@ fn quote_for(chain_id: u64, built: &BuiltTerms) -> Result<sweeproute_core::Split
         platform_fee_bps: built.resolved.platform_fee_bps,
         operator_fee_bps: built.resolved.operator_fee_bps,
     })
-    .map_err(|e| e.to_string())
+    .map_err(FeeTermsError::from)
 }
 
 /// Invoice creation refuses dust: minGross must be > 0 and sweepable under
 /// the resolved terms.
-pub fn ensure_invoice_sweepable(chain_id: u64, built: &BuiltTerms) -> Result<(), String> {
+pub fn ensure_invoice_sweepable(chain_id: u64, built: &BuiltTerms) -> Result<(), FeeTermsError> {
     let quote = quote_for(chain_id, built)?;
-    validate_calldata_guard(&quote, built.terms.min_gross_amount, 1).map_err(|e| e.to_string())
+    validate_calldata_guard(&quote, built.terms.min_gross_amount, 1).map_err(FeeTermsError::from)
 }
 
 /// Typed response views (hand-rolled list row 8): the wire
@@ -54,8 +59,8 @@ fn fee_terms_view(resolved: &ResolvedFeeTerms) -> FeeTermsView {
     }
 }
 
-fn to_json<T: Serialize>(view: &T) -> Result<Value, String> {
-    serde_json::to_value(view).map_err(|e| e.to_string())
+fn to_json<T: Serialize>(view: &T) -> Result<Value, FeeTermsError> {
+    serde_json::to_value(view).map_err(FeeTermsError::from)
 }
 
 #[derive(Serialize)]
@@ -79,7 +84,7 @@ pub fn predict_response(
     chain_id: u64,
     factory: &[u8; 20],
     built: &BuiltTerms,
-) -> Result<Value, String> {
+) -> Result<Value, FeeTermsError> {
     to_json(&PredictResponse {
         chain_id,
         factory: format_eip55(factory),
@@ -116,7 +121,7 @@ struct InvoiceResponse {
     custody: &'static str,
 }
 
-pub fn invoice_response(snapshot: &PersistedInvoiceTerms) -> Result<Value, String> {
+pub fn invoice_response(snapshot: &PersistedInvoiceTerms) -> Result<Value, FeeTermsError> {
     to_json(&InvoiceResponse {
         id: snapshot.salt.clone(),
         chain_id: snapshot.chain_id,
@@ -162,10 +167,9 @@ pub fn calldata_sweep_response(
     factory: &[u8; 20],
     built: &BuiltTerms,
     min_net_amount: u128,
-) -> Result<Value, String> {
+) -> Result<Value, FeeTermsError> {
     let quote = quote_for(chain_id, built)?;
-    validate_calldata_guard(&quote, built.terms.min_gross_amount, min_net_amount)
-        .map_err(|e| e.to_string())?;
+    validate_calldata_guard(&quote, built.terms.min_gross_amount, min_net_amount)?;
     to_json(&CalldataSweepResponse {
         chain_id,
         to: format_eip55(factory),
@@ -203,12 +207,11 @@ pub fn calldata_sweep_many_response(
     chain_id: u64,
     factory: &[u8; 20],
     items: &[(BuiltTerms, u128)],
-) -> Result<Value, String> {
+) -> Result<Value, FeeTermsError> {
     let mut raw_items = Vec::with_capacity(items.len());
     for (built, min_net_amount) in items {
         let quote = quote_for(chain_id, built)?;
-        validate_calldata_guard(&quote, built.terms.min_gross_amount, *min_net_amount)
-            .map_err(|e| e.to_string())?;
+        validate_calldata_guard(&quote, built.terms.min_gross_amount, *min_net_amount)?;
         raw_items.push(SweepItem {
             terms: built.terms,
             min_net_amount: *min_net_amount,
@@ -252,9 +255,9 @@ pub fn fee_preview_response(
     operator_collector: &str,
     recipient: &str,
     stored: Option<FeePolicyConfig>,
-) -> Result<Value, String> {
-    let operator = parse_address(operator_collector).map_err(|e| e.to_string())?;
-    let recipient_addr = parse_address(recipient).map_err(|e| e.to_string())?;
+) -> Result<Value, FeeTermsError> {
+    let operator = parse_address(operator_collector)?;
+    let recipient_addr = parse_address(recipient)?;
     let resolved = resolve_fee_terms(
         stored,
         chain_id,
@@ -268,8 +271,7 @@ pub fn fee_preview_response(
         flat_fee_usd_micros: resolved.flat_fee_usd_micros,
         platform_fee_bps: resolved.platform_fee_bps,
         operator_fee_bps: resolved.operator_fee_bps,
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     to_json(&FeePreviewResponse {
         policy_epoch: resolved.policy_epoch,
         fee_terms: fee_terms_view(&resolved),

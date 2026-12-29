@@ -55,7 +55,7 @@ pub(crate) async fn load_policy(
             r.operator_fee_bps,
             r.epoch,
         )
-        .map_err(|e| (500, e))
+        .map_err(|e| (500, e.to_string()))
     })
     .transpose()
 }
