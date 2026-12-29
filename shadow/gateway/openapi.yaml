@@ -133,6 +133,18 @@ paths:
       operationId: adminAuditLog
       security: [{ adminCredential: [] }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
+  /admin/search:
+    get:
+      operationId: adminSearchAuditLog
+      summary: Full-text search over the audit log detail text. The q value is matched as one literal phrase, never as FTS5 syntax.
+      security: [{ adminCredential: [] }]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search text, 1 to 128 characters.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/deployments:
     get:
       operationId: adminListDeployments
