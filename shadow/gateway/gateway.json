@@ -119,6 +119,14 @@
       "maxBodyBytes": 65536
     },
     {
+      "method": "GET",
+      "path": "/admin/heartbeats",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
       "method": "POST",
       "path": "/operator/heartbeat/reconcile",
       "caller": "operator-container",

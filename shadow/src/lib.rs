@@ -90,6 +90,7 @@ pub const MODULES: &[Module] = &[
         routes: &[
             ("POST", "/operator/heartbeat"),
             ("POST", "/operator/catchup"),
+            ("GET", "/admin/heartbeats"),
         ],
         tables: &["heartbeats", "catchup_events"],
     },
