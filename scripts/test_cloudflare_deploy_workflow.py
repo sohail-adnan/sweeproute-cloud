@@ -3,9 +3,10 @@
 
 Proves the deploy-lane invariants that a YAML edit could silently break:
 every action SHA-pinned (deploy + CI workflows), PR preview secret-free,
-push-to-main deploy behind environment approval, dispatch dry-run/deploy
+push-to-main deploy automatic on green CI (no human approval since
+2026-12-29), dispatch dry-run/deploy
 from main only, migrations always list/apply/verify with no skip mode,
-environment-protection
+environment-policy
 verification before secret release with no fallback, exactly the four
 vault secret names (C22.E5 API/ADMIN sync), no duplicate pull-request secret scan, and a
 /health smoke check that logs pass/fail only, never the body.
@@ -207,7 +208,7 @@ def main():
     check(
         "environment-gate:" in gate_job
         and "verify_environment_protection.py" in gate_job,
-        "environment-gate job verifies required reviewers",
+        "environment-gate job verifies the auto-deploy policy",
     )
     check(
         "environment:" not in gate_job and "secrets." not in gate_job,

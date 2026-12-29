@@ -8,9 +8,13 @@
 #   pull_request   -> preview job: secret-free build preview
 #                     (wrangler deploy --dry-run). Pull-request code never
 #                     receives Cloudflare credentials.
-#   push to main   -> deploy job: merge is the release decision; the
-#                     cloudflare-testnet environment approval (Sohail)
-#                     is the final gate before secrets are released.
+#   push to main   -> deploy job: merge is the release decision and
+#                     the deploy runs automatically on green CI. The
+#                     cloudflare-testnet environment carries NO
+#                     required reviewers (Sohail removed his tap on
+#                     2026-12-29); the environment-gate job verifies
+#                     that auto-deploy policy plus the main-only
+#                     branch policy before secrets are released.
 #   workflow_dispatch -> dry-run (default) or deploy, from main only,
 #                     typed deploy-testnet confirmation. Same gates.
 #
@@ -58,9 +62,9 @@ permissions:
 # previous queued run. Run 52025498725 (push, 2026-12-26) sat in
 # that waiting state holding the group while a day of deploys
 # silently cancelled each other. With the group on the deploy job
-# only, the gate jobs of every run execute and stay visible, only
-# the secret-bearing deploy step serialises, and the approval
-# request surfaces on the run that actually waits.
+# only, the gate jobs of every run execute and stay visible, and
+# only the secret-bearing deploy step serialises. (The approval
+# wait itself is gone since 2026-12-29: no required reviewers.)
 jobs:
   preview:
     name: preview (PR, secret-free build)
@@ -97,7 +101,7 @@ jobs:
         run: bash scripts/deploy_pipeline.sh preview
 
   environment-gate:
-    name: environment-gate (required reviewers verified)
+    name: environment-gate (auto-deploy policy verified)
     if: >-
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
@@ -114,8 +118,9 @@ jobs:
           persist-credentials: false
 
       # No environment binding and no secrets in this job: it proves the
-      # approval gate exists before the deploy job can release secrets.
-      - name: Verify environment required reviewers and branch policy
+      # environment matches the owner-decided auto-deploy policy (no
+      # required reviewers, main-only branches) before secrets release.
+      - name: Verify environment auto-deploy policy and branch policy
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_environment_protection.py
@@ -154,8 +159,8 @@ jobs:
     # Push and dispatch deploys share ONE group so the
     # secret-bearing step can never race migrations/rollback.
     # The group is on this job only (see the note at the top):
-    # a deploy waiting for its environment approval must not
-    # freeze the gate jobs of every later run.
+    # a long-running deploy must not freeze the gate jobs of
+    # every later run.
     concurrency:
       group: 'cloudflare-deploy'
       cancel-in-progress: false
@@ -172,9 +177,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # Re-verify before any step receives a secret: protection removed
-      # between the gate job and approval must still fail closed.
-      - name: Preflight - environment approval and branch protection
+      # Re-verify before any step receives a secret: if a human
+      # approval gate is silently restored, or the branch policy
+      # widened, between the gate job and this job, fail closed
+      # until the policy change is a deliberate contract PR.
+      - name: Preflight - environment auto-deploy policy and branch protection
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_environment_protection.py
