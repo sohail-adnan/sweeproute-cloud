@@ -33,9 +33,7 @@
     <p class="muted small">The token stays in memory in this tab only. No token is stored in this page.</p>
     <div class="btn-row">
       <button class="btn btn-primary" type="submit">Sign in</button>
-      <button id="tour-btn" class="btn btn-ghost" type="button">Continue test shadow tour without a token</button>
     </div>
-    <p class="muted small">Test shadow tour works only on the test shadow. Production stays locked and still needs the admin token.</p>
     <p id="login-err" class="err" role="alert"></p>
   </form>
 </section>
@@ -286,7 +284,7 @@
       <h2>Session</h2>
       <div class="ledger-row"><span><strong>Signed in as</strong><small id="session-detail">Unknown</small></span>
       <button class="btn btn-danger-outline" type="button" data-logout>Log out</button></div>
-      <div class="ledger-row"><span><strong>Environment</strong><small>Test shadow tour has no token. Production stays locked.</small></span><span class="badge">Testnet</span></div>
+      <div class="ledger-row"><span><strong>Environment</strong><small>Sign in needs the admin token. Production stays locked.</small></span><span class="badge">Testnet</span></div>
       <div class="ledger-row"><span><strong>Cloud health</strong><small id="settings-health">Unknown</small></span><span class="badge">Health</span></div>
       <h2>Theme</h2>
       <div class="btn-row" role="group" aria-label="Theme">

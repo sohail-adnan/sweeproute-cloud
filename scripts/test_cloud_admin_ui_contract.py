@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Cloud Admin UI contract: identical operator design system, real pages
 for every existing cloud API, planned-only where no API exists, no raw
-JSON navigation, shadow tour stays shadow-only (stdlib unittest)."""
+JSON navigation, and no tour wording anywhere in the UI: the tour
+no-auth mode was deleted 2026-12-29 and its dead button and wording
+were removed in the cleanup train (stdlib unittest)."""
 
 import pathlib
 import re
@@ -116,7 +118,12 @@ class CloudAdminUiContractTest(unittest.TestCase):
 
     def test_auth_session_and_no_storage(self):
         self.assertIn("ADMIN_AUTH_TOKEN", self.html)
-        self.assertIn("test shadow tour", self.html.lower())
+        # The tour is deleted, not just disabled: no tour button, no
+        # tour wording, and no tour mode may return to either copy of
+        # the admin UI (prod assets and shadow assets stay identical).
+        for text in (self.html, self.js, self.shadow_html, self.shadow_js):
+            self.assertNotIn("tour", text.lower())
+        self.assertNotIn("tour-btn", self.html + self.shadow_html)
         self.assertIn("Production stays locked", self.html)
         for token in ("localStorage", "sessionStorage"):
             self.assertNotIn(token, self.html + self.js)
