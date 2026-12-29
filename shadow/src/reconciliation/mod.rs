@@ -32,8 +32,9 @@ pub struct SignedHeartbeat {
     pub reported_operator_units: u64,
     pub signature_hex: String,
     /// Wallet health reports (MVP2 item H): status per wallet,
-    /// plus a fee-wallet balance only where the operator enabled
-    /// balance reporting. Empty when the wallet mirror feature is
+    /// plus allowance cap/remaining amounts only where the
+    /// operator enabled allowance reporting for that wallet.
+    /// Empty when the wallet mirror feature is
     /// off or the node reports no wallets; canonical bytes are
     /// unchanged for an empty list so older signatures still
     /// verify.
@@ -449,7 +450,7 @@ impl Store {
 
         // Wallet health rides the same verified heartbeat into
         // the central mirror; ingest re-checks the operator scope
-        // and refuses balances reported without opt-in.
+        // and refuses allowance amounts reported without opt-in.
         #[cfg(feature = "mod-wallet-registry")]
         if !beat.wallets.is_empty() {
             self.ingest_wallet_health(identity, &beat.operator_id, beat.wallets.clone())?;

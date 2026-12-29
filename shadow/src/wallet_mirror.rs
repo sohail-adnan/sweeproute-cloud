@@ -53,12 +53,16 @@ impl WalletMirrorStatus {
     }
 }
 
-/// One wallet health report inside a signed heartbeat. Balance is
-/// present ONLY when the operator enabled balance reporting for
-/// that wallet; otherwise the report carries status only. The
-/// node-side ingest validation refuses a balance that arrives
-/// while reporting is disabled, so a balance can never appear in
-/// the mirror by accident.
+/// One wallet health report inside a signed heartbeat. Allowance
+/// amounts are present ONLY when the operator enabled allowance
+/// reporting for that wallet; otherwise the report carries
+/// status only. Ingest validation refuses allowance amounts that
+/// arrive while reporting is disabled, so amounts can never
+/// appear in the mirror by accident. There is no separate fee
+/// wallet in this design: each party has ONE main stablecoin
+/// wallet, and fiat fees are pulled from it against the owner's
+/// capped allowance — the cap and remaining amounts below are
+/// that allowance.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WalletHealthReport {
@@ -67,9 +71,7 @@ pub struct WalletHealthReport {
     /// Owning merchant id when the wallet is merchant-scoped;
     /// absent for operator-scope wallets. Health is reported
     /// per merchant wallet (not aggregated), so cloud admins see
-    /// exactly which merchant a wallet belongs to. A merchant
-    /// wallet never carries a balance: balance reporting applies
-    /// to the operator fee wallet only.
+    /// exactly which merchant a wallet belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merchant_id: Option<String>,
     /// Rail or chain wire name, for example `upi` or `base`.
@@ -85,12 +87,18 @@ pub struct WalletHealthReport {
     /// `unverified`, `attested` or `bankVerified`. Attestation is
     /// never relabelled bank-verified here either.
     pub verification_label: String,
-    /// Whether the operator enabled balance reporting.
-    pub balance_reporting_enabled: bool,
-    /// Fee-wallet (or wallet) balance in minor units, present
-    /// only when `balance_reporting_enabled` is true.
+    /// Whether the operator enabled allowance reporting for
+    /// this wallet. Amounts below travel only when this is true.
+    pub allowance_reporting_enabled: bool,
+    /// The owner's approved allowance cap on the main wallet, in
+    /// minor units, present only when reporting is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub balance_minor: Option<u64>,
+    pub allowance_cap_minor: Option<u64>,
+    /// Remaining allowance on the main wallet, in minor units,
+    /// present only when reporting is enabled. At zero, new fiat
+    /// invoices pause at the node until a fresh approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_remaining_minor: Option<u64>,
 }
 
 impl WalletHealthReport {
@@ -106,16 +114,21 @@ impl WalletHealthReport {
                 "wallet health identifier must be 1-128 characters".into(),
             ));
         }
-        if !self.balance_reporting_enabled && self.balance_minor.is_some() {
+        if !self.allowance_reporting_enabled
+            && (self.allowance_cap_minor.is_some() || self.allowance_remaining_minor.is_some())
+        {
             return Err(ShadowError::Invalid(
-                "balance reported for a wallet with balance reporting disabled".into(),
+                "allowance amounts reported for a wallet with allowance reporting disabled".into(),
             ));
         }
-        if self.merchant_id.is_some() && self.balance_minor.is_some() {
-            return Err(ShadowError::Invalid(
-                "merchant-scope wallets never report a balance; balance reporting is operator fee wallet only"
-                    .into(),
-            ));
+        if let (Some(cap), Some(remaining)) =
+            (self.allowance_cap_minor, self.allowance_remaining_minor)
+        {
+            if remaining > cap {
+                return Err(ShadowError::Invalid(
+                    "allowance remaining exceeds the approved cap".into(),
+                ));
+            }
         }
         if let Some(merchant_id) = &self.merchant_id {
             if merchant_id.trim().is_empty() || merchant_id.len() > 64 {

@@ -24,8 +24,9 @@ fn upi_health() -> WalletHealthReport {
         currency: "INR".into(),
         status: WalletMirrorStatus::Active,
         verification_label: "attested".into(),
-        balance_reporting_enabled: false,
-        balance_minor: None,
+        allowance_reporting_enabled: false,
+        allowance_cap_minor: None,
+        allowance_remaining_minor: None,
     }
 }
 
@@ -44,28 +45,37 @@ fn ingest_stores_status_only_when_reporting_disabled() {
     assert_eq!(wallets.len(), 1);
     assert_eq!(wallets[0].operator_id, "op-a");
     assert_eq!(wallets[0].health.status, WalletMirrorStatus::Active);
-    assert_eq!(wallets[0].health.balance_minor, None);
-    // A balance smuggled in while reporting is disabled is refused.
+    assert_eq!(wallets[0].health.allowance_remaining_minor, None);
+    // Allowance amounts smuggled in while reporting is disabled
+    // are refused.
     let mut store = Store::default();
     let mut bad = upi_health();
-    bad.balance_minor = Some(123);
+    bad.allowance_remaining_minor = Some(123);
     assert!(
         store
             .ingest_wallet_health(&operator_identity(), "op-a", vec![bad])
             .is_err()
     );
-    // With reporting enabled the balance is carried.
+    // With reporting enabled, cap and remaining are carried; a
+    // remaining above the cap is refused.
     let mut enabled = upi_health();
-    enabled.balance_reporting_enabled = true;
-    enabled.balance_minor = Some(123);
+    enabled.allowance_reporting_enabled = true;
+    enabled.allowance_cap_minor = Some(1_000);
+    enabled.allowance_remaining_minor = Some(400);
     store
         .ingest_wallet_health(&operator_identity(), "op-a", vec![enabled])
         .expect("ingest enabled");
-    assert_eq!(
-        store.wallet_mirror["op-a/operator/upi-main"]
-            .health
-            .balance_minor,
-        Some(123)
+    let health = &store.wallet_mirror["op-a/operator/upi-main"].health;
+    assert_eq!(health.allowance_cap_minor, Some(1_000));
+    assert_eq!(health.allowance_remaining_minor, Some(400));
+    let mut over = upi_health();
+    over.allowance_reporting_enabled = true;
+    over.allowance_cap_minor = Some(10);
+    over.allowance_remaining_minor = Some(11);
+    assert!(
+        store
+            .ingest_wallet_health(&operator_identity(), "op-a", vec![over])
+            .is_err()
     );
 }
 
@@ -159,7 +169,7 @@ fn unnamed_admin_is_fenced_off_wallet_writes() {
 fn secret_shaped_fields_are_rejected_on_the_wire() {
     // deny_unknown_fields: a payload carrying key material has no
     // representation in the mirror and fails to deserialize.
-    let forged_health = "{\"walletId\":\"w1\",\"railOrChain\":\"base\",\"identifier\":\"0x1111111111111111111111111111111111111111\",\"currency\":\"USDC\",\"status\":\"active\",\"verificationLabel\":\"attested\",\"balanceReportingEnabled\":false,\"privateKey\":\"deadbeef\"}";
+    let forged_health = "{\"walletId\":\"w1\",\"railOrChain\":\"base\",\"identifier\":\"0x1111111111111111111111111111111111111111\",\"currency\":\"USDC\",\"status\":\"active\",\"verificationLabel\":\"attested\",\"allowanceReportingEnabled\":false,\"privateKey\":\"deadbeef\"}";
     assert!(serde_json::from_str::<WalletHealthReport>(forged_health).is_err());
     let forged_policy =
         "{\"walletId\":\"w1\",\"limitMinor\":1,\"paused\":false,\"epoch\":1,\"seedPhrase\":\"x\"}";
@@ -244,15 +254,30 @@ fn merchant_scope_wallets_are_keyed_and_managed_per_merchant() {
 }
 
 #[test]
-fn merchant_wallets_never_report_a_balance() {
+fn merchant_wallet_allowance_amounts_follow_the_same_reporting_rule() {
     let mut store = Store::default();
+    // Merchant-scope wallets carry allowance amounts only under
+    // the same operator-enabled reporting rule as any wallet.
     let mut bad = upi_health();
     bad.merchant_id = Some("merchant-a".into());
-    bad.balance_reporting_enabled = true;
-    bad.balance_minor = Some(999);
+    bad.allowance_remaining_minor = Some(999);
     assert!(
         store
             .ingest_wallet_health(&operator_identity(), "op-a", vec![bad])
             .is_err()
+    );
+    let mut ok = upi_health();
+    ok.merchant_id = Some("merchant-a".into());
+    ok.allowance_reporting_enabled = true;
+    ok.allowance_cap_minor = Some(2_000);
+    ok.allowance_remaining_minor = Some(999);
+    store
+        .ingest_wallet_health(&operator_identity(), "op-a", vec![ok])
+        .expect("ingest merchant allowance");
+    assert_eq!(
+        store.wallet_mirror["op-a/merchant-a/upi-main"]
+            .health
+            .allowance_remaining_minor,
+        Some(999)
     );
 }
