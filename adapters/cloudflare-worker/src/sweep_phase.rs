@@ -20,7 +20,7 @@ use sweeproute_sweep::{
     BatchStatus, CLAIM_CONFIRMED_SQL, CONFIRM_BATCH_SQL, CONFIRM_INVOICES_SQL, CREATE_BATCH_SQL,
     ClaimedInvoice, RELEASE_INVOICES_SQL, REVERT_BATCH_SQL, ReceiptOutcome, ReceiptSource, Relayer,
     RelayerOutcome, RelayerRequest, SweepBatchRecord, SweepCycleConfig, SweepStore,
-    classify_relayer_http, run_sweep_cycle,
+    classify_relayer_http, new_batch_id, run_sweep_cycle,
 };
 
 /// Permanent explicit outbound identity (C22.E4): edge bot filters have
@@ -185,10 +185,15 @@ impl SweepStore for D1SweepStore<'_> {
         chain_id: u64,
         now_unix: u64,
     ) -> std::result::Result<SweepBatchRecord, String> {
+        let batch_id = new_batch_id();
         let res = self
             .db
             .prepare(CREATE_BATCH_SQL)
-            .bind(&[(chain_id as f64).into(), (now_unix as f64).into()])
+            .bind(&[
+                batch_id.into(),
+                (chain_id as f64).into(),
+                (now_unix as f64).into(),
+            ])
             .map_err(d1_err)?
             .all()
             .await
