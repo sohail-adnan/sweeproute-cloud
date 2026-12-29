@@ -12,7 +12,7 @@ description = "Shadow Cloudflare Worker adapter for the clean SweepRoute cloud c
 [workspace]
 
 [features]
-default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway", "mod-policy"]
+default = ["mod-operators", "mod-keys", "mod-signed-config", "mod-heartbeat", "mod-deployments", "mod-fee-policy", "mod-admin-ui", "mod-gateway", "mod-policy", "mod-search"]
 mod-operators = ["sweeproute-cloud-shadow/mod-operators"]
 mod-keys = ["sweeproute-cloud-shadow/mod-keys"]
 mod-signed-config = ["sweeproute-cloud-shadow/mod-signed-config"]
@@ -21,8 +21,10 @@ mod-deployments = ["sweeproute-cloud-shadow/mod-deployments"]
 mod-fee-policy = ["sweeproute-cloud-shadow/mod-fee-policy"]
 mod-admin-ui = ["sweeproute-cloud-shadow/mod-admin-ui"]
 mod-gateway = ["sweeproute-cloud-shadow/mod-gateway"]
-# Admin audit search (packet 6). NOT in default: the route
-# lands default-off until deployed proof, like mod-policy.
+# Admin audit search (packet 6). In default since the cleanup
+# train of 2026-12-29: the route lands default-on and the
+# deployed shadow must answer it admin-only (401/403 without a
+# valid admin token, never 404), like mod-policy before it.
 mod-search = ["sweeproute-cloud-shadow/mod-search"]
 # Casbin authorization engine (packet 2). NOT in default: the
 # request path uses it only when compiled in, and compiling it in
