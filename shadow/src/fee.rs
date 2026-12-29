@@ -347,7 +347,10 @@ pub struct LockedFee {
 }
 
 pub fn lock_fee(deposit_id: &str, resolved: ResolvedFee) -> LockedFee {
-    let canonical = serde_json::to_vec(&resolved).unwrap_or_default();
+    // RFC 8785 canonical JSON: the hashed bytes are a defined
+    // canonical form, never whatever field order the struct
+    // happens to serialize in today.
+    let canonical = serde_json_canonicalizer::to_vec(&resolved).unwrap_or_default();
     LockedFee {
         deposit_id: deposit_id.to_string(),
         resolved,
