@@ -14,6 +14,7 @@ Proves at runtime that:
 import pathlib
 import re
 import sqlite3
+import uuid
 import sys
 import tempfile
 
@@ -387,7 +388,9 @@ def main() -> int:
     )
 
     def new_batch():
-        cur = ex(create_sql, 84532, 1700000000)
+        # CREATE_BATCH_SQL params are now ?1 batch id (generated in
+        # Rust by the uuid crate, row 38), ?2 chain_id, ?3 now_unix.
+        cur = ex(create_sql, "sweep-" + uuid.uuid4().hex, 84532, 1700000000)
         row = cur.fetchone()
         key = conn.execute(
             "SELECT idempotency_key FROM sweep_batches WHERE id = ?", (row[0],)
