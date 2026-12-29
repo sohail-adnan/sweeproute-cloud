@@ -740,6 +740,7 @@ pub mod module_registry;
 pub mod reconciliation;
 #[cfg(feature = "mod-search")]
 pub mod search;
+pub mod security_headers;
 
 #[cfg(test)]
 mod tests;
