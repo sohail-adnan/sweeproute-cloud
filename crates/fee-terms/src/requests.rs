@@ -179,35 +179,55 @@ fn extract_backticked(s: &str) -> Option<&str> {
     rest.get(..end)
 }
 
-fn sanitize_serde_data_error(raw: &str) -> (String, String) {
-    if let Some(rest) = raw.strip_prefix("missing field `") {
-        if let Some(field) = rest.split('`').next() {
-            return (field.to_string(), "missing required field".to_string());
+/// Map a path-tracked deserialization error to the sanitized
+/// `(field, reason)` pair the API returns (hand-rolled list
+/// row 7). The field comes from `serde_path_to_error`'s real
+/// path — the old code cut field names out of serde's English
+/// error text and guessed the field for type errors by probing
+/// the raw JSON value. Two narrow exceptions remain, because
+/// serde exposes the name nowhere else: for a missing or
+/// unknown field, serde reports the *parent* path and puts the
+/// field name only in its message, so the name is read from
+/// the message's backticked span. Reasons never leak Rust type
+/// names or parser positions.
+fn map_deserialize_error<E: std::fmt::Display>(
+    err: serde_path_to_error::Error<E>,
+) -> (String, String) {
+    let raw = err.inner().to_string();
+    if let Some(rest) = raw
+        .strip_prefix("missing field ")
+        .or_else(|| raw.strip_prefix("unknown field "))
+    {
+        let reason = if raw.starts_with("missing field") {
+            "missing required field"
+        } else {
+            "unknown field"
+        };
+        if let Some(field) = extract_backticked(rest) {
+            return (field.to_string(), reason.to_string());
         }
     }
-    if let Some(rest) = raw.strip_prefix("unknown field `") {
-        if let Some(field) = rest.split('`').next() {
-            return (field.to_string(), "unknown field".to_string());
-        }
-    }
-    // `serde_json::from_value` prefixes nested field errors or type errors;
-    // avoid leaking Rust type names or line/column info.
-    if raw.contains("missing field `") {
-        if let Some(idx) = raw.find("missing field `") {
-            if let Some(field) = extract_backticked(&raw[idx..]) {
-                return (field.to_string(), "missing required field".to_string());
-            }
-        }
-    }
-    if raw.contains("unknown field `") {
-        if let Some(idx) = raw.find("unknown field `") {
-            if let Some(field) = extract_backticked(&raw[idx..]) {
-                return (field.to_string(), "unknown field".to_string());
-            }
-        }
-    }
+    let path = err.path().to_string();
+    let field = path
+        .split(['.', '['])
+        .next()
+        .filter(|f| !f.is_empty())
+        .unwrap_or("body")
+        .to_string();
     let reason = if raw.contains("invalid type") {
-        "invalid field type"
+        if [
+            "expected u64",
+            "expected u32",
+            "expected u128",
+            "expected i64",
+        ]
+        .iter()
+        .any(|expected| raw.contains(expected))
+        {
+            "expected unsigned integer"
+        } else {
+            "invalid field type"
+        }
     } else if raw.contains("invalid value") {
         "invalid field value"
     } else if raw.contains("invalid length") {
@@ -215,29 +235,7 @@ fn sanitize_serde_data_error(raw: &str) -> (String, String) {
     } else {
         "invalid request payload"
     };
-    ("body".to_string(), reason.to_string())
-}
-
-/// Infer the offending top-level field for type/range mismatches using the
-/// raw JSON object when `serde_json::from_value` fails without a field path.
-fn refine_field_from_value(err: &serde_json::Error, value: &serde_json::Value) -> (String, String) {
-    let raw = err.to_string();
-    let (field, reason) = sanitize_serde_data_error(&raw);
-    if field != "body" {
-        return (field, reason);
-    }
-    if let Some(obj) = value.as_object() {
-        // Common numeric/string type mismatches on top-level keys.
-        if let Some(v) = obj.get("chainId") {
-            if !v.is_u64() {
-                return (
-                    "chainId".to_string(),
-                    "expected unsigned integer".to_string(),
-                );
-            }
-        }
-    }
-    (field, reason)
+    (field, reason.to_string())
 }
 
 /// Parse and validate a JSON request body into `T`, returning sanitized
@@ -253,8 +251,8 @@ pub fn parse_json_body<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, JsonBodyE
             "expected JSON object",
         ));
     }
-    serde_json::from_value::<T>(value.clone()).map_err(|err| {
-        let (field, reason) = refine_field_from_value(&err, &value);
+    serde_path_to_error::deserialize(value).map_err(|err| {
+        let (field, reason) = map_deserialize_error(err);
         JsonBodyError::single("validation failed", field, reason)
     })
 }
