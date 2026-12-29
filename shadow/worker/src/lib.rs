@@ -187,6 +187,26 @@ pub fn bearer_token(header: Option<&str>) -> Option<&str> {
 }
 
 /// Stored operator key row joined with its operator status.
+/// Typed row for the single-column reads that used to
+/// deserialize into a loose `serde_json::Value` and pull fields
+/// out by string key (hand-rolled list row 9).
+#[derive(Debug, Clone, Deserialize)]
+pub struct IdRow {
+    pub id: String,
+}
+
+/// Typed epoch row (row 9).
+#[derive(Debug, Clone, Deserialize)]
+pub struct EpochRow {
+    pub epoch: u64,
+}
+
+/// Typed operator-id row (row 9).
+#[derive(Debug, Clone, Deserialize)]
+pub struct OperatorIdRow {
+    pub operator_id: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct KeyRow {
     pub operator_id: String,
@@ -458,7 +478,21 @@ async fn check_operator(req: &Request, env: &Env) -> ApiResult<Identity> {
 }
 
 pub(crate) fn parse_body<T: for<'de> Deserialize<'de>>(body: &str) -> ApiResult<T> {
-    serde_json::from_str(body).map_err(|_| err(400, "invalid request body"))
+    // One parser rule for both workers (hand-rolled list row 10):
+    // the live worker's parse_json_body approach — path-tracked
+    // deserialization via serde_path_to_error — so a schema error
+    // names the field instead of one flat message for everything.
+    // A syntax error keeps the flat message.
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| err(400, "invalid request body"))?;
+    serde_path_to_error::deserialize(value).map_err(|e| {
+        let path = e.path().to_string();
+        if path.is_empty() {
+            err(400, "invalid request body")
+        } else {
+            err(400, &format!("invalid request body at {path}"))
+        }
+    })
 }
 
 async fn dispatch(
