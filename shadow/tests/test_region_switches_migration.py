@@ -85,6 +85,68 @@ def list_switches(conn: sqlite3.Connection, operator_id: str) -> list[tuple[str,
     ).fetchall()
 
 
+def publish_config(
+    conn: sqlite3.Connection,
+    operator_id: str,
+    epoch: int,
+    config_switches: dict[str, bool],
+    actor: str = "admin-1",
+    expires_at: int = 1_800_000_000,
+    grace_secs: int = 86_400,
+) -> None:
+    """Simulate shadow/worker/src/handlers.rs publish_signed_config."""
+    stored = {region: bool(enabled) for region, enabled in list_switches(conn, operator_id)}
+    if stored != config_switches:
+        raise ValueError(
+            "region switch mismatch: config region switches do not match "
+            "the stored region switches for this operator"
+        )
+    with conn:
+        conn.execute(
+            "INSERT INTO signed_config_versions "
+            "(operator_id, epoch, config_json, signature_hex) "
+            "VALUES (?, ?, ?, ?)",
+            (operator_id, epoch, f'{{"epoch":{epoch}}}', "0xdeadbeef"),
+        )
+        conn.execute(
+            "INSERT INTO licence_state "
+            "(operator_id, epoch, expires_at, grace_secs, revoked_at, "
+            "revocation_mode, revocation_grace_days, revocation_effective_at) "
+            "VALUES (?, ?, ?, ?, NULL, 'immediate', 0, 0) "
+            "ON CONFLICT (operator_id) DO UPDATE SET "
+            "epoch = excluded.epoch, expires_at = excluded.expires_at, "
+            "grace_secs = excluded.grace_secs, revoked_at = excluded.revoked_at, "
+            "revocation_mode = excluded.revocation_mode, "
+            "revocation_grace_days = excluded.revocation_grace_days, "
+            "revocation_effective_at = excluded.revocation_effective_at",
+            (operator_id, epoch, expires_at, grace_secs),
+        )
+        conn.execute(
+            "INSERT INTO fee_policy_audit_log (actor, action, detail) VALUES (?, ?, ?)",
+            (actor, "signed-config.publish", f"operator {operator_id} epoch {epoch}"),
+        )
+
+
+def snapshot_publish_tables(
+    conn: sqlite3.Connection,
+) -> dict[str, list[tuple[object, ...]]]:
+    return {
+        "signed_config_versions": conn.execute(
+            "SELECT operator_id, epoch, config_json, signature_hex "
+            "FROM signed_config_versions ORDER BY operator_id, epoch"
+        ).fetchall(),
+        "licence_state": conn.execute(
+            "SELECT operator_id, epoch, expires_at, grace_secs, revoked_at, "
+            "revocation_mode, revocation_grace_days, revocation_effective_at "
+            "FROM licence_state ORDER BY operator_id"
+        ).fetchall(),
+        "fee_policy_audit_log": conn.execute(
+            "SELECT seq, actor, action, detail "
+            "FROM fee_policy_audit_log ORDER BY seq"
+        ).fetchall(),
+    }
+
+
 class RegionSwitchesMigrationTest(unittest.TestCase):
     def test_per_operator_isolation_and_clear_to_undecided(self) -> None:
         conn = open_migrated_db()
@@ -131,6 +193,35 @@ class RegionSwitchesMigrationTest(unittest.TestCase):
                 "(operator_id, region, enabled, updated_by, updated_at) "
                 "VALUES ('op-missing', 'upi', 1, 'admin-1', 1700000000)"
             )
+
+    def test_refused_publish_leaves_config_licence_and_audit_untouched(self) -> None:
+        conn = open_migrated_db()
+        set_switch(conn, "op-a", "upi", True)
+        # Baseline valid publish so all three tables are populated before refusal.
+        publish_config(conn, "op-a", epoch=1, config_switches={"upi": True})
+
+        before = snapshot_publish_tables(conn)
+        self.assertEqual(len(before["signed_config_versions"]), 1)
+        self.assertEqual(len(before["licence_state"]), 1)
+        self.assertEqual(len(before["fee_policy_audit_log"]), 2)
+
+        # Value mismatch for op-a must be refused before any publish writes.
+        with self.assertRaises(ValueError):
+            publish_config(conn, "op-a", epoch=2, config_switches={"upi": False})
+
+        after_value_mismatch = snapshot_publish_tables(conn)
+        for table in ("signed_config_versions", "licence_state", "fee_policy_audit_log"):
+            self.assertEqual(len(after_value_mismatch[table]), len(before[table]))
+            self.assertEqual(after_value_mismatch[table], before[table])
+
+        # Unstored switch in config for op-b (no switches stored) must also be refused.
+        with self.assertRaises(ValueError):
+            publish_config(conn, "op-b", epoch=1, config_switches={"upi": True})
+
+        after_unstored_mismatch = snapshot_publish_tables(conn)
+        for table in ("signed_config_versions", "licence_state", "fee_policy_audit_log"):
+            self.assertEqual(len(after_unstored_mismatch[table]), len(before[table]))
+            self.assertEqual(after_unstored_mismatch[table], before[table])
 
 
 if __name__ == "__main__":
