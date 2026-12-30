@@ -1,5 +1,19 @@
 use super::*;
 
+/// The shared-core pin, read from its single home: the
+/// workspace root Cargo.toml. (The shadow crate used to
+/// carry a hand-copied SHARED_CORE_REV constant; the
+/// 2026-12-30 dedup pass deleted it — tests derive the
+/// expected rev from the home instead.)
+fn root_core_pin() -> String {
+    let root = include_str!("../../Cargo.toml");
+    let start = root.find("sweeproute-shared-core").expect("root pin line");
+    let rest = &root[start..];
+    let marker = "rev = \"";
+    let from = rest.find(marker).expect("rev marker") + marker.len();
+    rest[from..from + 40].to_string()
+}
+
 fn operator(id: &str) -> Operator {
     Operator {
         id: id.into(),
@@ -120,9 +134,10 @@ fn test_c25_shadow_has_no_merchant_surface_or_credential_columns() {
         assert!(!schema.contains(forbidden), "schema contains {forbidden}");
     }
     assert!(schema.contains("key_hash"));
-    // Same shared-core pin as live cloud and node.
+    // Same shared-core pin as the workspace root: the shadow
+    // manifest must carry the rev recorded in the single home.
     let cargo = include_str!("../Cargo.toml");
-    assert!(cargo.contains(SHARED_CORE_REV));
+    assert!(cargo.contains(&root_core_pin()));
 }
 
 #[test]
@@ -761,7 +776,7 @@ fn test_c27_native_libraries_only_and_measured() {
             );
         }
     }
-    assert!(cargo.contains(SHARED_CORE_REV));
+    assert!(cargo.contains(&root_core_pin()));
 }
 
 #[test]
