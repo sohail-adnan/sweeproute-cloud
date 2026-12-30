@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SweepRoute testnet gas-only relayer. Stdlib only, no dependencies.
+"""SweepRoute testnet gas-only relayer.
 
 Fail-closed rules (docs/RELAYER-TESTNET.md, cloud PR #73):
 - Bearer RELAYER_AUTH_TOKEN mandatory, constant-time compare.
@@ -35,6 +35,11 @@ import threading
 import time
 import urllib.request
 
+from eth_account import Account
+from eth_keys import keys
+from eth_utils import keccak, to_checksum_address
+import rlp as _rlp
+
 CHAIN_ID = 84532
 BASE_SEPOLIA_CHAIN_ID = 84532
 BSC_TESTNET_CHAIN_ID = 97
@@ -51,113 +56,51 @@ USER_AGENT = "sweeproute-relayer/1.0"
 class TxSuperseded(Exception):
     """Nonce consumed by another tx; this raw tx can never mine."""
 
-# --- Keccak-256 (pure python; hashlib.sha3_256 is NIST SHA-3, not Keccak) ---
-_RC = [0x0000000000000001,0x0000000000008082,0x800000000000808A,0x8000000080008000,
-0x000000000000808B,0x0000000080000001,0x8000000080008081,0x8000000000008009,
-0x000000000000008A,0x0000000000000088,0x0000000080008009,0x000000008000000A,
-0x000000008000808B,0x800000000000008B,0x8000000000008089,0x8000000000008003,
-0x8000000000008002,0x8000000000000080,0x000000000000800A,0x800000008000000A,
-0x8000000080008081,0x8000000000008080,0x0000000080000001,0x8000000080008008]
-_R = [[0,36,3,41,18],[1,44,10,45,2],[62,6,43,15,61],[28,55,25,21,56],[27,20,39,8,14]]
-_M = (1 << 64) - 1
-def _rol(x, n): return ((x << n) | (x >> (64 - n))) & _M if n else x
-def _keccak_f(a):
-    for rc in _RC:
-        c = [a[x] ^ a[x+5] ^ a[x+10] ^ a[x+15] ^ a[x+20] for x in range(5)]
-        d = [c[(x-1) % 5] ^ _rol(c[(x+1) % 5], 1) for x in range(5)]
-        for x in range(5):
-            for y in range(5): a[x+5*y] ^= d[x]
-        b = [0]*25
-        for x in range(5):
-            for y in range(5): b[y + 5*((2*x+3*y) % 5)] = _rol(a[x+5*y], _R[x][y])
-        for x in range(5):
-            for y in range(5):
-                a[x+5*y] = b[x+5*y] ^ ((~b[(x+1) % 5 + 5*y]) & b[(x+2) % 5 + 5*y])
-        a[0] ^= rc
 def keccak256(data: bytes) -> bytes:
-    rate = 136
-    a = [0]*25
-    padded = bytearray(data); padded.append(0x01)
-    while len(padded) % rate != rate - 1: padded.append(0)
-    padded.append(0x80)
-    for off in range(0, len(padded), rate):
-        blk = padded[off:off+rate]
-        for i in range(rate // 8):
-            a[i] ^= int.from_bytes(blk[i*8:(i+1)*8], "little")
-        _keccak_f(a)
-    return b"".join(a[i].to_bytes(8, "little") for i in range(4))
+    return keccak(data)
 
-# --- secp256k1 ECDSA, RFC 6979 deterministic k, low-s ---
-_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
-_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
-_G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
-      0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
-def _add(p, q):
-    if p is None: return q
-    if q is None: return p
-    if p[0] == q[0] and (p[1] + q[1]) % _P == 0: return None
-    lam = ((3*p[0]*p[0]) * pow(2*p[1], -1, _P) if p == q
-           else (q[1]-p[1]) * pow(q[0]-p[0], -1, _P)) % _P
-    x = (lam*lam - p[0] - q[0]) % _P
-    return (x, (lam*(p[0]-x) - p[1]) % _P)
-def _mul(k, p=_G):
-    r = None
-    while k:
-        if k & 1: r = _add(r, p)
-        p = _add(p, p); k >>= 1
-    return r
+
 def sign_hash(priv: int, digest: bytes):
-    z = int.from_bytes(digest, "big")
-    bx = priv.to_bytes(32, "big") + (z % _N).to_bytes(32, "big")
-    v, k = b"\x01"*32, b"\x00"*32
-    k = hmac.new(k, v + b"\x00" + bx, hashlib.sha256).digest()
-    v = hmac.new(k, v, hashlib.sha256).digest()
-    k = hmac.new(k, v + b"\x01" + bx, hashlib.sha256).digest()
-    v = hmac.new(k, v, hashlib.sha256).digest()
-    while True:
-        v = hmac.new(k, v, hashlib.sha256).digest()
-        cand = int.from_bytes(v, "big")
-        if 1 <= cand < _N:
-            rx, ry = _mul(cand)
-            r = rx % _N
-            if r:
-                s = (pow(cand, -1, _N) * (z + r*priv)) % _N
-                if s:
-                    rec = (ry & 1) | (2 if rx >= _N else 0)
-                    if s > _N // 2: s, rec = _N - s, rec ^ 1
-                    return rec, r, s
-        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
-        v = hmac.new(k, v, hashlib.sha256).digest()
+    sig = keys.PrivateKey(priv.to_bytes(32, "big")).sign_msg_hash(digest)
+    return sig.v, sig.r, sig.s
+
 
 def rlp(x) -> bytes:
-    if isinstance(x, int):
-        return rlp(b"" if x == 0 else x.to_bytes((x.bit_length()+7)//8, "big"))
-    if isinstance(x, bytes):
-        if len(x) == 1 and x[0] < 0x80: return x
-        if len(x) <= 55: return bytes([0x80+len(x)]) + x
-        lb = len(x).to_bytes((len(x).bit_length()+7)//8, "big")
-        return bytes([0xB7+len(lb)]) + lb + x
-    payload = b"".join(rlp(i) for i in x)
-    if len(payload) <= 55: return bytes([0xC0+len(payload)]) + payload
-    lb = len(payload).to_bytes((len(payload).bit_length()+7)//8, "big")
-    return bytes([0xF7+len(lb)]) + lb + payload
+    return _rlp.encode(x)
+
 
 def build_signed_tx(priv, nonce, max_prio, max_fee, gas, to, data: bytes, chain_id: int = CHAIN_ID):
-    fields = [chain_id, nonce, max_prio, max_fee, gas,
-              bytes.fromhex(to[2:]), 0, data, []]
-    digest = keccak256(b"\x02" + rlp(fields))
-    y_parity, r, s = sign_hash(priv, digest)
-    raw = b"\x02" + rlp(fields + [y_parity, r, s])
-    return raw, "0x" + keccak256(raw).hex()
+    signed = Account.sign_transaction(
+        {
+            "type": 2,
+            "chainId": chain_id,
+            "nonce": nonce,
+            "maxPriorityFeePerGas": max_prio,
+            "maxFeePerGas": max_fee,
+            "gas": gas,
+            "to": to_checksum_address(to),
+            "value": 0,
+            "data": data,
+        },
+        priv.to_bytes(32, "big"),
+    )
+    return bytes(signed.raw_transaction), "0x" + signed.hash.hex()
+
 
 def build_signed_legacy_tx(priv, nonce, gas_price, gas, to, data: bytes, chain_id: int):
-    to_bytes = bytes.fromhex(to[2:])
-    signing_fields = [nonce, gas_price, gas, to_bytes, 0, data, chain_id, 0, 0]
-    digest = keccak256(rlp(signing_fields))
-    rec, r, s = sign_hash(priv, digest)
-    v = chain_id * 2 + 35 + (rec & 1)
-    raw = rlp([nonce, gas_price, gas, to_bytes, 0, data, v, r, s])
-    return raw, "0x" + keccak256(raw).hex()
+    signed = Account.sign_transaction(
+        {
+            "chainId": chain_id,
+            "nonce": nonce,
+            "gasPrice": gas_price,
+            "gas": gas,
+            "to": to_checksum_address(to),
+            "value": 0,
+            "data": data,
+        },
+        priv.to_bytes(32, "big"),
+    )
+    return bytes(signed.raw_transaction), "0x" + signed.hash.hex()
 
 # --- config / store ---
 def env(name):
@@ -198,10 +141,12 @@ class Relayer:
         self.token = env("RELAYER_AUTH_TOKEN")
         if len(self.token) < 32: raise SystemExit("FATAL: RELAYER_AUTH_TOKEN too short")
         key = env("RELAYER_PRIVATE_KEY").lower().removeprefix("0x")
-        self.priv = int(key, 16)
-        if not (1 <= self.priv < _N): raise SystemExit("FATAL: bad relayer key")
-        pub = _mul(self.priv)
-        self.address = "0x" + keccak256(pub[0].to_bytes(32,"big") + pub[1].to_bytes(32,"big"))[-20:].hex()
+        try:
+            self.priv = int(key, 16)
+            acct = Account.from_key(self.priv.to_bytes(32, "big"))
+        except Exception:
+            raise SystemExit("FATAL: bad relayer key")
+        self.address = acct.address.lower()
         db_path = os.environ.get("RELAYER_DB", "/data/relayer.db")
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         self.db = sqlite3.connect(db_path, check_same_thread=False)
