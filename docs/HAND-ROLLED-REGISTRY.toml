@@ -1,0 +1,220 @@
+# SweepRoute Cloud — Hand-Rolled & Rejected Library Registry
+#
+# Rule this registry serves:
+#   New hand-rolled code in a domain a carried library covers must add its
+#   registry entry with its reason in the same pull request.
+#
+# What is mechanically checked vs. review discipline:
+#   `scripts/check_hand_rolled_registry.py` (CI `ci_hand_rolled_registry_probe`)
+#   mechanically enforces the registry's truth:
+#     1. This file parses and every entry has an id, kind, location, library
+#        considered, and non-empty reason.
+#     2. Every entry's named code location still exists in the repository.
+#     3. No library marked `kind = "rejection"` appears as a dependency in any
+#        `Cargo.toml` or requirements file in this repository.
+#   Entries marked `kind = "platform_exclusion"` are recorded platform facts
+#   (for example, Cloudflare Workers / wasm32 exclusions or dev-only waivers),
+#   not dependency bans.
+#   The same-pull-request rule for new hand-rolled code is review discipline:
+#   the check cannot detect unrecorded hand-rolled code on its own, and this
+#   header states that limit honestly.
+#
+# Seeded from:
+#   - P12 Library Coverage Audit (`COVERAGE.md`, sweeproute-cloud @ 947d377)
+#   - `CONTRACTS.md` (C12, C13, C14, C21, C23, C27) and `docs/CLOUD-STANDARD-RECORD.md`
+
+# =============================================================================
+# Justified Hand-Rolled Remainders (P12 audit KEEP WITH REASON, items #7-#19)
+# =============================================================================
+
+[[entries]]
+id = "hr-07-secret-util-signature-parser"
+kind = "hand_rolled"
+location = "crates/core/src/secret_util.rs:52-90"
+library = "sweeproute-shared-core"
+reason = "Domain wire-header anti-malleability parser for X-SweepRoute-Signature (t=<ts>,v1=<hex>: no duplicate fields, canonical decimal timestamp, lowercase 64-hex); HMAC and ct_eq delegate to sweeproute-shared-core (CONTRACTS.md C14, P12 #7)."
+source = "P12 COVERAGE.md #7; CONTRACTS.md C14"
+
+[[entries]]
+id = "hr-08-invoice-idempotency-framing"
+kind = "hand_rolled"
+location = "crates/core/src/invoice_idempotency.rs:16-25"
+library = "sha2"
+reason = "Domain canonical 8-byte big-endian length-prefixed framing rule (framed_bytes) before hashing/HMACing; hashing and HMAC use sha2, hmac, and hex (P12 #8)."
+source = "P12 COVERAGE.md #8"
+
+[[entries]]
+id = "hr-09-cors-allowlist"
+kind = "hand_rolled"
+location = "crates/core/src/cors.rs:34-200"
+library = "url"
+reason = "Strict fail-closed ALLOWED_ORIGIN allowlist parsing and CORS preflight/response header decisions; origin normalization uses url::Url::parse, while axum/tower-http are excluded on Cloudflare Workers (CONTRACTS.md C13.E2/C23.E1, P12 #9)."
+source = "P12 COVERAGE.md #9; docs/CLOUD-STANDARD-RECORD.md"
+
+[[entries]]
+id = "hr-10-payment-plane-hex"
+kind = "hand_rolled"
+location = "crates/core/src/payment_plane.rs:77-189"
+library = "primitive-types"
+reason = "Parses RPC hex quantities (u64/u128), H160 addresses, topic padding, and ERC-20 Transfer log fields using primitive-types, hex, and sweeproute-shared-core; alloy carries an explicit WASM waiver (docs/CLOUD-STANDARD-RECORD.md, P12 #10)."
+source = "P12 COVERAGE.md #10; docs/CLOUD-STANDARD-RECORD.md"
+
+[[entries]]
+id = "hr-11-edge-bearer-and-env-flag"
+kind = "hand_rolled"
+location = "crates/edge/src/lib.rs:17-36"
+library = "worker"
+reason = "Extracts Authorization: Bearer <token> headers and evaluates fail-closed boolean env flags (parse_bearer, env_flag_allows); worker 0.10 has no typed bearer extractor, axum/tower are excluded on Workers, and env flag semantics are a domain fail-closed rule (P12 #11)."
+source = "P12 COVERAGE.md #11; CONTRACTS.md C23.E1"
+
+[[entries]]
+id = "hr-12-edge-keyset-pagination"
+kind = "hand_rolled"
+location = "crates/edge/src/lib.rs:55-96"
+library = "url"
+reason = "Parses limit/cursor query parameters with url::form_urlencoded::parse and builds limit + 1 keyset pages (page_params, make_page); no standard WASM library covers the limit + 1 keyset pagination wrapper (P12 #12)."
+source = "P12 COVERAGE.md #12"
+
+[[entries]]
+id = "hr-13-fee-terms-serde-field-errors"
+kind = "hand_rolled"
+location = "crates/fee-terms/src/requests.rs:182-255"
+library = "serde_path_to_error"
+reason = "Maps serde missing/unknown/type errors to sanitized 400 fieldErrors without leaking Rust types; uses serde_path_to_error with narrow string inspection for a documented serde limitation on missing/unknown field names (CONTRACTS.md C21, P12 #13)."
+source = "P12 COVERAGE.md #13; CONTRACTS.md C21"
+
+[[entries]]
+id = "hr-14-fee-terms-volume-tiers"
+kind = "hand_rolled"
+location = "crates/fee-terms/src/volume.rs:19-105"
+library = "sweeproute-shared-core"
+reason = "10-tier daily settled-volume pricing table and volume_tier_policy; CONTRACTS.md C12.F1 records that sweeproute-core has no fee-terms resolution or volume-tier API at the pinned rev (P12 #14)."
+source = "P12 COVERAGE.md #14; CONTRACTS.md C12.F1"
+
+[[entries]]
+id = "hr-15-worker-jsonrpc-envelopes"
+kind = "hand_rolled"
+location = "adapters/cloudflare-worker/src/rpc.rs:9-198"
+library = "jsonrpsee"
+reason = "Parses JSON-RPC 2.0 envelopes, eth_getLogs entries, and strict 0x hex quantities over worker::Fetch; alloy is WASM-waived and jsonrpsee is not wasm32-safe (adapters/cloudflare-worker/src/rpc.rs:2-5, P12 #15)."
+source = "P12 COVERAGE.md #15; adapters/cloudflare-worker/src/rpc.rs"
+
+[[entries]]
+id = "hr-16-webhook-outbox-backoff"
+kind = "hand_rolled"
+location = "adapters/cloudflare-worker/src/webhook_outbox.rs:132-136"
+library = "backoff"
+reason = "Computes capped exponential backoff delay (60s * 2^attempt, max 1 day) for D1-scheduled webhook retries; stateless Cloudflare Worker cron retries persisted in D1 cannot use in-memory async retry loops like backoff or tokio-retry (P12 #16)."
+source = "P12 COVERAGE.md #16"
+
+[[entries]]
+id = "hr-17-watcher-immediate-retry"
+kind = "hand_rolled"
+location = "adapters/cloudflare-worker/src/watcher.rs:368-374"
+library = "backoff"
+reason = "Performs one immediate bounded retry on transient eth_getLogs RPC errors around worker::Fetch in WASM; a retry crate adds unnecessary bundle weight for one match (P12 #17)."
+source = "P12 COVERAGE.md #17"
+
+[[entries]]
+id = "hr-18-shadow-weekly-fee-tiers"
+kind = "hand_rolled"
+location = "shadow/src/fee.rs:53-167"
+library = "sweeproute-core"
+reason = "Defines and validates the editable 10-tier weekly settled-volume fee schedule (WEEKLY_TIERS, validate_weekly_tiers) bounded by sweeproute-core caps (CONTRACTS.md C27, P12 #18)."
+source = "P12 COVERAGE.md #18; CONTRACTS.md C27"
+
+[[entries]]
+id = "hr-19-shadow-fts5-match-phrase"
+kind = "hand_rolled"
+location = "shadow/src/search.rs:35-48"
+library = "tantivy"
+reason = "Escapes and double-quotes admin search queries for SQLite FTS5 MATCH (fts_match_phrase); tantivy was rejected because mmap/filesystem deps fail on wasm32-unknown-unknown (shadow/src/search.rs:5-9, P12 #19)."
+source = "P12 COVERAGE.md #19; shadow/src/search.rs"
+
+# =============================================================================
+# Recorded Platform Exclusions / Waivers (platform facts, not dependency bans)
+# =============================================================================
+
+[[entries]]
+id = "pe-axum"
+kind = "platform_exclusion"
+location = "CONTRACTS.md:616"
+library = "axum"
+reason = "Platform exclusion: axum does not run on Cloudflare Workers; cloud is Worker-only via adapters/cloudflare-worker (CONTRACTS.md C23.E1)."
+source = "CONTRACTS.md C23.E1"
+
+[[entries]]
+id = "pe-tower-http"
+kind = "platform_exclusion"
+location = "CONTRACTS.md:616"
+library = "tower-http"
+reason = "Platform exclusion: tower-http does not run on Cloudflare Workers; cloud is Worker-only and CORS/headers live in crates/core (CONTRACTS.md C23.E1, P12 #9)."
+source = "CONTRACTS.md C23.E1; P12 COVERAGE.md #9"
+
+[[entries]]
+id = "pe-alloy"
+kind = "platform_exclusion"
+location = "docs/CLOUD-STANDARD-RECORD.md:67"
+library = "alloy"
+reason = "WASM waiver: cloud EVM primitives come from sweeproute-shared-core (tiny-keccak + hand-packed ABI, golden-vector proven); alloy is not pulled into the Worker WASM bundle (docs/CLOUD-STANDARD-RECORD.md)."
+source = "docs/CLOUD-STANDARD-RECORD.md"
+
+[[entries]]
+id = "pe-jsonrpsee"
+kind = "platform_exclusion"
+location = "adapters/cloudflare-worker/src/rpc.rs:2-5"
+library = "jsonrpsee"
+reason = "Platform exclusion: jsonrpsee is not wasm32-safe for the Cloudflare Worker target; typed JSON-RPC structs over worker::Fetch are used instead."
+source = "adapters/cloudflare-worker/src/rpc.rs; P12 COVERAGE.md #15"
+
+[[entries]]
+id = "pe-tokio"
+kind = "platform_exclusion"
+location = "docs/CLOUD-STANDARD-RECORD.md:68"
+library = "tokio"
+reason = "Platform waiver: Worker uses the Cloudflare Workers runtime; tokio is permitted only as a crates/sweep dev-dependency and never in WASM (docs/CLOUD-STANDARD-RECORD.md)."
+source = "docs/CLOUD-STANDARD-RECORD.md"
+
+# =============================================================================
+# Recorded Library Rejections (banned from Cargo.toml and requirements files)
+# =============================================================================
+
+[[entries]]
+id = "rej-tantivy"
+kind = "rejection"
+location = "shadow/src/search.rs:5-9"
+library = "tantivy"
+reason = "Rejected for cloud/shadow: tantivy does not compile for wasm32-unknown-unknown due to mmap and filesystem dependencies; D1 FTS5 is used instead."
+source = "shadow/src/search.rs; P12 COVERAGE.md #19"
+
+[[entries]]
+id = "rej-tower"
+kind = "rejection"
+location = "CONTRACTS.md:616"
+library = "tower"
+reason = "Rejected per CONTRACTS.md C23.E1: removed Axum/Postgres duplicate server path; cloud workspace must contain no tower dependency."
+source = "CONTRACTS.md C23.E1"
+
+[[entries]]
+id = "rej-governor"
+kind = "rejection"
+location = "CONTRACTS.md:616"
+library = "governor"
+reason = "Rejected per CONTRACTS.md C23.E1: rate limiting uses Cloudflare [[ratelimits]] and sweeproute-shared-core::RateLimiter; cloud workspace must contain no governor dependency."
+source = "CONTRACTS.md C23.E1"
+
+[[entries]]
+id = "rej-tower-governor"
+kind = "rejection"
+location = "CONTRACTS.md:616"
+library = "tower_governor"
+reason = "Rejected per CONTRACTS.md C23.E1: rate limiting uses Cloudflare [[ratelimits]] and sweeproute-shared-core::RateLimiter; cloud workspace must contain no tower_governor dependency."
+source = "CONTRACTS.md C23.E1"
+
+[[entries]]
+id = "rej-sqlx"
+kind = "rejection"
+location = "CONTRACTS.md:616"
+library = "sqlx"
+reason = "Rejected per CONTRACTS.md C23.E1: Postgres duplicate path was removed by PR #102; cloud uses Cloudflare D1 and must contain no sqlx dependency."
+source = "CONTRACTS.md C23.E1"

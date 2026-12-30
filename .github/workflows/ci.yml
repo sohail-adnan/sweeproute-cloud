@@ -134,6 +134,10 @@ jobs:
         run: |
           python3 scripts/check_worker_wiring.py --self-test
           python3 scripts/check_worker_wiring.py
+      - name: ci_hand_rolled_registry_probe
+        run: |
+          python3 scripts/check_hand_rolled_registry.py --self-test
+          python3 scripts/check_hand_rolled_registry.py
 
       - name: ci_d1_backup_observability_probe
         run: python3 scripts/observability_probe.py
