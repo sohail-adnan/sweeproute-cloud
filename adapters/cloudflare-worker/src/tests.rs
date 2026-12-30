@@ -235,3 +235,27 @@ fn owasp_low_security_headers_include_hsts() {
         "HSTS must be in the shared security header set"
     );
 }
+
+#[test]
+fn test_p13_no_direct_env_var_or_secret_outside_config() {
+    let prod_files: &[(&str, &str)] = &[
+        ("admin.rs", include_str!("admin.rs")),
+        ("auth.rs", include_str!("auth.rs")),
+        ("d1_store.rs", include_str!("d1_store.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("modules.rs", include_str!("modules.rs")),
+        ("rpc.rs", include_str!("rpc.rs")),
+        ("sweep_phase.rs", include_str!("sweep_phase.rs")),
+        ("validation.rs", include_str!("validation.rs")),
+        ("watcher.rs", include_str!("watcher.rs")),
+        ("watcher_plan.rs", include_str!("watcher_plan.rs")),
+        ("webhook_outbox.rs", include_str!("webhook_outbox.rs")),
+    ];
+    for (name, src) in prod_files {
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains(".var(") && !prod.contains(".secret("),
+            "P13: {name} must read Worker Env vars/secrets through crate::config only"
+        );
+    }
+}

@@ -48,7 +48,16 @@ def probe_outbound_rpc_and_hmac() -> None:
         "pub(crate) fn validate_outbound_url", 1
     )[0]
     require(
-        rpc_config.index(".secret(key)") < rpc_config.index(".var(key)"),
+        "crate::config::secret_or_var(env, key)" in rpc_config,
+        "watcher rpc_url_for_chain must delegate to central config::secret_or_var",
+    )
+    config = (ADAPTER / "config.rs").read_text(encoding="utf-8")
+    secret_or_var = config.split("pub(crate) fn secret_or_var", 1)[1].split(
+        "#[cfg(test)]", 1
+    )[0]
+    require(
+        secret_or_var.index("read_secret(env, key)")
+        < secret_or_var.index("read_var(env, key)"),
         "secret RPC URL must take precedence over a plain variable",
     )
     outbox = (ADAPTER / "webhook_outbox.rs").read_text(encoding="utf-8")

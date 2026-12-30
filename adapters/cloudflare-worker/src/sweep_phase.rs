@@ -520,16 +520,8 @@ impl ReceiptSource for RpcReceipts {
 }
 
 pub(crate) async fn run_sweep_phase(env: &Env, db: &D1Database, now_unix: u64) {
-    let relayer_url = env
-        .var("RELAYER_URL")
-        .ok()
-        .map(|v| v.to_string())
-        .filter(|s| !s.trim().is_empty());
-    let relayer_token = env
-        .secret("RELAYER_AUTH_TOKEN")
-        .ok()
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty());
+    let relayer_url = crate::config::relayer_url(env);
+    let relayer_token = crate::config::relayer_auth_token(env);
     let (Some(relayer_url), Some(relayer_token)) = (relayer_url, relayer_token) else {
         // Fail visible, never claim what we cannot submit: confirmed
         // invoices stay confirmed and listed until a relayer is configured.

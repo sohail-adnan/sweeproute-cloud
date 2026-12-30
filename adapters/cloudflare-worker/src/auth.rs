@@ -29,10 +29,7 @@ fn rate_limited(key: &str) -> bool {
 /// remain the authority. The flag value itself follows the one
 /// edge on/off rule.
 fn binding_enabled(env: &Env) -> bool {
-    env.var("RATE_LIMIT_BINDING_ENABLED")
-        .ok()
-        .map(|v| v.to_string())
-        .is_some_and(|v| sweeproute_core::edge::env_flag_allows(Some(&v)))
+    crate::config::rate_limit_binding_enabled(env)
 }
 
 /// Ask the Cloudflare rate-limit binding (row 20). Returns
@@ -124,8 +121,8 @@ pub(crate) async fn check_admin_auth(
             "rate limit exceeded".to_string(),
         ));
     }
-    let admin = env.secret("ADMIN_AUTH_TOKEN").ok().map(|s| s.to_string());
-    let api = env.secret("API_AUTH_TOKEN").ok().map(|s| s.to_string());
+    let admin = crate::config::admin_auth_token(env);
+    let api = crate::config::api_auth_token(env);
     match admin_auth_decision(&token, admin.as_deref(), api.as_deref()) {
         AdminAuth::Authorized => Ok(()),
         AdminAuth::Forbidden => Err(crate::ApiError::Unauthorized(
@@ -150,14 +147,9 @@ pub(crate) async fn check_auth(
     req: &Request,
     env: &Env,
 ) -> std::result::Result<(), crate::ApiError> {
-    let expected = env
-        .secret("API_AUTH_TOKEN")
-        .ok()
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            crate::ApiError::Unavailable("API_AUTH_TOKEN secret not configured".to_string())
-        })?;
+    let expected = crate::config::non_empty_api_auth_token(env).ok_or_else(|| {
+        crate::ApiError::Unavailable("API_AUTH_TOKEN secret not configured".to_string())
+    })?;
     let header = req.headers().get("authorization").ok().flatten();
     let token = sweeproute_core::edge::parse_bearer(header.as_deref()).unwrap_or("");
     // Bucket by a hash of the presented token; never key on, or compare
@@ -177,9 +169,7 @@ pub(crate) async fn check_auth(
 }
 
 pub(crate) fn env_non_zero(env: &Env, key: &str) -> Option<String> {
-    env.var(key).ok().map(|v| v.to_string()).filter(|s| {
-        !s.trim().is_empty() && !s.trim().chars().all(|c| c == '0' || c == 'x' || c == 'X')
-    })
+    crate::config::non_zero_var(env, key)
 }
 
 pub(crate) fn resolve_factory(

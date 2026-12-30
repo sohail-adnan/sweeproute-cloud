@@ -124,6 +124,7 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
 
 mod admin;
 mod auth;
+mod config;
 mod modules;
 mod validation;
 
@@ -157,7 +158,7 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
         None
     };
     let preflight_headers = req.headers().get("Access-Control-Request-Headers")?;
-    let configured = env.var("ALLOWED_ORIGIN").ok().map(|v| v.to_string());
+    let configured = config::allowed_origin(&env);
     let decision = CorsAllowlist::parse(configured.as_deref()).decide(
         origin.as_deref(),
         preflight_method.as_deref(),
