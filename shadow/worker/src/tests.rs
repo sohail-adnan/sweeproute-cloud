@@ -105,6 +105,49 @@ fn test_c27_worker_body_limit_and_caller_scope() {
     assert_eq!(max_body_bytes("GET", "/health"), 0);
 }
 
+#[cfg(feature = "mod-signed-config")]
+#[test]
+fn test_region_switch_routes_are_admin_signed_config_routes() {
+    // The three region-switch routes classify exactly like the
+    // other signed-config admin routes: admin caller, the
+    // signed-config module in pre-auth, and the gateway body
+    // ceilings (GET carries no body, PUT/DELETE carry a small one).
+    for (method, path) in [
+        ("GET", "/admin/region-switches"),
+        ("PUT", "/admin/region-switches"),
+        ("DELETE", "/admin/region-switches"),
+    ] {
+        assert_eq!(
+            required_caller(method, path),
+            Some((CallerKind::Admin, None)),
+            "{method} {path}"
+        );
+        assert_eq!(
+            pre_auth(method, path, 0, false),
+            PreAuth::Module("signed-config"),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(max_body_bytes("GET", "/admin/region-switches"), 0);
+    assert_eq!(max_body_bytes("PUT", "/admin/region-switches"), 4_096);
+    assert_eq!(max_body_bytes("DELETE", "/admin/region-switches"), 4_096);
+    // The audit actions the write handlers record, named in the
+    // handler source so the audited-API claim stays provable.
+    let source = include_str!("region_switches.rs");
+    assert!(source.contains("\"region-switch.set\""));
+    assert!(source.contains("\"region-switch.clear\""));
+    assert!(source.contains("audit_stmt"));
+    // Each write batches its audit row with the change itself, so
+    // a switch change never lands without its audit entry.
+    assert!(source.contains("batch(vec![upsert, audit])"));
+    assert!(source.contains("batch(vec![delete, audit])"));
+    // The publish path refuses a config whose region switches do
+    // not match the stored map (handlers.rs publish check).
+    let handlers = include_str!("handlers.rs");
+    assert!(handlers.contains("region_switches_match"));
+    assert!(handlers.contains("region switch mismatch"));
+}
+
 #[test]
 fn test_packet6_search_route_is_admin_only() {
     assert_eq!(
@@ -289,7 +332,10 @@ fn test_tour_no_auth_path_is_deleted() {
     // its config flag are deleted, not just switched off, so no
     // configuration can bring the bypass back.
     let lib = include_str!("lib.rs");
-    assert!(!lib.contains("tour_no_auth"), "tour bypass must stay deleted");
+    assert!(
+        !lib.contains("tour_no_auth"),
+        "tour bypass must stay deleted"
+    );
     assert!(
         !lib.contains("SHADOW_TOUR_NO_AUTH"),
         "tour flag read must stay deleted"

@@ -329,6 +329,17 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
         .url()
         .map(|url| url.query().unwrap_or_default().to_string())
         .unwrap_or_default();
+    // Same pass-through pattern as `q`: the region-switch list
+    // route takes its operatorId from the query string.
+    let operator_id_query = req
+        .url()
+        .map(|url| {
+            url.query_pairs()
+                .find(|(key, _)| key == "operatorId")
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     let declared = req
         .headers()
         .get("Content-Length")
@@ -418,6 +429,7 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
         actor,
         &query,
         &raw_query,
+        &operator_id_query,
     )
     .await
 }
@@ -494,6 +506,7 @@ async fn dispatch(
     actor: &str,
     query: &str,
     raw_query: &str,
+    operator_id_query: &str,
 ) -> ApiResult<Response> {
     let _ = (body, env, identity, query);
     match (method, path) {
@@ -541,6 +554,12 @@ async fn dispatch(
         ("GET", "/admin/approvals") => list_pending_actions(env).await,
         #[cfg(feature = "mod-signed-config")]
         ("POST", "/admin/approvals/approve") => approve_pending_action(body, env, admin).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("GET", "/admin/region-switches") => list_region_switches(env, operator_id_query).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("PUT", "/admin/region-switches") => set_region_switch(body, env, actor).await,
+        #[cfg(feature = "mod-signed-config")]
+        ("DELETE", "/admin/region-switches") => clear_region_switch(body, env, actor).await,
         #[cfg(feature = "mod-fee-policy")]
         ("POST", "/admin/policies/drafts") => create_fee_draft(body, env, admin).await,
         #[cfg(feature = "mod-fee-policy")]
@@ -604,10 +623,12 @@ pub(crate) fn audit_stmt(
 mod approvals;
 mod handlers;
 mod lists;
+mod region_switches;
 mod services;
 use approvals::*;
 use handlers::*;
 use lists::*;
+use region_switches::*;
 use services::*;
 
 #[cfg(feature = "mod-policy")]

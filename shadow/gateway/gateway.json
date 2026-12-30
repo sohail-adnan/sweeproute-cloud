@@ -199,6 +199,30 @@
       "maxBodyBytes": 65536
     },
     {
+      "method": "GET",
+      "path": "/admin/region-switches",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 60,
+      "maxBodyBytes": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/admin/region-switches",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/region-switches",
+      "caller": "admin",
+      "scope": null,
+      "rateLimitPerMinute": 30,
+      "maxBodyBytes": 4096
+    },
+    {
       "method": "POST",
       "path": "/admin/licence/revoke",
       "caller": "admin",
