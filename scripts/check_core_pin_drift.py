@@ -7,8 +7,8 @@ cloud/node silently behind: the next CI run (every PR/push, plus the
 daily core-pin-drift workflow) goes red until the paired node+cloud
 bump lands at the same rev. Also fails when Cargo.lock disagrees with
 the Cargo.toml pin, and when any shadow pin (shadow/Cargo.toml,
-shadow/Cargo.lock, shadow/worker/Cargo.lock, SHARED_CORE_REV in
-shadow/src/lib.rs) disagrees with the root pin: shadow must never
+shadow/Cargo.lock, shadow/worker/Cargo.lock) disagrees with the
+root pin: shadow must never
 drift behind or ahead of the paired pin. Network failure fails closed after retries: an
 unproven pin is not a green pin. No override flag exists for CI to
 abuse; --self-test only checks the parsers offline.
@@ -39,11 +39,6 @@ def lock_rev(cargo_lock: str):
         cargo_lock,
     )
     return m.group(1) if m and m.group(1) == m.group(2) else None
-
-
-def shared_rev(lib_rs: str):
-    m = re.search(r'SHARED_CORE_REV: &str = "([0-9a-f]{40})"', lib_rs)
-    return m.group(1) if m else None
 
 
 def core_main_rev():
@@ -93,8 +88,7 @@ def self_test():
     assert verdict(None, a, a) is not None
     assert verdict(a, a, a, {"shadow/Cargo.toml": b}) is not None  # shadow skew: red
     assert verdict(a, a, a, {"shadow/Cargo.lock": None}) is not None  # shadow lock missing: red
-    assert verdict(a, a, a, {"shadow/Cargo.toml": a, "SHARED_CORE_REV": a}) is None
-    assert shared_rev(f'pub const SHARED_CORE_REV: &str = "{a}";') == a
+    assert verdict(a, a, a, {"shadow/Cargo.toml": a}) is None
     print("CORE PIN DRIFT SELF-TEST OK (stale pin and lock skew both fail)")
 
 
@@ -109,7 +103,6 @@ def main():
         "shadow/Cargo.lock": lock_rev((ROOT / "shadow/Cargo.lock").read_text()),
         "shadow/worker/Cargo.lock": lock_rev(
             (ROOT / "shadow/worker/Cargo.lock").read_text()),
-        "SHARED_CORE_REV": shared_rev((ROOT / "shadow/src/lib.rs").read_text()),
     }
     problem = verdict(pin, lock, core_main_rev(), extra)
     if problem:

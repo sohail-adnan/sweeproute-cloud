@@ -17,6 +17,9 @@ same as clause weakening.
 
 - Shared core pin: `106890a7f1c0e3eaa6ea2845e1637278b37d3f5c`
   (`sweeproute-shared-core` alias in workspace `Cargo.toml`, exact rev).
+  This line is the C13.R1 same-rev record: the duplication gate reads
+  the pin from `Cargo.toml` and fails if this record does not match
+  it, so the record can never silently drift from the single home.
 - Node must pin the identical revision. Core `main` moving ahead does
   not move the pin: bumps happen in one coordinated node+cloud train
   after core review passes, with golden vectors green in both CIs.

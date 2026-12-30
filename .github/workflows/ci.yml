@@ -122,6 +122,11 @@ jobs:
           python3 scripts/check_core_pin_drift.py --self-test
           python3 scripts/check_core_pin_drift.py
 
+      - name: ci_core_pin_single_home
+        run: |
+          python3 scripts/check_core_pin_single_home.py --self-test
+          python3 scripts/check_core_pin_single_home.py
+
       - name: ci_d1_backup_observability_probe
         run: python3 scripts/observability_probe.py
 
