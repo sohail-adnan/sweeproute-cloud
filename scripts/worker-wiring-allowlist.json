@@ -1,0 +1,14 @@
+{
+  "env_bindings": {
+    "adapters/cloudflare-worker/src/config.rs": "Central config wiring (C-C1): owns all worker::Env::var and worker::Env::secret reads.",
+    "adapters/cloudflare-worker/src/auth.rs": "Platform rate-limiter binding (env.rate_limiter(\"RATE_LIMITER\")) gated by crate::config::rate_limit_binding_enabled."
+  },
+  "d1_bindings": {
+    "adapters/cloudflare-worker/src/d1_store.rs": "Primary D1 store wiring for fee policies and audit log writes.",
+    "adapters/cloudflare-worker/src/admin.rs": "Admin D1 store queries for operators, audit log, and chain contracts.",
+    "adapters/cloudflare-worker/src/lib.rs": "Scheduled cron entrypoint obtains env.d1(\"DB\") once and passes &D1Database to cron phases."
+  },
+  "authz_decisions": {
+    "adapters/cloudflare-worker/src/auth.rs": "Token authentication (bearer_authorized, admin_auth_decision) and single gateway to crate::policy::admin_allowed (C-C2)."
+  }
+}
