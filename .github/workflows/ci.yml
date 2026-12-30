@@ -199,6 +199,35 @@ jobs:
         run: |
           cargo audit --deny warnings
 
+  dead-deps:
+    name: dead-deps (cargo-machete)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fresh checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        # SHA of the action's 1.101.0 branch (its action.yml hardcodes 1.101.0).
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+
+      - name: Setup rust-cache (shared with main)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            shadow
+            shadow/worker
+          shared-key: dead-deps
+
+      - name: Install cargo-machete (prebuilt, pinned)
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-machete@0.10.1
+
+      - name: ci_cargo_machete
+        run: |
+          cargo machete --with-metadata --skip-target-dir .
+
   shadow:
     name: shadow (core probe)
     runs-on: ubuntu-latest
@@ -492,7 +521,7 @@ jobs:
   # failure the old single job would have caught.
   verify:
     name: verify
-    needs: [static, licenses, audit, shadow, shadow-matrix, test, quality, coverage]
+    needs: [static, licenses, audit, dead-deps, shadow, shadow-matrix, test, quality, coverage]
     if: always()
     runs-on: ubuntu-latest
     steps:

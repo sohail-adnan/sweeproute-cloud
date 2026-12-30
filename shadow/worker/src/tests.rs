@@ -303,7 +303,6 @@ fn test_c27_worker_native_libraries_and_no_merchant_code() {
         "worker",
         "serde",
         "serde_json",
-        "sha2",
         "hex",
         "subtle",
         "getrandom",
