@@ -40,6 +40,9 @@ jobs:
           /tmp/gitleaks git --log-opts="--all" . --redact=100 --no-banner
           /tmp/gitleaks dir . --redact=100 --no-banner
 
+      - name: Install relayer requirements
+        run: python3 -m pip install -r relayer/requirements.txt
+
       - name: ci_cloudflare_deploy_gate_probe
         run: |
           python3 scripts/verify_environment_protection.py --self-test
