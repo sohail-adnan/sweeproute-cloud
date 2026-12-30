@@ -15,7 +15,7 @@ same as clause weakening.
 
 ## Pinned revision (C13.R1)
 
-- Shared core pin: `106890a7f1c0e3eaa6ea2845e1637278b37d3f5c`
+- Shared core pin: `b9527ba1fdc14edd735530f76268d9a163387aab`
   (`sweeproute-shared-core` alias in workspace `Cargo.toml`, exact rev).
   This line is the C13.R1 same-rev record: the duplication gate reads
   the pin from `Cargo.toml` and fails if this record does not match

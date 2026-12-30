@@ -439,7 +439,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   `.github/workflows/ci.yml`
 - **Requires:** `C13.R1`: cloud consumes `sweeproute-core` at the same
   exact pinned revision as `sweeproute-node`
-  (`106890a7f1c0e3eaa6ea2845e1637278b37d3f5c`, paired bump from
+  (`b9527ba1fdc14edd735530f76268d9a163387aab`, paired bump from
   `a76a76957439df2d693f5c216ccf2b53a6d6baf5`, before that
   `bf3ae91dcc56a7e398f45e8f833721ed43a81538`, before that
   `d16c732435c3d237abff9c838d54ad27505642f1`, before that `dd1706a9197ff4fc12a17537076bd577720315e2` with the matching node PR
@@ -491,7 +491,7 @@ This amendment is owner-approved contract text. It supersedes any earlier clause
   (cloud pin/waiver record), `scripts/check_core_duplication.py`,
   `scripts/verify_contracts.py`
 - **Ensures:** `STD-1`: cloud consumes `sweeproute-core` pinned to the
-  exact revision `106890a7f1c0e3eaa6ea2845e1637278b37d3f5c`, the same rev
+  exact revision `b9527ba1fdc14edd735530f76268d9a163387aab`, the same rev
   node pins (paired bump from `a76a76957439df2d693f5c216ccf2b53a6d6baf5`, before that `bf3ae91dcc56a7e398f45e8f833721ed43a81538`, before that `d16c732435c3d237abff9c838d54ad27505642f1`, before that `dd1706a9197ff4fc12a17537076bd577720315e2`); core main moving ahead is a paired node+cloud bump
   lane, not a one-sided move here; adapters contain no money rules (C13.E1)
   → `ci_shared_core_consumption_probe`
