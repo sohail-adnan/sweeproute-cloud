@@ -261,6 +261,41 @@ pub(crate) async fn execute_publish_signed_config(
     if operator.is_none() {
         return Err(err(404, "operator not found"));
     }
+    // Region-switch consistency: the stored map is the single
+    // source of truth, so the published config's region switches
+    // must match it exactly. A config that smuggles a switch
+    // change past the audited region-switch API is refused.
+    let stored_rows = db(env)?
+        .prepare(
+            "SELECT region, enabled FROM operator_region_switches \
+             WHERE operator_id = ?1 ORDER BY region",
+        )
+        .bind(&[config.operator_id.clone().into()])
+        .map_err(storage_err)?
+        .all()
+        .await
+        .map_err(storage_err)?
+        .results::<crate::region_switches::RegionSwitchRow>()
+        .map_err(storage_err)?;
+    let stored: Vec<(String, bool)> = stored_rows
+        .into_iter()
+        .map(|row| (row.region, row.enabled != 0))
+        .collect();
+    match sweeproute_cloud_shadow::region_switches_match(&stored, &config) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(err(
+                409,
+                "region switch mismatch: config region switches do not match the stored region switches for this operator",
+            ));
+        }
+        Err(_) => {
+            return Err(err(
+                409,
+                "region switch mismatch: config region switches could not be verified against the stored region switches for this operator",
+            ));
+        }
+    }
     let config_json =
         serde_json::to_string(&config).map_err(|_| err(500, "config encoding failed"))?;
     let database = db(env)?;

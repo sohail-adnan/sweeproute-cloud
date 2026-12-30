@@ -84,8 +84,16 @@ pub const MODULES: &[Module] = &[
             ("POST", "/admin/approvals"),
             ("GET", "/admin/approvals"),
             ("POST", "/admin/approvals/approve"),
+            ("GET", "/admin/region-switches"),
+            ("PUT", "/admin/region-switches"),
+            ("DELETE", "/admin/region-switches"),
         ],
-        tables: &["licence_state", "signed_config_versions", "pending_actions"],
+        tables: &[
+            "licence_state",
+            "signed_config_versions",
+            "pending_actions",
+            "operator_region_switches",
+        ],
     },
     Module {
         name: "heartbeat",
@@ -338,6 +346,11 @@ pub struct Deployment {
 
 pub mod licence;
 pub use licence::{Licence, LicenceState};
+
+pub mod region_switches;
+pub use region_switches::{
+    RailRegion, RegionSwitches, region_switches_match, stored_switches, validate_region_name,
+};
 
 pub mod admin_identity;
 pub use admin_identity::{AdminAuthOutcome, AdminIdentity, resolve_admin_identity};

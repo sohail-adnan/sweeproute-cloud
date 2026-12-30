@@ -223,6 +223,24 @@ mod tests {
                 "legacy admin must be denied {method} {path}"
             );
         }
+        // Region-switch routes (CORE-16.E10): the named role's
+        // wildcard covers them; the legacy role is deliberately
+        // NOT enumerated for them, so it denies by absence,
+        // matching the approvals precedent.
+        for (method, path) in [
+            ("GET", "/admin/region-switches"),
+            ("PUT", "/admin/region-switches"),
+            ("DELETE", "/admin/region-switches"),
+        ] {
+            assert!(
+                async_std::task::block_on(admin_allowed(&named, method, path)),
+                "named admin must reach {method} {path}"
+            );
+            assert!(
+                !async_std::task::block_on(admin_allowed(&legacy, method, path)),
+                "legacy admin must be denied {method} {path}"
+            );
+        }
         // The legacy role holds only enumerated routes: anything
         // else denies by absence. (The named role's wildcard also
         // covers future admin routes; route existence itself is
