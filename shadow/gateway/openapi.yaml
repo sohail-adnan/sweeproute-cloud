@@ -224,13 +224,18 @@ paths:
       summary: Publish signed config verified against pinned platform public key. Signing key never enters cloud.
       security: [{ adminCredential: [] }]
       requestBody: { $ref: "#/components/requestBodies/AdminWrite" }
-      responses: { "201": { description: Published }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "409": { description: Epoch not increasing }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
+      responses: { "201": { description: Published }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "409": { description: Epoch not increasing or region switch mismatch }, "413": { $ref: "#/components/responses/TooLarge" }, "429": { $ref: "#/components/responses/RateLimited" } }
   /admin/region-switches:
     get:
       operationId: adminGetRegionSwitches
       summary: Read one operator's stored per-region fiat rail switch map. Only decided regions are named.
       security: [{ adminCredential: [] }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Operator not found }, "429": { $ref: "#/components/responses/RateLimited" } }
+      parameters:
+        - name: operatorId
+          in: query
+          required: true
+          schema: { type: string }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Invalid" }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { description: Operator not found }, "429": { $ref: "#/components/responses/RateLimited" } }
     put:
       operationId: adminSetRegionSwitch
       summary: Set one per-region fiat rail switch for one operator, with an audit row. A signed config publishes only when its region switches match this stored map exactly.
