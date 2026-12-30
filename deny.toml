@@ -30,4 +30,15 @@ allow-git = ["https://github.com/sohail-adnan/sweeproute-core"]
 version = 2
 # Direct chrono removed (time crate instead). Remaining chrono is transitive
 # via worker 0.10 only; revisit when workers-rs drops it.
-ignore = [{ id = "RUSTSEC-2026-0543", reason = "unmaintained chrono transitive via worker 0.10; direct use removed" }]
+# casbin 3.0.0 (latest) has exactly two runtimes: runtime-tokio fails
+# wasm32-unknown-unknown (tokio/fs unsupported on wasm) and no-runtime
+# does not compile, so runtime-async-std is the only Casbin runtime
+# that builds for the Worker target (proof in crates/policy). The
+# RUSTSEC-2025-0052 and RUSTSEC-2026-0441 entries below cover exactly
+# that transitive pair and nothing else; revisit when casbin ships
+# a wasm runtime without async-std.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained chrono transitive via worker 0.10; direct use removed" },
+  { id = "RUSTSEC-2025-0052", reason = "async-std discontinued; transitive only via casbin 3.0.0 runtime-async-std, the sole casbin runtime building for wasm32-unknown-unknown; used as casbin's adapter io shim, never to run Worker tasks" },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils unmaintained; macro-only transitive via async-std from casbin 3.0.0 runtime-async-std (see RUSTSEC-2025-0052 note)" },
+]

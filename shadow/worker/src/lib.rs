@@ -390,10 +390,15 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
     // With mod-policy compiled in, Casbin decides admin route
     // access (named vs legacy role). Compiled out, the typed core
     // policy stands alone. Same matrix, held by tests on both
-    // sides; see policy.rs for the proof record.
+    // sides; see the shared policy crate (crates/policy) for the
+    // runtime proof record.
     #[cfg(feature = "mod-policy")]
     if let Some(admin_identity) = &admin {
-        if !policy::admin_allowed(admin_identity, method, &path).await {
+        let shared_admin = sweeproute_policy::AdminIdentity {
+            id: admin_identity.id.clone(),
+            named: admin_identity.named,
+        };
+        if !sweeproute_policy::admin_allowed(&shared_admin, method, &path).await {
             return Err(err(403, "admin role may not use this route"));
         }
     }
@@ -410,7 +415,23 @@ async fn handle(mut req: Request, env: Env) -> ApiResult<Response> {
                 #[cfg(feature = "mod-policy")]
                 {
                     let _ = scope;
-                    if !policy::operator_allowed(&identity, method, &path).await {
+                    // The Casbin policy lives once in the shared
+                    // sweeproute-policy crate (crates/policy); the
+                    // shadow core identity is converted field by
+                    // field so both workers decide identically.
+                    let shared_identity = sweeproute_policy::Identity {
+                        operator_id: identity.operator_id.clone(),
+                        scopes: identity
+                            .scopes
+                            .iter()
+                            .map(|s| match s {
+                                Scope::ConfigRead => sweeproute_policy::Scope::ConfigRead,
+                                Scope::HeartbeatWrite => sweeproute_policy::Scope::HeartbeatWrite,
+                                Scope::CatchupWrite => sweeproute_policy::Scope::CatchupWrite,
+                            })
+                            .collect(),
+                    };
+                    if !sweeproute_policy::operator_allowed(&shared_identity, method, &path).await {
                         return Err(err(403, "operator key scope missing"));
                     }
                 }
@@ -630,9 +651,6 @@ use handlers::*;
 use lists::*;
 use region_switches::*;
 use services::*;
-
-#[cfg(feature = "mod-policy")]
-mod policy;
 
 #[cfg(test)]
 mod tests;

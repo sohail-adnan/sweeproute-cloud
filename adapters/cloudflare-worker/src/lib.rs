@@ -129,7 +129,10 @@ mod admin;
 mod auth;
 mod config;
 mod modules;
-mod policy;
+// The Casbin policy lives once in the shared `sweeproute-policy`
+// crate (crates/policy); this alias keeps the `crate::policy::...`
+// paths the auth code and P13 tests already use.
+use sweeproute_policy as policy;
 mod validation;
 
 use auth::{check_admin_auth, check_auth};

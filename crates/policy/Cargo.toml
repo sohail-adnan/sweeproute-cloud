@@ -1,0 +1,14 @@
+[package]
+name = "sweeproute-policy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+license = "LicenseRef-Proprietary"
+description = "The one Casbin authorization policy (model, rows, enforcer) shared by the live Cloudflare Worker adapter and the shadow Worker. One home, so the two workers can never drift: both used to carry a copy of this file, which the duplication gate counted at 47 ten-line windows. Cloud-side operator/admin route policy only; fee math and money rules stay in sweeproute-core."
+
+[dependencies]
+casbin = { version = "3.0.0", default-features = false, features = ["runtime-async-std"] }
+
+[dev-dependencies]
+futures-lite = "2"

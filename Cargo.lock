@@ -1529,8 +1529,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "sweeproute-cf-worker"
 version = "0.1.0"
 dependencies = [
- "async-std",
- "casbin",
+ "futures-lite",
  "hex",
  "serde",
  "serde_json",
@@ -1538,6 +1537,7 @@ dependencies = [
  "sha2 0.10.9",
  "sweeproute-cloud-core",
  "sweeproute-fee-terms",
+ "sweeproute-policy",
  "sweeproute-sweep",
  "thiserror 2.0.24",
  "url",
@@ -1594,6 +1594,14 @@ dependencies = [
  "serde_path_to_error",
  "sweeproute-cloud-core",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "sweeproute-policy"
+version = "0.1.0"
+dependencies = [
+ "casbin",
+ "futures-lite",
 ]
 
 [[package]]

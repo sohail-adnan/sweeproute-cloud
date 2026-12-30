@@ -38,13 +38,13 @@ thiserror.workspace = true
 sha2 = "0.10"
 url = "2"
 worker = { workspace = true, features = ["d1"] }
-casbin = { version = "3.0.0", default-features = false, features = ["runtime-async-std"] }
+sweeproute-policy = { path = "../../crates/policy" }
 sweeproute-core = { package = "sweeproute-cloud-core", path = "../../crates/core" }
 sweeproute-fee-terms = { path = "../../crates/fee-terms" }
 sweeproute-sweep = { path = "../../crates/sweep" }
 
 [dev-dependencies]
-async-std = "1"
+futures-lite = "2"
 
 [lints]
 workspace = true

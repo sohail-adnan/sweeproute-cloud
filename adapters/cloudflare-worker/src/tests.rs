@@ -276,7 +276,7 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         ("GET", "/admin/deployments"),
         ("PUT", "/admin/deployments"),
     ] {
-        let ok = async_std::task::block_on(authorize_admin_request(
+        let ok = futures_lite::future::block_on(authorize_admin_request(
             "admin-secret",
             Some("admin-secret"),
             Some("api-secret"),
@@ -285,7 +285,7 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         ));
         assert!(ok.is_ok(), "valid admin token must pass {method} {path}");
 
-        let wrong = async_std::task::block_on(authorize_admin_request(
+        let wrong = futures_lite::future::block_on(authorize_admin_request(
             "api-secret",
             Some("admin-secret"),
             Some("api-secret"),
@@ -299,7 +299,7 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
             "API token must be 401 on {method} {path}"
         );
 
-        let unset = async_std::task::block_on(authorize_admin_request(
+        let unset = futures_lite::future::block_on(authorize_admin_request(
             "admin-secret",
             None,
             Some("api-secret"),
@@ -313,7 +313,7 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
             "unset admin token must be 503 on {method} {path}"
         );
 
-        let merged = async_std::task::block_on(authorize_admin_request(
+        let merged = futures_lite::future::block_on(authorize_admin_request(
             "same",
             Some("same"),
             Some("same"),
@@ -335,7 +335,7 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         ("GET", "/admin/region-switches"),
         ("GET", "/admin/nope"),
     ] {
-        let denied = async_std::task::block_on(authorize_admin_request(
+        let denied = futures_lite::future::block_on(authorize_admin_request(
             "admin-secret",
             Some("admin-secret"),
             Some("api-secret"),
@@ -359,12 +359,12 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         id: "legacy-admin".into(),
         named: false,
     };
-    assert!(async_std::task::block_on(admin_allowed(
+    assert!(futures_lite::future::block_on(admin_allowed(
         &named,
         "POST",
         "/admin/approvals/approve"
     )));
-    assert!(!async_std::task::block_on(admin_allowed(
+    assert!(!futures_lite::future::block_on(admin_allowed(
         &legacy,
         "POST",
         "/admin/approvals/approve"
@@ -374,12 +374,12 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         operator_id: "op-a".into(),
         scopes: vec![Scope::ConfigRead],
     };
-    assert!(async_std::task::block_on(operator_allowed(
+    assert!(futures_lite::future::block_on(operator_allowed(
         &op,
         "GET",
         "/operator/config"
     )));
-    assert!(!async_std::task::block_on(operator_allowed(
+    assert!(!futures_lite::future::block_on(operator_allowed(
         &op,
         "POST",
         "/operator/heartbeat"
