@@ -1,34 +1,63 @@
-//! Casbin authorization for the shadow control plane (packet 2).
+//! Casbin authorization for the SweepRoute cloud control plane:
+//! the single home of the policy, shared by the live Cloudflare
+//! Worker adapter (`adapters/cloudflare-worker`) and the shadow
+//! Worker (`shadow/worker`). Both workers used to carry a copy of
+//! this file; the copies are deleted and both depend on this
+//! crate, so the allow/deny matrix can never drift.
 //!
-//! Proof record, 2026-12-29, Rust 1.101.0: casbin 3.0.0 with
-//! default features FAILS on wasm32-unknown-unknown (its tokio
-//! build errors with "Only features sync,macros,io-util,rt,time
-//! are supported on wasm"), and casbin with no runtime feature
-//! does not compile at all (its config parser references runtime
-//! io types). casbin 3.0.0 with `default-features = false` plus
-//! `runtime-async-std` PASSES `cargo check --target
-//! wasm32-unknown-unknown` in this crate, and its decision matrix
-//! is test-proven natively below. Measured bundle cost when the
-//! enforcer is wired into the request path: about +1.83 MB raw
-//! .wasm (2,993,635 bytes total against a 1,165,685-byte
-//! baseline, release profile). A deployed-Worker start proof
-//! (worker-build bundle plus a workerd run) is still outstanding,
-//! so `mod-policy` stays OUT of the default features: the request
-//! path uses Casbin only when the feature is compiled in, and the
-//! compiled-out path is the typed policy in the shadow core
-//! (`Identity::require`, `resolve_admin_identity`). That choice is
-//! explicit in `handle`, never a silent fall back: the two paths
-//! are held to the same allow/deny matrix by the tests here and
-//! in the shadow core.
+//! Runtime proof record, 2026-12-29 (shadow packet 2), re-verified
+//! 2026-12-30 (C-C2-FIX2): casbin 3.0.0 (the latest release) offers
+//! exactly two runtime features. `runtime-tokio` FAILS on
+//! wasm32-unknown-unknown (tokio errors with "Only features
+//! sync,macros,io-util,rt,time are supported on wasm", because
+//! casbin's tokio feature enables tokio/fs), and casbin with no
+//! runtime feature does not compile at all (its config parser
+//! references runtime io types). `runtime-async-std` PASSES
+//! `cargo check --target wasm32-unknown-unknown`, so it is the
+//! only runtime that builds for the Worker target. Its cost is
+//! two unmaintained-transitive advisories, exempted narrowly in
+//! `deny.toml` and `.cargo/audit.toml` (RUSTSEC-2025-0052
+//! async-std, RUSTSEC-2026-0441 pin-utils): async-std is used by
+//! casbin only as the async runtime shim behind its file/string
+//! adapters, never to run tasks in the Worker, and pin-utils is
+//! a macro-only transitive of it. The direct dev-dependency on
+//! async-std that the copies used for test `block_on` is gone:
+//! tests block on with futures-lite, which is maintained and
+//! already in the tree via the Worker stack. Measured bundle
+//! cost when the enforcer is wired into the request path: about
+//! +1.83 MB raw .wasm (2,993,635 bytes total against a
+//! 1,165,685-byte baseline, release profile, 2026-12-29).
 //!
 //! Model: RBAC with domains, the same shape as the node Casbin
 //! model. Request = (subject, domain, object, action); operator
 //! subjects are key scopes inside the operator domain, admin
 //! subjects are the named and legacy admin roles in the platform
-//! domain. Deny is by absence: a route with no policy row denies.
+//! domain. Deny is by absence: a route with no policy row denies,
+//! and any engine error fails closed.
 
 use casbin::{CoreApi, DefaultModel, Enforcer, StringAdapter};
-use sweeproute_cloud_shadow::{AdminIdentity, Identity, Scope};
+
+/// Operator key scopes matching the control-plane vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    ConfigRead,
+    HeartbeatWrite,
+    CatchupWrite,
+}
+
+/// Authenticated operator identity with its granted scopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub operator_id: String,
+    pub scopes: Vec<Scope>,
+}
+
+/// Platform admin identity resolved from the presented bearer token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminIdentity {
+    pub id: String,
+    pub named: bool,
+}
 
 const MODEL: &str = r#"
 [request_definition]
@@ -52,8 +81,8 @@ m = g(r.sub, p.sub, r.dom) && keyMatch(r.dom, p.dom) && keyMatch2(r.obj, p.obj) 
 /// operator's key can never act in another operator's domain).
 /// Admin roles live in the platform domain: the named role holds
 /// the /admin wildcard, the legacy role holds only the enumerated
-/// non-approval routes, so approval routes (packet 3b) deny the
-/// legacy identity by absence.
+/// non-approval routes, so approval routes deny the legacy
+/// identity by absence.
 const POLICY: &str = r#"
 p, scope:config-read, *, /operator/config, GET
 p, scope:heartbeat-write, *, /operator/heartbeat, POST
@@ -81,14 +110,16 @@ fn scope_role(scope: Scope) -> &'static str {
 }
 
 async fn enforcer_for(identity: &Identity) -> Result<Enforcer, casbin::Error> {
+    use std::fmt::Write as _;
     let mut policy = String::from(POLICY);
     for scope in &identity.scopes {
-        policy.push_str(&format!(
-            "g, key:{}, {}, {}\n",
+        let _ = writeln!(
+            policy,
+            "g, key:{}, {}, {}",
             identity.operator_id,
             scope_role(*scope),
             identity.operator_id
-        ));
+        );
     }
     let model = DefaultModel::from_str(MODEL).await?;
     Enforcer::new(model, StringAdapter::new(policy)).await
@@ -120,13 +151,11 @@ pub async fn admin_allowed(identity: &AdminIdentity, method: &str, path: &str) -
     } else {
         "admin-legacy"
     };
-    let model = match DefaultModel::from_str(MODEL).await {
-        Ok(m) => m,
-        Err(_) => return false,
+    let Ok(model) = DefaultModel::from_str(MODEL).await else {
+        return false;
     };
-    let enforcer = match Enforcer::new(model, StringAdapter::new(POLICY)).await {
-        Ok(e) => e,
-        Err(_) => return false,
+    let Ok(enforcer) = Enforcer::new(model, StringAdapter::new(POLICY)).await else {
+        return false;
     };
     enforcer
         .enforce((role, "platform", path, method))
@@ -147,24 +176,24 @@ mod tests {
     #[test]
     fn operator_scope_matrix() {
         let id = identity(vec![Scope::ConfigRead, Scope::HeartbeatWrite]);
-        assert!(async_std::task::block_on(operator_allowed(
+        assert!(futures_lite::future::block_on(operator_allowed(
             &id,
             "GET",
             "/operator/config"
         )));
-        assert!(async_std::task::block_on(operator_allowed(
+        assert!(futures_lite::future::block_on(operator_allowed(
             &id,
             "POST",
             "/operator/heartbeat"
         )));
         // No catchup scope: denied by absence.
-        assert!(!async_std::task::block_on(operator_allowed(
+        assert!(!futures_lite::future::block_on(operator_allowed(
             &id,
             "POST",
             "/operator/catchup"
         )));
         // Right scope, wrong method: denied.
-        assert!(!async_std::task::block_on(operator_allowed(
+        assert!(!futures_lite::future::block_on(operator_allowed(
             &id,
             "POST",
             "/operator/config"
@@ -181,29 +210,29 @@ mod tests {
             id: "legacy-admin".into(),
             named: false,
         };
-        assert!(async_std::task::block_on(admin_allowed(
+        assert!(futures_lite::future::block_on(admin_allowed(
             &named,
             "PUT",
             "/admin/policies"
         )));
-        assert!(async_std::task::block_on(admin_allowed(
+        assert!(futures_lite::future::block_on(admin_allowed(
             &legacy,
             "PUT",
             "/admin/policies"
         )));
         // Approval routes exist only in the named role's wildcard.
-        assert!(async_std::task::block_on(admin_allowed(
+        assert!(futures_lite::future::block_on(admin_allowed(
             &named,
             "POST",
             "/admin/policies/drafts/approve"
         )));
-        assert!(!async_std::task::block_on(admin_allowed(
+        assert!(!futures_lite::future::block_on(admin_allowed(
             &legacy,
             "POST",
             "/admin/policies/drafts/approve"
         )));
-        // Packet 3b approval routes (fee drafts and pending
-        // actions): named may use all of them, legacy none.
+        // Approval routes (fee drafts and pending actions):
+        // named may use all of them, legacy none.
         for (method, path) in [
             ("POST", "/admin/policies/drafts"),
             ("GET", "/admin/policies/drafts"),
@@ -215,29 +244,29 @@ mod tests {
             ("POST", "/admin/approvals/approve"),
         ] {
             assert!(
-                async_std::task::block_on(admin_allowed(&named, method, path)),
+                futures_lite::future::block_on(admin_allowed(&named, method, path)),
                 "named admin must reach {method} {path}"
             );
             assert!(
-                !async_std::task::block_on(admin_allowed(&legacy, method, path)),
+                !futures_lite::future::block_on(admin_allowed(&legacy, method, path)),
                 "legacy admin must be denied {method} {path}"
             );
         }
-        // Region-switch routes (CORE-16.E10): the named role's
-        // wildcard covers them; the legacy role is deliberately
-        // NOT enumerated for them, so it denies by absence,
-        // matching the approvals precedent.
+        // Region-switch routes: the named role's wildcard covers
+        // them; the legacy role is deliberately NOT enumerated
+        // for them, so it denies by absence, matching the
+        // approvals precedent.
         for (method, path) in [
             ("GET", "/admin/region-switches"),
             ("PUT", "/admin/region-switches"),
             ("DELETE", "/admin/region-switches"),
         ] {
             assert!(
-                async_std::task::block_on(admin_allowed(&named, method, path)),
+                futures_lite::future::block_on(admin_allowed(&named, method, path)),
                 "named admin must reach {method} {path}"
             );
             assert!(
-                !async_std::task::block_on(admin_allowed(&legacy, method, path)),
+                !futures_lite::future::block_on(admin_allowed(&legacy, method, path)),
                 "legacy admin must be denied {method} {path}"
             );
         }
@@ -246,7 +275,7 @@ mod tests {
         // covers future admin routes; route existence itself is
         // decided by the router before auth, so an unknown path
         // still answers 404 in the request path.)
-        assert!(!async_std::task::block_on(admin_allowed(
+        assert!(!futures_lite::future::block_on(admin_allowed(
             &legacy,
             "GET",
             "/admin/nope"

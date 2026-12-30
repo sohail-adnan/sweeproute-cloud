@@ -1,6 +1,12 @@
 [advisories]
 # RUSTSEC-2026-0543: chrono unmaintained, transitive via worker 0.10 only
 # (direct chrono removed, time crate used instead).
+# RUSTSEC-2025-0052: async-std discontinued; transitive only via
+# casbin 3.0.0 runtime-async-std, the only casbin runtime that builds
+# for wasm32-unknown-unknown (runtime-tokio fails on tokio/fs, proof
+# in crates/policy). Narrow pair with RUSTSEC-2026-0441 below.
+# RUSTSEC-2026-0441: pin-utils unmaintained; macro-only transitive
+# via that same async-std.
 # (sqlx/rsa/libsqlite ignores removed 2026-12-26 with the Axum/PostgreSQL
 # adapter; those packages are no longer in Cargo.lock.)
-ignore = ["RUSTSEC-2026-0543"]
+ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2025-0052", "RUSTSEC-2026-0441"]

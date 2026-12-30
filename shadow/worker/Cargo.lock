@@ -1608,8 +1608,6 @@ dependencies = [
 name = "sweeproute-cloud-shadow-worker"
 version = "0.1.0"
 dependencies = [
- "async-std",
- "casbin",
  "getrandom 0.2.17",
  "hex",
  "serde",
@@ -1618,6 +1616,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "sweeproute-cloud-shadow",
+ "sweeproute-policy",
  "worker",
 ]
 
@@ -1642,6 +1641,13 @@ name = "sweeproute-edge"
 version = "0.1.0"
 dependencies = [
  "url",
+]
+
+[[package]]
+name = "sweeproute-policy"
+version = "0.1.0"
+dependencies = [
+ "casbin",
 ]
 
 [[package]]

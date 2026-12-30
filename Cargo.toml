@@ -6,6 +6,7 @@ members = [
     "crates/edge",
     "crates/sweep",
     "crates/fee-terms",
+    "crates/policy",
     "adapters/cloudflare-worker",
 ]
 

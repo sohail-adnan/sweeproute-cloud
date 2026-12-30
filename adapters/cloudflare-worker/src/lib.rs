@@ -77,6 +77,8 @@ pub(crate) enum ApiError {
     #[error("{0}")]
     Unauthorized(String),
     #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
     Conflict(String),
     #[error("{0}")]
     TooManyRequests(String),
@@ -91,6 +93,7 @@ impl ApiError {
         match self {
             ApiError::BadRequest(_) => 400,
             ApiError::Unauthorized(_) => 401,
+            ApiError::Forbidden(_) => 403,
             ApiError::Conflict(_) => 409,
             ApiError::TooManyRequests(_) => 429,
             ApiError::Internal(_) => 500,
@@ -126,6 +129,10 @@ mod admin;
 mod auth;
 mod config;
 mod modules;
+// The Casbin policy lives once in the shared `sweeproute-policy`
+// crate (crates/policy); this alias keeps the `crate::policy::...`
+// paths the auth code and P13 tests already use.
+use sweeproute_policy as policy;
 mod validation;
 
 use auth::{check_admin_auth, check_auth};

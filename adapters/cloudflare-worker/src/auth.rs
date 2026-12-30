@@ -110,7 +110,42 @@ fn rate_limit_bucket(token: &str) -> String {
     hex::encode(&Sha256::digest(token.as_bytes())[..8])
 }
 
-/// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only.
+/// Combined authentication + Casbin authorisation for `/admin/*` routes
+/// (P13): authenticates the bearer token via `admin_auth_decision`
+/// (preserving the 401/503/token-distinctness rules), then enforces the
+/// route-level decision through `policy::admin_allowed` (403 on policy deny).
+pub(crate) async fn authorize_admin_request(
+    presented: &str,
+    admin_secret: Option<&str>,
+    api_secret: Option<&str>,
+    method: &str,
+    path: &str,
+) -> std::result::Result<(), crate::ApiError> {
+    match admin_auth_decision(presented, admin_secret, api_secret) {
+        AdminAuth::Authorized => {
+            let identity = crate::policy::AdminIdentity {
+                id: "legacy-admin".to_string(),
+                named: false,
+            };
+            if crate::policy::admin_allowed(&identity, method, path).await {
+                Ok(())
+            } else {
+                Err(crate::ApiError::Forbidden(
+                    "admin role may not use this route".to_string(),
+                ))
+            }
+        }
+        AdminAuth::Forbidden => Err(crate::ApiError::Unauthorized(
+            "invalid admin bearer token".to_string(),
+        )),
+        AdminAuth::NotConfigured => Err(crate::ApiError::Unavailable(
+            "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
+        )),
+    }
+}
+
+/// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only,
+/// then enforce the route-level decision through the Casbin policy.
 pub(crate) async fn check_admin_auth(
     req: &Request,
     env: &Env,
@@ -123,15 +158,9 @@ pub(crate) async fn check_admin_auth(
     }
     let admin = crate::config::admin_auth_token(env);
     let api = crate::config::api_auth_token(env);
-    match admin_auth_decision(&token, admin.as_deref(), api.as_deref()) {
-        AdminAuth::Authorized => Ok(()),
-        AdminAuth::Forbidden => Err(crate::ApiError::Unauthorized(
-            "invalid admin bearer token".to_string(),
-        )),
-        AdminAuth::NotConfigured => Err(crate::ApiError::Unavailable(
-            "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
-        )),
-    }
+    let method = crate::modules::method_str(&req.method());
+    let path = req.path();
+    authorize_admin_request(&token, admin.as_deref(), api.as_deref(), method, &path).await
 }
 
 /// Pure bearer decision (C4.R1): an empty or missing configured secret

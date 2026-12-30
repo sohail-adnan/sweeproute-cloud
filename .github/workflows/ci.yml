@@ -310,6 +310,10 @@ jobs:
               ;;
             policy-test)
               # Packet 2: Casbin policy feature must keep its decision matrix green.
+              # The matrix tests live in the shared sweeproute-policy crate
+              # (crates/policy) since C-C2-FIX2; run them explicitly, plus
+              # the worker suite with the feature compiled in.
+              cargo test --locked -p sweeproute-policy
               cargo test --locked --manifest-path shadow/worker/Cargo.toml --features mod-policy
               ;;
             wallet-test)
@@ -390,7 +394,7 @@ jobs:
           echo "OK: operator module feature matrix builds (C24.E2)"
 
       - name: ci_cargo_test
-        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-cf-worker
+        run: cargo test --locked -p sweeproute-cloud-core -p sweeproute-fee-terms -p sweeproute-sweep -p sweeproute-cf-worker -p sweeproute-policy
 
       - name: ci_wasm_and_server_build
         run: |
