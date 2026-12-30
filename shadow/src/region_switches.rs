@@ -153,4 +153,65 @@ mod tests {
         // Re-checking A after consulting B gives the same answer.
         assert_eq!(region_switches_match(&operator_a, &config), Ok(true));
     }
+
+    #[test]
+    fn test_stored_switches_refuses_duplicate_and_unknown_regions() {
+        let dup = rows(&[("upi", true), ("upi", false)]);
+        assert!(matches!(
+            stored_switches(&dup),
+            Err(ShadowError::Invalid(_))
+        ));
+        let unknown = rows(&[("atlantis", true)]);
+        assert!(matches!(
+            stored_switches(&unknown),
+            Err(ShadowError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn test_region_switches_clearing_returns_operator_to_undecided() {
+        let config_both = wire_config(serde_json::json!([
+            {"region": "upi", "enabled": true},
+            {"region": "gulf", "enabled": false}
+        ]));
+        let config_upi_only = wire_config(serde_json::json!([
+            {"region": "upi", "enabled": true}
+        ]));
+        let config_empty = wire_config(serde_json::json!([]));
+
+        // Before clearing: both regions decided.
+        let both = rows(&[("upi", true), ("gulf", false)]);
+        assert_eq!(region_switches_match(&both, &config_both), Ok(true));
+
+        // After clearing "gulf": "gulf" is undecided again, so a config
+        // that still names "gulf" is refused while one naming only "upi" matches.
+        let upi_only = rows(&[("upi", true)]);
+        assert_eq!(region_switches_match(&upi_only, &config_both), Ok(false));
+        assert_eq!(region_switches_match(&upi_only, &config_upi_only), Ok(true));
+        assert_eq!(region_switches_match(&upi_only, &config_empty), Ok(false));
+
+        // After clearing "upi": operator is fully undecided; only empty matches.
+        assert_eq!(region_switches_match(&[], &config_upi_only), Ok(false));
+        assert_eq!(region_switches_match(&[], &config_empty), Ok(true));
+    }
+
+    #[test]
+    fn test_region_switches_signed_config_verify_and_match_end_to_end() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let signing = SigningKey::from_bytes(&[9u8; 32]);
+        let public = signing.verifying_key().to_bytes();
+        let mut config = wire_config(serde_json::json!([
+            {"region": "upi", "enabled": true},
+            {"region": "spei", "enabled": false}
+        ]));
+        config.signature_hex = hex::encode(signing.sign(&config.canonical_bytes()).to_bytes());
+        assert!(config.verify("platform-1", &public, 0).is_ok());
+
+        let exact = rows(&[("upi", true), ("spei", false)]);
+        assert_eq!(region_switches_match(&exact, &config), Ok(true));
+        let wrong_value = rows(&[("upi", true), ("spei", true)]);
+        assert_eq!(region_switches_match(&wrong_value, &config), Ok(false));
+        assert_eq!(region_switches_match(&[], &config), Ok(false));
+    }
 }
