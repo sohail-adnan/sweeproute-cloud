@@ -148,6 +148,54 @@ fn test_region_switch_routes_are_admin_signed_config_routes() {
     assert!(handlers.contains("region switch mismatch"));
 }
 
+#[cfg(feature = "mod-signed-config")]
+#[test]
+fn test_region_switch_payload_parsing_and_publish_lock_contract() {
+    // PUT /admin/region-switches and DELETE /admin/region-switches
+    // reject unknown fields and missing required fields with 400.
+    assert!(
+        parse_body::<SetRegionSwitch>(r#"{"operatorId":"op-a","region":"upi","enabled":true}"#)
+            .is_ok()
+    );
+    assert!(parse_body::<SetRegionSwitch>(r#"{"operatorId":"op-a","region":"upi"}"#).is_err());
+    assert!(
+        parse_body::<SetRegionSwitch>(
+            r#"{"operatorId":"op-a","region":"upi","enabled":true,"extra":1}"#
+        )
+        .is_err()
+    );
+    assert!(parse_body::<ClearRegionSwitch>(r#"{"operatorId":"op-a","region":"upi"}"#).is_ok());
+    assert!(parse_body::<ClearRegionSwitch>(r#"{"operatorId":"op-a"}"#).is_err());
+    assert!(
+        parse_body::<ClearRegionSwitch>(r#"{"operatorId":"op-a","region":"upi","enabled":false}"#)
+            .is_err()
+    );
+
+    // Handlers enforce per-operator scoping and 400 on unknown region.
+    let rs = include_str!("region_switches.rs");
+    assert!(rs.contains("WHERE operator_id = ?1 ORDER BY region"));
+    assert!(rs.contains("WHERE operator_id = ?1 AND region = ?2"));
+    assert!(rs.contains("validate_region_name(region).is_err()"));
+    assert!(rs.contains("err(400, \"unknown region\")"));
+
+    // Publish lock in handlers.rs checks region_switches_match before
+    // batching the config insert, licence upsert, and audit row, and
+    // returns 409 on both Ok(false) and Err(_) so a refused publish
+    // writes neither a config version nor an audit row.
+    let handlers = include_str!("handlers.rs");
+    let match_pos = handlers
+        .find("region_switches_match(&stored, &config)")
+        .expect("publish check");
+    let batch_pos = handlers[match_pos..]
+        .find("database\n        .batch(vec![insert_config, upsert_licence, audit])")
+        .expect("publish batch");
+    let check_block = &handlers[match_pos..match_pos + batch_pos];
+    assert!(
+        check_block.contains("Ok(false) => {\n            return Err(err(\n                409,")
+    );
+    assert!(check_block.contains("Err(_) => {\n            return Err(err(\n                409,"));
+}
+
 #[test]
 fn test_packet6_search_route_is_admin_only() {
     assert_eq!(
