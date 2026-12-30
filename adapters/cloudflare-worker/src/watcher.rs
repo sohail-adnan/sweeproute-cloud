@@ -54,17 +54,7 @@ pub(crate) fn rpc_url_for_chain(env: &Env, chain_id: u64) -> Option<String> {
     // `wrangler secret put <CHAIN>_RPC_URL`, not in wrangler.toml [vars].
     // The deploy gate (scripts/verify_wrangler_config.py) attests the
     // secret name when the [vars] value is empty.
-    let raw = env
-        .secret(key)
-        .ok()
-        .map(|v| v.to_string())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            env.var(key)
-                .ok()
-                .map(|v| v.to_string())
-                .filter(|s| !s.trim().is_empty())
-        })?;
+    let raw = crate::config::secret_or_var(env, key)?;
     validate_outbound_url(&raw).then_some(raw)
 }
 

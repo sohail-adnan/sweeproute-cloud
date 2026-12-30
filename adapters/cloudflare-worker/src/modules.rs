@@ -155,7 +155,7 @@ pub(crate) fn enabled(compiled: bool, runtime_value: Option<&str>) -> bool {
 
 /// Whether this module is live in the current Worker environment.
 pub(crate) fn module_enabled(env: &Env, module: &OperatorModule) -> bool {
-    let runtime_value = env.var(module.runtime_var).ok().map(|v| v.to_string());
+    let runtime_value = crate::config::module_runtime_flag(env, module.runtime_var);
     enabled(compiled_in(module), runtime_value.as_deref())
 }
 
