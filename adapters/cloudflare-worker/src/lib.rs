@@ -133,6 +133,7 @@ mod admin_control;
 mod auth;
 mod config;
 mod mcp;
+mod mcp_catalogue;
 mod modules;
 // The Casbin policy lives once in the shared `sweeproute-policy`
 // crate (crates/policy); this alias keeps the `crate::policy::...`
