@@ -92,6 +92,37 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         default_enabled: true,
     },
     OperatorModule {
+        name: "keys",
+        feature: "mod-keys",
+        runtime_var: "MODULE_KEYS_ENABLED",
+        routes: &[
+            ("GET", "/admin/operators/keys"),
+            ("POST", "/admin/operators/keys"),
+            ("DELETE", "/admin/operators/keys"),
+        ],
+        tables: &["operator_keys"],
+        default_enabled: true,
+    },
+    OperatorModule {
+        name: "signed-config",
+        feature: "mod-signed-config",
+        runtime_var: "MODULE_SIGNED_CONFIG_ENABLED",
+        routes: &[
+            ("GET", "/operator/config"),
+            ("POST", "/admin/signed-config"),
+            ("POST", "/admin/licence/revoke"),
+            ("GET", "/admin/region-switches"),
+            ("PUT", "/admin/region-switches"),
+            ("DELETE", "/admin/region-switches"),
+        ],
+        tables: &[
+            "licence_state",
+            "signed_config_versions",
+            "operator_region_switches",
+        ],
+        default_enabled: true,
+    },
+    OperatorModule {
         name: "mcp",
         feature: "mod-mcp",
         runtime_var: "MODULE_MCP_ENABLED",
@@ -150,6 +181,8 @@ pub(crate) fn compiled_in(module: &OperatorModule) -> bool {
         "admin-audit" => cfg!(feature = "mod-admin-audit"),
         "admin-deployments" => cfg!(feature = "mod-admin-deployments"),
         "chains" => cfg!(feature = "mod-chains"),
+        "keys" => cfg!(feature = "mod-keys"),
+        "signed-config" => cfg!(feature = "mod-signed-config"),
         "mcp" => cfg!(feature = "mod-mcp"),
         _ => false,
     }
@@ -258,6 +291,8 @@ mod tests {
                 "admin-audit",
                 "admin-deployments",
                 "chains",
+                "keys",
+                "signed-config",
                 "mcp",
             ]
         );

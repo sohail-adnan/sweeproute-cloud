@@ -45,6 +45,18 @@ pub(crate) fn admin_auth_token(env: &Env) -> Option<String> {
     read_secret(env, "ADMIN_AUTH_TOKEN")
 }
 
+pub(crate) fn admin_identities_json(env: &Env) -> Option<String> {
+    read_secret(env, "ADMIN_IDENTITIES_JSON")
+}
+
+pub(crate) fn platform_public_key_hex(env: &Env) -> Option<String> {
+    filter_non_blank(read_var(env, "PLATFORM_PUBLIC_KEY_HEX"))
+}
+
+pub(crate) fn platform_key_id(env: &Env) -> Option<String> {
+    filter_non_blank(read_var(env, "PLATFORM_KEY_ID"))
+}
+
 pub(crate) fn api_auth_token(env: &Env) -> Option<String> {
     read_secret(env, "API_AUTH_TOKEN")
 }

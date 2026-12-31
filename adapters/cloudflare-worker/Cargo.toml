@@ -18,6 +18,8 @@ default = [
     "mod-admin-audit",
     "mod-admin-deployments",
     "mod-chains",
+    "mod-keys",
+    "mod-signed-config",
     "mod-mcp",
 ]
 mod-admin-ui = []
@@ -26,12 +28,15 @@ mod-admin-policies = []
 mod-admin-audit = []
 mod-admin-deployments = []
 mod-chains = []
+mod-keys = []
+mod-signed-config = []
 mod-mcp = []
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
