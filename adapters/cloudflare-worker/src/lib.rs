@@ -205,7 +205,7 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 }
 
-async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
+async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
@@ -245,7 +245,7 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
     }
 
     #[cfg(feature = "mod-mcp")]
-    if req.path() == "/mcp" {
+    if req.path() == "/mcp" && modules::is_mcp_enabled(&env) {
         return mcp::handle_http(req, &env).await;
     }
 

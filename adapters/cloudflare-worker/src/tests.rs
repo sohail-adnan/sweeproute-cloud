@@ -401,7 +401,7 @@ fn test_mcp_c1_module_gate_defaults_off_and_unmounts_mcp() {
         mcp_mod.routes,
         &[("POST", "/mcp"), ("GET", "/mcp"), ("DELETE", "/mcp")]
     );
-    assert!(mcp_mod.tables.is_empty());
+    assert_eq!(mcp_mod.tables, [] as [&str; 0]);
     assert_eq!(method_str(&Method::Delete), "DELETE");
     assert_eq!(route_module("POST", "/mcp").map(|m| m.name), Some("mcp"));
 
@@ -430,12 +430,9 @@ fn test_mcp_c1_auth_wall_refuses_unauth_wrong_token_and_misconfigured_503() {
     assert_eq!(unset.status(), 503);
 
     // Non-distinct admin/api tokens -> 503.
-    let merged = futures_lite::future::block_on(authorize_mcp_request(
-        "same",
-        Some("same"),
-        Some("same"),
-    ))
-    .unwrap_err();
+    let merged =
+        futures_lite::future::block_on(authorize_mcp_request("same", Some("same"), Some("same")))
+            .unwrap_err();
     assert_eq!(merged.status(), 503);
 
     // Unauthenticated (empty bearer) -> 401.
@@ -562,6 +559,55 @@ fn test_mcp_c1_handshake_tools_list_empty_and_unknown_tool() {
     };
     assert_eq!(status, 400);
     assert_eq!(body["error"]["code"], -32700);
+
+    // 7. ping -> empty object result
+    let ping_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "ping"
+    });
+    let McpOutcome::Json(ping_resp) =
+        handle_mcp_json(McpCaller::Admin, ping_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for ping");
+    };
+    assert_eq!(ping_resp["id"], 5);
+    assert_eq!(ping_resp["result"], serde_json::json!({}));
+
+    // 8. tools/call without params.name -> invalid_input in tool error shape
+    let missing_name_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {}
+    });
+    let McpOutcome::Json(missing_name_resp) =
+        handle_mcp_json(McpCaller::Admin, missing_name_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for tools/call without name");
+    };
+    assert_eq!(missing_name_resp["result"]["isError"], true);
+    let missing_err: serde_json::Value = serde_json::from_str(
+        missing_name_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(missing_err["code"], "invalid_input");
+
+    // 9. Wrong jsonrpc version -> HTTP 400, JSON-RPC -32600
+    let bad_ver = serde_json::json!({
+        "jsonrpc": "1.0",
+        "id": 7,
+        "method": "ping"
+    });
+    let McpOutcome::JsonError { status, body } =
+        handle_mcp_json(McpCaller::Admin, bad_ver.to_string().as_bytes())
+    else {
+        panic!("expected JsonError for jsonrpc != 2.0");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(body["error"]["code"], -32600);
 }
 
 #[test]

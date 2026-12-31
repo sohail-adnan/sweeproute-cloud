@@ -263,9 +263,7 @@ pub(crate) async fn authorize_mcp_request(
 async fn check_mcp_auth(req: &Request, env: &Env) -> std::result::Result<McpCaller, ApiError> {
     let token = presented_bearer(req);
     if is_rate_limited(env, &rate_limit_bucket(&token)).await {
-        return Err(ApiError::TooManyRequests(
-            "rate limit exceeded".to_string(),
-        ));
+        return Err(ApiError::TooManyRequests("rate limit exceeded".to_string()));
     }
     let admin = crate::config::admin_auth_token(env);
     let api = crate::config::api_auth_token(env);
@@ -398,7 +396,10 @@ pub(crate) fn handle_mcp_json(caller: McpCaller, body: &[u8]) -> McpOutcome {
                 .and_then(|p| p.get("name"))
                 .and_then(Value::as_str)
             else {
-                let err = McpError::new(McpErrorCode::InvalidInput, "tools/call requires params.name");
+                let err = McpError::new(
+                    McpErrorCode::InvalidInput,
+                    "tools/call requires params.name",
+                );
                 return jsonrpc_ok(id, err.to_tool_result());
             };
             let Some(_tool) = TOOL_CATALOGUE.iter().find(|t| t.name == name) else {
@@ -429,11 +430,8 @@ pub(crate) async fn handle_http(mut req: Request, env: &Env) -> Result<Response>
         return Ok(resp);
     }
 
-    let bytes = match req.bytes().await {
-        Ok(b) => b,
-        Err(_) => {
-            return crate::err_json(env, 400, "failed to read request body");
-        }
+    let Ok(bytes) = req.bytes().await else {
+        return crate::err_json(env, 400, "failed to read request body");
     };
 
     match handle_mcp_json(caller, &bytes) {

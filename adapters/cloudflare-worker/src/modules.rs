@@ -216,6 +216,15 @@ pub(crate) fn route_disabled(env: &Env, method: &Method, path: &str) -> bool {
     route_module(method_label, path).is_some_and(|module| !module_enabled(env, module))
 }
 
+/// Whether the MCP module is compiled in and enabled at runtime.
+#[cfg(feature = "mod-mcp")]
+pub(crate) fn is_mcp_enabled(env: &Env) -> bool {
+    OPERATOR_MODULES
+        .iter()
+        .find(|module| module.name == "mcp")
+        .is_some_and(|module| module_enabled(env, module))
+}
+
 /// The operator module that owns a route, if any. Merchant removal
 /// targets and core routes return `None` here by design.
 pub(crate) fn route_module(method: &str, path: &str) -> Option<&'static OperatorModule> {
