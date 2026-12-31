@@ -14,7 +14,7 @@ use sweeproute_core::shared::signedconfig::wire::WireConfig;
 use sweeproute_core::shared::signedconfig::{
     MAX_REVOCATION_GRACE_DAYS, RailRegion, RegionSwitches, verify_config,
 };
-use worker::{Env, Response, Result, Router};
+use worker::{Env, Request, Response, Result, Router};
 
 use crate::ApiError;
 use crate::policy::Scope;
@@ -242,6 +242,147 @@ pub(crate) async fn handle_operator_config(env: &Env, operator_id: &str) -> Resu
             )
         }
         Ok(None) => ApiError::NotFound("signed config not found".to_string()).into_response(env),
+        Err(e) => e.into_response(env),
+    }
+}
+
+// ------------------------------------------------ credential health ingest
+
+/// Health status of one operator secret, as reported by the node
+/// (C6 ingest port). Wire spelling matches the shadow core type
+/// (`shadow/src/secret_health.rs`): lowercase, closed set.
+#[cfg(feature = "mod-operator-credential-health")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CredentialHealthStatus {
+    Ok,
+    Expiring,
+    Expired,
+    Missing,
+}
+
+#[cfg(feature = "mod-operator-credential-health")]
+impl CredentialHealthStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Expiring => "expiring",
+            Self::Expired => "expired",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+/// One credential-health report from an operator node (C6 ingest
+/// port of the shadow core's `SecretHealthReport`). Metadata only:
+/// a name, a SHA-256 fingerprint, a status, and an optional expiry.
+/// There is no field a secret value could occupy, and unknown
+/// fields are refused, so one cannot be smuggled in either.
+#[cfg(feature = "mod-operator-credential-health")]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CredentialHealthReport {
+    pub(crate) operator_id: String,
+    pub(crate) name: String,
+    pub(crate) fingerprint: String,
+    pub(crate) status: CredentialHealthStatus,
+    pub(crate) expires_at: Option<u64>,
+}
+
+/// Pure validation, ported field for field from the shadow core
+/// type's `validate` (`shadow/src/secret_health.rs`): non-empty
+/// operator id, a bounded name over `[A-Za-z0-9._-]`, and a
+/// fingerprint that is exactly one lowercase SHA-256 hex digest.
+/// Every failure maps to the shadow handler's one flat 400.
+#[cfg(feature = "mod-operator-credential-health")]
+pub(crate) fn validate_credential_health_report(
+    report: &CredentialHealthReport,
+) -> std::result::Result<(), ApiError> {
+    let invalid = || ApiError::BadRequest("secret health report invalid".to_string());
+    if report.operator_id.trim().is_empty() {
+        return Err(invalid());
+    }
+    if report.name.is_empty()
+        || report.name.len() > 64
+        || !report
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(invalid());
+    }
+    let fingerprint_ok = report.fingerprint.len() == 64
+        && report
+            .fingerprint
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+    if !fingerprint_ok {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Operator ingest handler for `POST /operator/credential-health`
+/// (C6 port of the shadow Worker's `report_secret_health`,
+/// `shadow/worker/src/services.rs`). The caller is already
+/// authenticated and Casbin-authorised for the heartbeat-write
+/// scope by `crate::auth::check_operator_auth` in `lib.rs`; like
+/// the shadow handler, the report must also name that same
+/// operator (403 on a cross-operator report, checked before
+/// validation, in the shadow's order).
+/// Route entry for the ingest: authenticate and Casbin-authorise
+/// the scoped operator key through the one auth gateway
+/// (`crate::auth`), then hand the request to the report handler.
+#[cfg(feature = "mod-operator-credential-health")]
+pub(crate) async fn handle_credential_health_route(
+    req: &mut Request,
+    env: &Env,
+) -> Result<Response> {
+    let identity = match crate::auth::check_operator_auth(req, env).await {
+        Ok(identity) => identity,
+        Err(e) => return e.into_response(env),
+    };
+    handle_credential_health_report(req, env, &identity).await
+}
+
+#[cfg(feature = "mod-operator-credential-health")]
+pub(crate) async fn handle_credential_health_report(
+    req: &mut Request,
+    env: &Env,
+    identity: &crate::policy::Identity,
+) -> Result<Response> {
+    let report: CredentialHealthReport = match read_json_body(req, env).await? {
+        Ok(b) => b,
+        Err(resp) => return Ok(resp),
+    };
+    if report.operator_id != identity.operator_id {
+        return ApiError::Forbidden("cross-operator access refused".to_string()).into_response(env);
+    }
+    if let Err(e) = validate_credential_health_report(&report) {
+        return e.into_response(env);
+    }
+    let expires_at = report
+        .expires_at
+        .map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+    match crate::d1_store::upsert_credential_health(
+        env,
+        &report.operator_id,
+        &report.name,
+        &report.fingerprint,
+        report.status.as_str(),
+        expires_at,
+        i64::try_from(crate::now_unix_seconds()).unwrap_or(i64::MAX),
+    )
+    .await
+    {
+        Ok(()) => crate::ok_json(
+            env,
+            &serde_json::json!({
+                "status": "recorded",
+                "operatorId": report.operator_id,
+                "name": report.name,
+            }),
+        ),
         Err(e) => e.into_response(env),
     }
 }

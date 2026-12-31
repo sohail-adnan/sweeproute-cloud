@@ -322,6 +322,11 @@ fn test_mcp_c2_module_gates_and_routes_registered() {
         ("POST", "/admin/operators/keys", "keys"),
         ("DELETE", "/admin/operators/keys", "keys"),
         ("GET", "/operator/config", "signed-config"),
+        (
+            "POST",
+            "/operator/credential-health",
+            "operator-credential-health",
+        ),
         ("POST", "/admin/signed-config", "signed-config"),
         ("POST", "/admin/licence/revoke", "signed-config"),
         ("GET", "/admin/region-switches", "signed-config"),
@@ -508,6 +513,56 @@ fn test_mcp_c2_auth_and_casbin_for_ported_routes() {
         .unwrap_err()
         .status(),
         403
+    );
+
+    // 4. Operator route POST /operator/credential-health (C6
+    // ingest): HeartbeatWrite scope required, exactly the shadow
+    // gateway rule. A heartbeat-write key passes; a config-read
+    // key is refused 403; a wrong secret is refused 401.
+    let heartbeat_row = OperatorKeyRecord {
+        operator_id: "op-a".to_string(),
+        key_hash: key_hash.clone(),
+        scopes: serde_json::to_string(&vec![Scope::HeartbeatWrite]).unwrap(),
+        revoked: 0,
+        status: "active".to_string(),
+    };
+    assert!(
+        futures_lite::future::block_on(authorize_operator_request(
+            &heartbeat_row,
+            &secret_hex,
+            "POST",
+            "/operator/credential-health",
+        ))
+        .is_ok(),
+        "heartbeat-write key must pass POST /operator/credential-health"
+    );
+    assert_eq!(
+        futures_lite::future::block_on(authorize_operator_request(
+            &heartbeat_row,
+            &hex::encode([0x11u8; 32]),
+            "POST",
+            "/operator/credential-health",
+        ))
+        .unwrap_err()
+        .status(),
+        401,
+        "wrong operator secret must be 401 on the ingest route"
+    );
+    let config_only_row = OperatorKeyRecord {
+        scopes: serde_json::to_string(&vec![Scope::ConfigRead]).unwrap(),
+        ..heartbeat_row
+    };
+    assert_eq!(
+        futures_lite::future::block_on(authorize_operator_request(
+            &config_only_row,
+            &secret_hex,
+            "POST",
+            "/operator/credential-health",
+        ))
+        .unwrap_err()
+        .status(),
+        403,
+        "config-read key must be 403 on the ingest route"
     );
 }
 

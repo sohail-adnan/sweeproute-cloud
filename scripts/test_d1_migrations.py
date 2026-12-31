@@ -599,6 +599,41 @@ def main() -> int:
     except sqlite3.IntegrityError:
         pass
 
+    # C6 ingest: the deployed Worker's writer is the upsert in
+    # d1_store.rs (ported from the shadow's report_secret_health).
+    # Extracted verbatim, it round-trips through the read handler's
+    # SQL above: a first report lands, a second report for the same
+    # (operator, name) updates that row instead of duplicating it.
+    store_rs = (
+        root / "adapters" / "cloudflare-worker" / "src" / "d1_store.rs"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r'"(INSERT INTO credential_health .*?reported_at = excluded\.reported_at)"',
+        store_rs,
+        re.DOTALL,
+    )
+    assert match, "credential-health ingest upsert not found in d1_store.rs"
+    ingest_sql = re.sub(r"\s+", " ", match.group(1).replace("\\\n", " ")).strip()
+    # sqlite3 wants qmark placeholders for a sequence; D1's ?N
+    # numbering is positional, so the translation is exact.
+    ingest_sql = re.sub(r"\?\d+", "?", ingest_sql)
+    conn.execute(ingest_sql, ("op-1", "api-key", "ef" * 32, "ok", None, 1800001000))
+    rows = conn.execute(list_sql).fetchall()
+    assert [r[2] for r in rows] == ["api-key", "webhook"], f"ingest rows: {rows}"
+    assert rows[0][3] == "ef" * 32 and rows[0][4] == "ok", f"ingest update: {rows[0]}"
+    assert rows[0][5] is None and rows[0][6] == 1800001000
+    conn.execute(
+        ingest_sql, ("op-1", "api-key", "12" * 32, "expired", 1700000000, 1800002000)
+    )
+    count = conn.execute(
+        "SELECT COUNT(*) FROM credential_health WHERE operator_id = 'op-1'"
+        " AND name = 'api-key'"
+    ).fetchone()[0]
+    assert count == 1, f"re-report duplicated the row: count {count}"
+    rows = conn.execute(list_sql).fetchall()
+    assert rows[0][3] == "12" * 32 and rows[0][4] == "expired"
+    assert rows[0][5] == 1700000000 and rows[0][6] == 1800002000
+
     print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 

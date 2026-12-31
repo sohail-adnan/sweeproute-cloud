@@ -136,6 +136,92 @@ fn test_c6_credential_health_route_registered_and_admin_only() {
 }
 
 #[test]
+fn test_c6_ingest_route_registered_and_operator_only() {
+    // The ingest route is dispatched in lib.rs behind the operator
+    // auth gateway (never the API token, never the admin token),
+    // registered in the module registry under its own flag, and
+    // its D1 write lives in the central store, not the handler.
+    let lib = include_str!("../lib.rs");
+    assert!(lib.contains("(Method::Post, \"/operator/credential-health\")"));
+    assert!(lib.contains("handle_credential_health_route"));
+    let modules = include_str!("../modules.rs");
+    assert!(modules.contains("(\"POST\", \"/operator/credential-health\")"));
+    assert!(modules.contains("MODULE_OPERATOR_CREDENTIAL_HEALTH_ENABLED"));
+    assert!(modules.contains("\"mod-operator-credential-health\""));
+    let control = include_str!("../admin_control.rs");
+    assert!(control.contains("deny_unknown_fields"));
+    assert!(!control.contains("secret_value"));
+    let store = include_str!("../d1_store.rs");
+    assert!(store.contains("INSERT INTO credential_health"));
+    assert!(store.contains("ON CONFLICT (operator_id, name) DO UPDATE SET"));
+}
+
+#[test]
+fn test_c6_ingest_report_validation_matches_shadow() {
+    use crate::admin_control::{
+        CredentialHealthReport, CredentialHealthStatus, validate_credential_health_report,
+    };
+    // Wire shape parity with the shadow core SecretHealthReport:
+    // camelCase fields, lowercase status, unknown fields refused
+    // so a secret value cannot ride along.
+    let report: CredentialHealthReport = serde_json::from_str(
+        r#"{"operatorId":"op-a","name":"node-master-key","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"ok","expiresAt":null}"#,
+    )
+    .expect("shadow-shaped report parses");
+    assert_eq!(report.status, CredentialHealthStatus::Ok);
+    assert_eq!(report.status.as_str(), "ok");
+    assert!(validate_credential_health_report(&report).is_ok());
+    assert!(serde_json::from_str::<CredentialHealthReport>(
+        r#"{"operatorId":"op-a","name":"x","fingerprint":"abc","status":"ok","expiresAt":null,"secretValue":"leak"}"#
+    )
+    .is_err());
+    // Fingerprint must be exactly one lowercase SHA-256 digest.
+    let mut short = report;
+    short.fingerprint = "abcd".into();
+    assert_eq!(
+        validate_credential_health_report(&short)
+            .unwrap_err()
+            .status(),
+        400
+    );
+    let parse = |fingerprint: &str, name: &str, operator_id: &str| -> CredentialHealthReport {
+        serde_json::from_value(serde_json::json!({
+            "operatorId": operator_id,
+            "name": name,
+            "fingerprint": fingerprint,
+            "status": "ok",
+            "expiresAt": null,
+        }))
+        .expect("report shape parses")
+    };
+    let upper = parse(&"A".repeat(64), "node-master-key", "op-a");
+    assert!(validate_credential_health_report(&upper).is_err());
+    // Name rules: bounded, [A-Za-z0-9._-] only.
+    let bad_name = parse(&"a".repeat(64), "has space", "op-a");
+    assert!(validate_credential_health_report(&bad_name).is_err());
+    let long_name = parse(&"a".repeat(64), &"n".repeat(65), "op-a");
+    assert!(validate_credential_health_report(&long_name).is_err());
+    // Operator id must be present.
+    let no_operator = parse(&"a".repeat(64), "node-master-key", "  ");
+    assert!(validate_credential_health_report(&no_operator).is_err());
+    // Every status word maps to its stored text.
+    for (wire, stored) in [
+        ("ok", "ok"),
+        ("expiring", "expiring"),
+        ("expired", "expired"),
+        ("missing", "missing"),
+    ] {
+        let parsed: CredentialHealthReport = serde_json::from_str(&format!(
+            r#"{{"operatorId":"op-a","name":"k","fingerprint":"{}","status":"{wire}","expiresAt":1800000000}}"#,
+            "b".repeat(64)
+        ))
+        .expect("status parses");
+        assert_eq!(parsed.status.as_str(), stored);
+        assert_eq!(parsed.expires_at, Some(1_800_000_000));
+    }
+}
+
+#[test]
 fn test_c6_credential_health_row_shape_matches_shadow() {
     // Shape parity with the shadow control plane's SecretHealthRow
     // (shadow/worker/src/services.rs): same seven fields, same

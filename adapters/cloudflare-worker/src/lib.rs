@@ -267,7 +267,7 @@ pub(crate) async fn upsert_fee_policy(
     Ok(normalized)
 }
 
-async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
     {
@@ -311,8 +311,9 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
 
     // Admin routes authorise against ADMIN_IDENTITIES_JSON or
     // ADMIN_AUTH_TOKEN (C22.E2); /operator/config authorises against
-    // scoped operator keys (ConfigRead); every other authenticated
-    // route uses API_AUTH_TOKEN.
+    // scoped operator keys (ConfigRead) and /operator/credential-health
+    // against scoped operator keys (HeartbeatWrite); every other
+    // authenticated route uses API_AUTH_TOKEN.
     if req.path().starts_with("/admin/") {
         if let Err(e) = check_admin_auth(&req, &env).await {
             return e.into_response(&env);
@@ -330,6 +331,19 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
         #[cfg(not(feature = "mod-signed-config"))]
         {
             return err_json(&env, 404, "route not found: /operator/config");
+        }
+    } else if (req.method(), req.path().as_str()) == (Method::Post, "/operator/credential-health") {
+        // C6 ingest port: scoped operator keys only, heartbeat-write
+        // scope enforced through the same Casbin gateway as
+        // /operator/config (crates/policy), never the API token and
+        // never the admin token.
+        #[cfg(feature = "mod-operator-credential-health")]
+        {
+            return admin_control::handle_credential_health_route(&mut req, &env).await;
+        }
+        #[cfg(not(feature = "mod-operator-credential-health"))]
+        {
+            return err_json(&env, 404, "route not found: /operator/credential-health");
         }
     } else if let Err(e) = check_auth(&req, &env).await {
         return e.into_response(&env);

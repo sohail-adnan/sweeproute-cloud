@@ -88,6 +88,7 @@ m = g(r.sub, p.sub, r.dom) && keyMatch(r.dom, p.dom) && keyMatch2(r.obj, p.obj) 
 const POLICY: &str = r#"
 p, scope:config-read, *, /operator/config, GET
 p, scope:heartbeat-write, *, /operator/heartbeat, POST
+p, scope:heartbeat-write, *, /operator/credential-health, POST
 p, scope:catchup-write, *, /operator/catchup, POST
 p, admin-named, platform, /admin/*, *
 p, admin-legacy, platform, /admin/operators, GET
@@ -191,6 +192,26 @@ mod tests {
             &id,
             "POST",
             "/operator/heartbeat"
+        )));
+        // Credential-health ingest (C6 port) rides the same
+        // heartbeat-write scope as the shadow gateway rule.
+        assert!(futures_lite::future::block_on(operator_allowed(
+            &id,
+            "POST",
+            "/operator/credential-health"
+        )));
+        // A config-read-only key does not gain the ingest write.
+        let reader = identity(vec![Scope::ConfigRead]);
+        assert!(!futures_lite::future::block_on(operator_allowed(
+            &reader,
+            "POST",
+            "/operator/credential-health"
+        )));
+        // Right scope, wrong method: the ingest is POST-only.
+        assert!(!futures_lite::future::block_on(operator_allowed(
+            &id,
+            "GET",
+            "/operator/credential-health"
         )));
         // No catchup scope: denied by absence.
         assert!(!futures_lite::future::block_on(operator_allowed(
@@ -298,6 +319,19 @@ mod tests {
             )),
             "legacy admin must be denied POST /admin/credential-health"
         );
+        // The ingest write is operator-scoped only: neither admin
+        // role gains POST /operator/credential-health by accident
+        // (the admin wildcard covers /admin/* paths only).
+        for identity in [&named, &legacy] {
+            assert!(
+                !futures_lite::future::block_on(admin_allowed(
+                    identity,
+                    "POST",
+                    "/operator/credential-health"
+                )),
+                "admin must be denied POST /operator/credential-health"
+            );
+        }
         // The legacy role holds only enumerated routes: anything
         // else denies by absence. (The named role's wildcard also
         // covers future admin routes; route existence itself is

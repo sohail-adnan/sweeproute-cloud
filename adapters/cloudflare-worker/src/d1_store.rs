@@ -600,6 +600,48 @@ pub(crate) async fn upsert_region_switch(
     Ok(())
 }
 
+/// Record one credential-health report (C6 ingest port): the
+/// latest report per (operator, name) wins, so a re-report updates
+/// the stored row in place instead of duplicating it. Same upsert
+/// the shadow Worker runs for `POST /operator/credential-health`
+/// (`shadow/worker/src/services.rs`). Metadata only — the table
+/// has no column a secret value could occupy.
+#[cfg(feature = "mod-operator-credential-health")]
+pub(crate) async fn upsert_credential_health(
+    env: &Env,
+    operator_id: &str,
+    name: &str,
+    fingerprint: &str,
+    status: &str,
+    expires_at: Option<i64>,
+    reported_at: i64,
+) -> std::result::Result<(), crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    db.prepare(
+        "INSERT INTO credential_health (operator_id, name, fingerprint, status, \
+                expires_at, reported_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT (operator_id, name) DO UPDATE SET \
+           fingerprint = excluded.fingerprint, status = excluded.status, \
+           expires_at = excluded.expires_at, reported_at = excluded.reported_at",
+    )
+    .bind(&[
+        operator_id.into(),
+        name.into(),
+        fingerprint.into(),
+        status.into(),
+        expires_at.map_or(worker::wasm_bindgen::JsValue::NULL, |v| (v as f64).into()),
+        (reported_at as f64).into(),
+    ])
+    .map_err(|e| crate::ApiError::Internal(e.to_string()))?
+    .run()
+    .await
+    .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    Ok(())
+}
+
 pub(crate) async fn delete_region_switch(
     env: &Env,
     operator_id: &str,
