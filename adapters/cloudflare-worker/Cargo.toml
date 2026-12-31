@@ -18,6 +18,7 @@ default = [
     "mod-admin-audit",
     "mod-admin-deployments",
     "mod-chains",
+    "mod-mcp",
 ]
 mod-admin-ui = []
 mod-admin-operators = []
@@ -25,6 +26,7 @@ mod-admin-policies = []
 mod-admin-audit = []
 mod-admin-deployments = []
 mod-chains = []
+mod-mcp = []
 
 [lib]
 crate-type = ["cdylib", "rlib"]

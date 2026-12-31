@@ -54,7 +54,7 @@ async fn binding_rate_limited(env: &Env, key: &str) -> Option<bool> {
 /// The rate-limit decision for one auth check: the platform
 /// binding when it answers, the per-isolate limiters
 /// otherwise (row 20).
-async fn is_rate_limited(env: &Env, key: &str) -> bool {
+pub(crate) async fn is_rate_limited(env: &Env, key: &str) -> bool {
     match binding_rate_limited(env, key).await {
         Some(limited) => limited,
         None => rate_limited(key),
@@ -94,14 +94,14 @@ pub(crate) fn admin_auth_decision(
     }
 }
 
-fn presented_bearer(req: &Request) -> String {
+pub(crate) fn presented_bearer(req: &Request) -> String {
     let header = req.headers().get("authorization").ok().flatten();
     sweeproute_core::edge::parse_bearer(header.as_deref())
         .unwrap_or("")
         .to_string()
 }
 
-fn rate_limit_bucket(token: &str) -> String {
+pub(crate) fn rate_limit_bucket(token: &str) -> String {
     use sha2::{Digest, Sha256};
     // First 8 bytes of the token's SHA-256, hex. DefaultHasher is
     // not stable across Rust versions and is not a cryptographic

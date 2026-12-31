@@ -32,6 +32,7 @@ pub(crate) struct OperatorModule {
     pub(crate) runtime_var: &'static str,
     pub(crate) routes: &'static [(&'static str, &'static str)],
     pub(crate) tables: &'static [&'static str],
+    pub(crate) default_enabled: bool,
 }
 
 /// Every flaggable operator-control module. Health, authentication,
@@ -48,6 +49,7 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
             ("GET", "/admin.js"),
         ],
         tables: &[],
+        default_enabled: true,
     },
     OperatorModule {
         name: "admin-operators",
@@ -55,6 +57,7 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         runtime_var: "MODULE_ADMIN_OPERATORS_ENABLED",
         routes: &[("GET", "/admin/operators"), ("POST", "/admin/operators")],
         tables: &["operators"],
+        default_enabled: true,
     },
     OperatorModule {
         name: "admin-policies",
@@ -62,6 +65,7 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         runtime_var: "MODULE_ADMIN_POLICIES_ENABLED",
         routes: &[("GET", "/admin/policies"), ("PUT", "/admin/policies")],
         tables: &["fee_policies", "fee_policy_audit_log"],
+        default_enabled: true,
     },
     OperatorModule {
         name: "admin-audit",
@@ -69,6 +73,7 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         runtime_var: "MODULE_ADMIN_AUDIT_ENABLED",
         routes: &[("GET", "/admin/audit-log")],
         tables: &["fee_policy_audit_log"],
+        default_enabled: true,
     },
     OperatorModule {
         name: "admin-deployments",
@@ -76,6 +81,7 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         runtime_var: "MODULE_ADMIN_DEPLOYMENTS_ENABLED",
         routes: &[("GET", "/admin/deployments"), ("PUT", "/admin/deployments")],
         tables: &["factory_deployments"],
+        default_enabled: true,
     },
     OperatorModule {
         name: "chains",
@@ -83,6 +89,15 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         runtime_var: "MODULE_CHAINS_ENABLED",
         routes: &[("GET", "/chains")],
         tables: &[],
+        default_enabled: true,
+    },
+    OperatorModule {
+        name: "mcp",
+        feature: "mod-mcp",
+        runtime_var: "MODULE_MCP_ENABLED",
+        routes: &[("POST", "/mcp"), ("GET", "/mcp"), ("DELETE", "/mcp")],
+        tables: &[],
+        default_enabled: false,
     },
 ];
 
@@ -135,6 +150,7 @@ pub(crate) fn compiled_in(module: &OperatorModule) -> bool {
         "admin-audit" => cfg!(feature = "mod-admin-audit"),
         "admin-deployments" => cfg!(feature = "mod-admin-deployments"),
         "chains" => cfg!(feature = "mod-chains"),
+        "mcp" => cfg!(feature = "mod-mcp"),
         _ => false,
     }
 }
@@ -147,19 +163,40 @@ pub(crate) fn runtime_allows(value: Option<&str>) -> bool {
     sweeproute_core::edge::env_flag_allows(value)
 }
 
-/// The one enablement rule: compiled in AND runtime-allowed.
-/// Runtime configuration can only subtract, never add.
+/// The one enablement rule: compiled in AND runtime-allowed,
+/// respecting each module's default-on vs default-off posture.
+pub(crate) fn enabled_with_default(
+    compiled: bool,
+    default_enabled: bool,
+    runtime_value: Option<&str>,
+) -> bool {
+    if !compiled {
+        return false;
+    }
+    match runtime_value {
+        None if !default_enabled => false,
+        other => runtime_allows(other),
+    }
+}
+
+/// The one enablement rule for default-on modules: compiled in AND
+/// runtime-allowed. Runtime configuration can only subtract, never add.
+#[cfg(test)]
 pub(crate) fn enabled(compiled: bool, runtime_value: Option<&str>) -> bool {
-    compiled && runtime_allows(runtime_value)
+    enabled_with_default(compiled, true, runtime_value)
 }
 
 /// Whether this module is live in the current Worker environment.
 pub(crate) fn module_enabled(env: &Env, module: &OperatorModule) -> bool {
     let runtime_value = crate::config::module_runtime_flag(env, module.runtime_var);
-    enabled(compiled_in(module), runtime_value.as_deref())
+    enabled_with_default(
+        compiled_in(module),
+        module.default_enabled,
+        runtime_value.as_deref(),
+    )
 }
 
-/// Convert a worker::Method to its canonical uppercase string (GET/POST/PUT)
+/// Convert a worker::Method to its canonical uppercase string (GET/POST/PUT/DELETE)
 /// or "" for any other variant. Single source of truth for the method-to-string
 /// conversion used by both handle_request and route_disabled.
 pub(crate) fn method_str(method: &Method) -> &'static str {
@@ -167,6 +204,7 @@ pub(crate) fn method_str(method: &Method) -> &'static str {
         Method::Get => "GET",
         Method::Post => "POST",
         Method::Put => "PUT",
+        Method::Delete => "DELETE",
         _ => "",
     }
 }
@@ -211,6 +249,7 @@ mod tests {
                 "admin-audit",
                 "admin-deployments",
                 "chains",
+                "mcp",
             ]
         );
         for module in OPERATOR_MODULES {

@@ -128,6 +128,7 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
 mod admin;
 mod auth;
 mod config;
+mod mcp;
 mod modules;
 // The Casbin policy lives once in the shared `sweeproute-policy`
 // crate (crates/policy); this alias keeps the `crate::policy::...`
@@ -241,6 +242,11 @@ async fn handle_request(mut req: Request, env: Env, _ctx: Context) -> Result<Res
             return admin::static_asset("application/javascript; charset=utf-8", admin::ADMIN_JS);
         }
         _ => {}
+    }
+
+    #[cfg(feature = "mod-mcp")]
+    if req.path() == "/mcp" {
+        return mcp::handle_http(req, &env).await;
     }
 
     // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
