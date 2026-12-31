@@ -544,6 +544,61 @@ def main() -> int:
     except sqlite3.IntegrityError:
         pass
 
+    # C6: 0014 adds credential_health (ported from shadow migration
+    # 0006); the deployed Worker's list handler query, extracted
+    # verbatim from admin.rs, returns the seeded rows joined with
+    # operator names in (operator_id, name) order, and the status
+    # CHECK rejects values outside ok/expiring/expired/missing.
+    mig_0014 = mig_dir / "0014_d1_credential_health.sql"
+    assert mig_0014.exists(), "0014 credential health migration missing (C6)"
+    conn.executescript(mig_0014.read_text(encoding="utf-8"))
+    # The reopened connection above does not inherit the FK pragma;
+    # the FK assertion below needs it on (D1 enforces FKs itself).
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON;")
+    assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1
+    admin_rs = (root / "adapters" / "cloudflare-worker" / "src" / "admin.rs").read_text(
+        encoding="utf-8"
+    )
+    match = re.search(
+        r'"(SELECT s\.operator_id AS operatorId.*?LIMIT 100)"', admin_rs, re.DOTALL
+    )
+    assert match, "credential-health list query not found in admin.rs"
+    list_sql = re.sub(r"\s+", " ", match.group(1).replace("\\\n", " ")).strip()
+    conn.execute(
+        "INSERT INTO credential_health (operator_id, name, fingerprint, status,"
+        " expires_at, reported_at) VALUES ('op-1', 'webhook', ?, 'missing', NULL, 1799999500)",
+        ("cd" * 32,),
+    )
+    conn.execute(
+        "INSERT INTO credential_health (operator_id, name, fingerprint, status,"
+        " expires_at, reported_at) VALUES ('op-1', 'api-key', ?, 'expiring', 1800000000, 1799999000)",
+        ("ab" * 32,),
+    )
+    rows = conn.execute(list_sql).fetchall()
+    assert [r[2] for r in rows] == ["api-key", "webhook"], f"order/rows: {rows}"
+    assert rows[0][0] == "op-1" and rows[0][1] == "Op", f"join columns: {rows[0]}"
+    assert rows[0][4] == "expiring" and rows[0][5] == 1800000000
+    assert rows[1][4] == "missing" and rows[1][5] is None
+    try:
+        conn.execute(
+            "INSERT INTO credential_health (operator_id, name, fingerprint, status,"
+            " expires_at, reported_at) VALUES ('op-1', 'bad', 'x', 'bogus', NULL, 1)"
+        )
+        print("FAIL: credential_health accepted status 'bogus'", file=sys.stderr)
+        return 1
+    except sqlite3.IntegrityError:
+        pass
+    try:
+        conn.execute(
+            "INSERT INTO credential_health (operator_id, name, fingerprint, status,"
+            " expires_at, reported_at) VALUES ('ghost', 'api-key', 'x', 'ok', NULL, 1)"
+        )
+        print("FAIL: credential_health accepted unknown operator", file=sys.stderr)
+        return 1
+    except sqlite3.IntegrityError:
+        pass
+
     print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 

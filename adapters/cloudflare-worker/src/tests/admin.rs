@@ -113,3 +113,77 @@ fn test_c23_admin_ui_matches_worker_contract() {
     assert!(admin.contains("\"operator already exists\""));
     assert!(!admin.contains("or storage failure"));
 }
+
+#[test]
+fn test_c6_credential_health_route_registered_and_admin_only() {
+    // The route is in the admin API path list (so programmatic
+    // requests never fall back to the SPA shell), in the module
+    // registry under its own flag, and behind the same admin auth
+    // wall as every other /admin route in lib.rs.
+    let admin = include_str!("../admin.rs");
+    assert!(admin.contains("\"/admin/credential-health\""));
+    assert!(admin.contains("get_async(\"/admin/credential-health\""));
+    assert!(admin.contains("credentialHealth"));
+    let modules = include_str!("../modules.rs");
+    assert!(modules.contains("(\"GET\", \"/admin/credential-health\")"));
+    assert!(modules.contains("MODULE_ADMIN_CREDENTIAL_HEALTH_ENABLED"));
+    assert!(modules.contains("\"credential_health\""));
+    let lib = include_str!("../lib.rs");
+    assert!(lib.contains("check_admin_auth"));
+    // No secret value can ride along: the handler file names no
+    // secret-bearing field for this route.
+    assert!(!admin.contains("secret_value"));
+}
+
+#[test]
+fn test_c6_credential_health_row_shape_matches_shadow() {
+    // Shape parity with the shadow control plane's SecretHealthRow
+    // (shadow/worker/src/services.rs): same seven fields, same
+    // camelCase wire names, expiresAt nullable. The envelope is
+    // {credentialHealth: rows}, exactly as the shadow serves it.
+    let row = crate::admin::CredentialHealthRow {
+        operator_id: "op-1".to_string(),
+        operator_name: "Operator One".to_string(),
+        name: "api-key".to_string(),
+        fingerprint: "ab".repeat(32),
+        status: "expiring".to_string(),
+        expires_at: Some(1_800_000_000),
+        reported_at: 1_799_999_000,
+    };
+    let value = serde_json::to_value(&row).expect("row serializes");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "operatorId": "op-1",
+            "operatorName": "Operator One",
+            "name": "api-key",
+            "fingerprint": "ab".repeat(32),
+            "status": "expiring",
+            "expiresAt": 1_800_000_000,
+            "reportedAt": 1_799_999_000,
+        })
+    );
+    let envelope = serde_json::json!({ "credentialHealth": [value] });
+    assert_eq!(
+        envelope["credentialHealth"].as_array().map(Vec::len),
+        Some(1)
+    );
+    // A missing expiry stays JSON null, never a fabricated date.
+    let row = crate::admin::CredentialHealthRow {
+        operator_id: "op-1".to_string(),
+        operator_name: "Operator One".to_string(),
+        name: "webhook".to_string(),
+        fingerprint: "cd".repeat(32),
+        status: "missing".to_string(),
+        expires_at: None,
+        reported_at: 1_799_999_500,
+    };
+    let value = serde_json::to_value(&row).expect("row serializes");
+    assert_eq!(value["expiresAt"], serde_json::Value::Null);
+    assert_eq!(value["status"], "missing");
+    // The wire shape round-trips through the same type D1 fills.
+    let back: crate::admin::CredentialHealthRow =
+        serde_json::from_value(value).expect("row deserializes");
+    assert_eq!(back.operator_id, "op-1");
+    assert_eq!(back.expires_at, None);
+}

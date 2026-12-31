@@ -23,6 +23,7 @@ const ADMIN_API_PATHS: &[&str] = &[
     "/admin/policies",
     "/admin/audit-log",
     "/admin/deployments",
+    "/admin/credential-health",
     "/admin/operators/keys",
     "/admin/region-switches",
     "/admin/signed-config",
@@ -427,6 +428,52 @@ pub(crate) async fn upsert_deployment(
         .ok_or_else(|| crate::ApiError::Internal("deployment upsert did not persist".to_string()))
 }
 
+/// One credential-health row as the console reads it (C6): the
+/// deployed-Worker twin of the shadow control plane's
+/// `SecretHealthRow` (`shadow/worker/src/services.rs`). Metadata
+/// only — a name, a SHA-256 fingerprint, a status, an optional
+/// expiry, and the report time. No secret value can appear here:
+/// the table has no column that could hold one.
+#[cfg(feature = "mod-admin-credential-health")]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CredentialHealthRow {
+    pub(crate) operator_id: String,
+    pub(crate) operator_name: String,
+    pub(crate) name: String,
+    pub(crate) fingerprint: String,
+    pub(crate) status: String,
+    pub(crate) expires_at: Option<i64>,
+    pub(crate) reported_at: i64,
+}
+
+/// Admin list: latest credential-health report per operator and
+/// secret name (the table's primary key is (operator_id, name), so
+/// every stored row is already the latest report), joined with the
+/// operator name so the console needs no second lookup per row.
+/// Same query the shadow Worker serves for this route.
+#[cfg(feature = "mod-admin-credential-health")]
+pub(crate) async fn list_credential_health(
+    env: &Env,
+) -> std::result::Result<Vec<CredentialHealthRow>, crate::ApiError> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    let stmt = db.prepare(
+        "SELECT s.operator_id AS operatorId, o.name AS operatorName, \
+         s.name AS name, s.fingerprint AS fingerprint, s.status AS status, \
+         s.expires_at AS expiresAt, s.reported_at AS reportedAt \
+         FROM credential_health s JOIN operators o ON o.id = s.operator_id \
+         ORDER BY s.operator_id, s.name LIMIT 100",
+    );
+    let res = stmt
+        .all()
+        .await
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    res.results::<CredentialHealthRow>()
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))
+}
+
 /// Dispatch admin operators/audit/deployments routes. Returns `None`
 /// for any other path so the main router keeps ownership. Caller has
 /// already authorised the distinct admin token (C22.E2).
@@ -518,6 +565,13 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
     let router = router.get_async("/admin/deployments", |_req, ctx| async move {
         match list_deployments(&ctx.env).await {
             Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "deployments": list })),
+            Err(e) => e.into_response(&ctx.env),
+        }
+    });
+    #[cfg(feature = "mod-admin-credential-health")]
+    let router = router.get_async("/admin/credential-health", |_req, ctx| async move {
+        match list_credential_health(&ctx.env).await {
+            Ok(list) => crate::ok_json(&ctx.env, &serde_json::json!({ "credentialHealth": list })),
             Err(e) => e.into_response(&ctx.env),
         }
     });

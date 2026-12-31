@@ -17,6 +17,7 @@ default = [
     "mod-admin-policies",
     "mod-admin-audit",
     "mod-admin-deployments",
+    "mod-admin-credential-health",
     "mod-chains",
     "mod-keys",
     "mod-signed-config",
@@ -27,6 +28,7 @@ mod-admin-operators = []
 mod-admin-policies = []
 mod-admin-audit = []
 mod-admin-deployments = []
+mod-admin-credential-health = []
 mod-chains = []
 mod-keys = []
 mod-signed-config = []
