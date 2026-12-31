@@ -1,0 +1,96 @@
+{
+  "note": "Gate 6 token-based duplication baseline (threshold 50 normalised tokens, adapters/ + crates/ production Rust). Ratchet only: entries and counts may only shrink; every entry names its cleanup packet.",
+  "threshold_tokens": 50,
+  "entries": [
+    {
+      "id": "03cd209b0510184f",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin.rs:232",
+        "adapters/cloudflare-worker/src/admin.rs:292"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin.rs"
+    },
+    {
+      "id": "2d57c14d92a8639f",
+      "count": 2,
+      "locations": [
+        "crates/fee-terms/src/requests.rs:103",
+        "crates/fee-terms/src/requests.rs:117"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in crates/fee-terms/src/requests.rs"
+    },
+    {
+      "id": "3a97fe2ff2b7c965",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/mcp.rs:554",
+        "adapters/cloudflare-worker/src/mcp.rs:572"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/mcp.rs"
+    },
+    {
+      "id": "407645c8d23e461d",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin.rs:325",
+        "adapters/cloudflare-worker/src/admin.rs:336"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin.rs"
+    },
+    {
+      "id": "635ab22a200909b7",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin.rs:449",
+        "adapters/cloudflare-worker/src/admin.rs:466"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin.rs"
+    },
+    {
+      "id": "6a9f14b21992949f",
+      "count": 2,
+      "locations": [
+        "crates/core/src/payment_plane.rs:116",
+        "crates/core/src/payment_plane.rs:129"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in crates/core/src/payment_plane.rs"
+    },
+    {
+      "id": "7fa715a9bb763232",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin.rs:304",
+        "adapters/cloudflare-worker/src/admin_control.rs:28"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin.rs"
+    },
+    {
+      "id": "ae1bc20c29cd1b65",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin.rs:435",
+        "adapters/cloudflare-worker/src/admin.rs:505"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin.rs"
+    },
+    {
+      "id": "c87c016bced2391f",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin_control.rs:273",
+        "adapters/cloudflare-worker/src/admin_control.rs:353"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin_control.rs"
+    },
+    {
+      "id": "d51af051380f27da",
+      "count": 2,
+      "locations": [
+        "adapters/cloudflare-worker/src/admin.rs:209",
+        "adapters/cloudflare-worker/src/admin.rs:273"
+      ],
+      "cleanup_packet": "Gate 6 cleanup packet: extract shared helper for the duplicated block in adapters/cloudflare-worker/src/admin.rs"
+    }
+  ]
+}

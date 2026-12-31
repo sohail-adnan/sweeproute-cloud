@@ -136,6 +136,11 @@ jobs:
         run: |
           python3 scripts/check_worker_wiring.py --self-test
           python3 scripts/check_worker_wiring.py
+
+      - name: ci_duplication_gate
+        run: |
+          python3 scripts/check_duplication_gate.py --self-test
+          python3 scripts/check_duplication_gate.py --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
       - name: ci_hand_rolled_registry_probe
         run: |
           python3 scripts/check_hand_rolled_registry.py --self-test
