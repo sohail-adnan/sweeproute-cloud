@@ -28,10 +28,7 @@ use crate::admin::{
     AuditLogRecord, CreateOperatorReq, FactoryDeploymentRecord, OperatorRecord, clamp_audit_limit,
     validate_create_operator, validate_deployment,
 };
-use crate::auth::{
-    AdminAuth, admin_auth_decision, bearer_authorized, is_rate_limited, presented_bearer,
-    rate_limit_bucket,
-};
+use crate::auth::{is_rate_limited, presented_bearer, rate_limit_bucket};
 use crate::modules::{OperatorModule, route_module};
 
 pub(crate) use crate::mcp_catalogue::{
@@ -57,30 +54,9 @@ pub(crate) async fn authorize_mcp_request(
     admin_secret: Option<&str>,
     api_secret: Option<&str>,
 ) -> std::result::Result<McpCaller, ApiError> {
-    match admin_auth_decision(presented, admin_secret, api_secret) {
-        AdminAuth::Authorized => {
-            let identity = crate::policy::AdminIdentity {
-                id: "legacy-admin".to_string(),
-                named: false,
-            };
-            if crate::policy::admin_allowed(&identity, "POST", "/mcp").await {
-                Ok(McpCaller::Admin)
-            } else {
-                Err(ApiError::Forbidden(
-                    "admin role may not use /mcp".to_string(),
-                ))
-            }
-        }
-        AdminAuth::NotConfigured => Err(ApiError::Unavailable(
-            "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
-        )),
-        AdminAuth::Forbidden => {
-            if bearer_authorized(presented, api_secret) {
-                Ok(McpCaller::Api)
-            } else {
-                Err(ApiError::Unauthorized("invalid bearer token".to_string()))
-            }
-        }
+    match crate::auth::mcp_request_caller(presented, admin_secret, api_secret).await? {
+        crate::auth::McpCallerKind::Admin => Ok(McpCaller::Admin),
+        crate::auth::McpCallerKind::Api => Ok(McpCaller::Api),
     }
 }
 
@@ -314,11 +290,7 @@ async fn authorize_tool_call(
 ) -> std::result::Result<(), McpError> {
     let (route_method, route_path) = match (caller, tool.scope) {
         (McpCaller::Admin, ToolScope::Admin { method, path }) => {
-            let identity = crate::policy::AdminIdentity {
-                id: "legacy-admin".to_string(),
-                named: false,
-            };
-            if !crate::policy::admin_allowed(&identity, method, path).await {
+            if !crate::auth::mcp_admin_allowed(method, path).await {
                 return Err(McpError::new(
                     McpErrorCode::Forbidden,
                     "admin role may not use this tool",
