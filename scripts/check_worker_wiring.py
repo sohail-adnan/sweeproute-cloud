@@ -123,9 +123,18 @@ def _cfg_test_files(src_dir: pathlib.Path, rs_files: list[pathlib.Path]) -> set[
         text = path.read_text(encoding="utf-8", errors="replace")
         for match in CFG_TEST_MOD_RE.finditer(text):
             mod_name = match.group(1)
-            excluded.add(path.parent / f"{mod_name}.rs")
-            excluded.add(path.parent / mod_name / "mod.rs")
-            if path.stem not in ("lib", "main", "mod"):
+            # Rust resolves `mod <name>;` from a directory-owner file
+            # (lib.rs, main.rs, mod.rs) to a sibling file, and from
+            # any other file <stem>.rs to <stem>/<name>.rs. Excluding
+            # both shapes for every declaration wrongly excluded
+            # same-named production siblings of a test root (the
+            # tests.rs declarations of `mod admin;` excluded the
+            # production src/admin.rs from scanning — audit D-A1 on
+            # PR 221). Resolve exactly the way the compiler does.
+            if path.stem in ("lib", "main", "mod"):
+                excluded.add(path.parent / f"{mod_name}.rs")
+                excluded.add(path.parent / mod_name / "mod.rs")
+            else:
                 excluded.add(path.parent / path.stem / f"{mod_name}.rs")
                 excluded.add(path.parent / path.stem / mod_name / "mod.rs")
     return excluded
