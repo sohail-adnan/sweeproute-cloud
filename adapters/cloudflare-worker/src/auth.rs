@@ -320,6 +320,60 @@ pub(crate) fn bearer_authorized(presented: &str, secret: Option<&str>) -> bool {
     }
 }
 
+/// Caller kind for the MCP endpoint. The decision itself lives in this
+/// module (Gate 1: token comparisons and policy calls happen only here);
+/// `mcp.rs` consumes the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpCallerKind {
+    Admin,
+    Api,
+}
+
+/// Whether the legacy admin identity may use `method` on `path`, asked
+/// through the policy gateway (C-C2). The MCP layer cannot name an admin
+/// identity, so its per-tool admin checks go through this function.
+pub(crate) async fn mcp_admin_allowed(method: &str, path: &str) -> bool {
+    let identity = crate::policy::AdminIdentity {
+        id: "legacy-admin".to_string(),
+        named: false,
+    };
+    crate::policy::admin_allowed(&identity, method, path).await
+}
+
+/// Pure + Casbin MCP authentication decision (MCP-C1/C3).
+///
+/// Reuses `admin_auth_decision` and `bearer_authorized` so the 503
+/// unset/non-distinct token posture and 401 refusal match HTTP routes.
+pub(crate) async fn mcp_request_caller(
+    presented: &str,
+    admin_secret: Option<&str>,
+    api_secret: Option<&str>,
+) -> std::result::Result<McpCallerKind, crate::ApiError> {
+    match admin_auth_decision(presented, admin_secret, api_secret) {
+        AdminAuth::Authorized => {
+            if mcp_admin_allowed("POST", "/mcp").await {
+                Ok(McpCallerKind::Admin)
+            } else {
+                Err(crate::ApiError::Forbidden(
+                    "admin role may not use /mcp".to_string(),
+                ))
+            }
+        }
+        AdminAuth::NotConfigured => Err(crate::ApiError::Unavailable(
+            "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
+        )),
+        AdminAuth::Forbidden => {
+            if bearer_authorized(presented, api_secret) {
+                Ok(McpCallerKind::Api)
+            } else {
+                Err(crate::ApiError::Unauthorized(
+                    "invalid bearer token".to_string(),
+                ))
+            }
+        }
+    }
+}
+
 pub(crate) async fn check_auth(
     req: &Request,
     env: &Env,

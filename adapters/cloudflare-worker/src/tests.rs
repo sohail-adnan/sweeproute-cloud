@@ -504,7 +504,7 @@ fn test_mcp_c1_handshake_tools_list_empty_and_unknown_tool() {
         McpOutcome::Accepted
     ));
 
-    // 3. tools/list -> empty catalogue
+    // 3. tools/list -> API caller sees list_supported_chains only
     let list_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -516,14 +516,16 @@ fn test_mcp_c1_handshake_tools_list_empty_and_unknown_tool() {
         panic!("expected JSON response for tools/list");
     };
     assert_eq!(list_resp["id"], 2);
-    assert_eq!(list_resp["result"]["tools"], serde_json::json!([]));
+    let api_tools = list_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(api_tools.len(), 1);
+    assert_eq!(api_tools[0]["name"], "list_supported_chains");
 
-    // 4. tools/call on empty catalogue -> not_found in tool error shape
+    // 4. tools/call on unknown tool -> not_found in tool error shape
     let call_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
-        "params": { "name": "list_operators", "arguments": {} }
+        "params": { "name": "nonexistent_tool", "arguments": {} }
     });
     let McpOutcome::Json(call_resp) =
         handle_mcp_json(McpCaller::Admin, call_req.to_string().as_bytes())
@@ -1194,4 +1196,506 @@ fn u0_cloud_edition_spa_fallback_preserves_api_auth() {
     assert!(!is_spa_fallback_path("/health", true));
     assert!(!is_spa_fallback_path("/chains", true));
     assert!(!is_spa_fallback_path("/assets/missing.js", true));
+}
+
+#[test]
+fn test_mcp_c3_catalogue_scopes_and_tools_list() {
+    use super::mcp::{McpCaller, McpOutcome, TOOL_CATALOGUE, handle_mcp_json, validate_catalogue};
+
+    assert!(validate_catalogue(TOOL_CATALOGUE).is_ok());
+
+    let list_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+    });
+
+    // Admin token sees the 7 admin tools and NOT list_supported_chains.
+    let McpOutcome::Json(admin_resp) =
+        handle_mcp_json(McpCaller::Admin, list_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for admin tools/list");
+    };
+    let admin_names: Vec<&str> = admin_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().expect("tool name"))
+        .collect();
+    assert_eq!(
+        admin_names,
+        [
+            "list_operators",
+            "create_operator",
+            "list_audit_log",
+            "list_deployments",
+            "upsert_deployment",
+            "get_fee_policy",
+            "upsert_fee_policy",
+        ]
+    );
+
+    // API token sees ONLY list_supported_chains and NONE of the admin tools.
+    let McpOutcome::Json(api_resp) =
+        handle_mcp_json(McpCaller::Api, list_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for api tools/list");
+    };
+    let api_names: Vec<&str> = api_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().expect("tool name"))
+        .collect();
+    assert_eq!(api_names, ["list_supported_chains"]);
+}
+
+#[test]
+fn test_mcp_c3_per_tool_authorised_refused_and_cross_scope_proofs() {
+    use std::cell::RefCell;
+    use sweeproute_core::FeePolicyConfig;
+    use sweeproute_core::edge::PageParams;
+    use sweeproute_fee_terms::UpsertPolicyReq;
+
+    use super::ApiError;
+    use super::admin::{AuditLogRecord, FactoryDeploymentRecord, OperatorRecord};
+    use super::mcp::{
+        BoxFuture, McpBackend, McpCaller, McpOutcome, authorize_mcp_request,
+        handle_mcp_json_with_backend,
+    };
+    use super::modules::OperatorModule;
+
+    struct MockBackend {
+        disabled_module: Option<&'static str>,
+        duplicate_operator: bool,
+        conflict_deployment: bool,
+        last_policy_actor: RefCell<Option<String>>,
+    }
+
+    impl McpBackend for MockBackend {
+        fn module_enabled(&self, module: &OperatorModule) -> bool {
+            self.disabled_module != Some(module.name)
+        }
+
+        fn list_operators<'a>(
+            &'a self,
+            params: &'a PageParams,
+        ) -> BoxFuture<'a, std::result::Result<(Vec<OperatorRecord>, Option<String>), ApiError>>
+        {
+            Box::pin(async move {
+                Ok((
+                    vec![OperatorRecord {
+                        id: "0x1111111111111111111111111111111111111111".to_string(),
+                        name: format!("op-limit-{}", params.limit),
+                        operator_collector: "0x1111111111111111111111111111111111111111"
+                            .to_string(),
+                        status: "active".to_string(),
+                        policy_epoch: 1,
+                        created_at: "2026-12-30T00:00:00Z".to_string(),
+                    }],
+                    params.cursor.clone().or(Some("next-1".to_string())),
+                ))
+            })
+        }
+
+        fn create_operator<'a>(
+            &'a self,
+            name: &'a str,
+            collector: &'a str,
+        ) -> BoxFuture<'a, std::result::Result<OperatorRecord, ApiError>> {
+            Box::pin(async move {
+                if self.duplicate_operator {
+                    return Err(ApiError::Conflict("operator already exists".to_string()));
+                }
+                Ok(OperatorRecord {
+                    id: collector.to_ascii_lowercase(),
+                    name: name.to_string(),
+                    operator_collector: collector.to_string(),
+                    status: "active".to_string(),
+                    policy_epoch: 0,
+                    created_at: "2026-12-30T00:00:00Z".to_string(),
+                })
+            })
+        }
+
+        fn list_audit_log<'a>(
+            &'a self,
+            limit: i64,
+            after: Option<i64>,
+        ) -> BoxFuture<'a, std::result::Result<(Vec<AuditLogRecord>, Option<String>), ApiError>>
+        {
+            Box::pin(async move {
+                Ok((
+                    vec![AuditLogRecord {
+                        id: after.unwrap_or(10),
+                        chain_id: 8453,
+                        operator_collector: "0x1111111111111111111111111111111111111111"
+                            .to_string(),
+                        recipient: "0x0000000000000000000000000000000000000000".to_string(),
+                        old_flat_usd_micros: None,
+                        new_flat_usd_micros: 100_000,
+                        old_platform_bps: None,
+                        new_platform_bps: 10,
+                        old_operator_bps: None,
+                        new_operator_bps: 20,
+                        actor: format!("limit-{limit}"),
+                        reason: Some("init".to_string()),
+                        created_at: "2026-12-30T00:00:00Z".to_string(),
+                    }],
+                    None,
+                ))
+            })
+        }
+
+        fn list_deployments<'a>(
+            &'a self,
+        ) -> BoxFuture<'a, std::result::Result<Vec<FactoryDeploymentRecord>, ApiError>> {
+            Box::pin(async move {
+                Ok(vec![FactoryDeploymentRecord {
+                    chain_id: 8453,
+                    factory_address: "0x1111111111111111111111111111111111111111".to_string(),
+                    init_code_hash: format!("0x{}", "aa".repeat(32)),
+                    fee_policy_signer: "0x2222222222222222222222222222222222222222".to_string(),
+                    platform_collector: "0x3333333333333333333333333333333333333333".to_string(),
+                    deployed_at: Some("2026-12-30T00:00:00Z".to_string()),
+                }])
+            })
+        }
+
+        fn upsert_deployment<'a>(
+            &'a self,
+            rec: &'a FactoryDeploymentRecord,
+        ) -> BoxFuture<'a, std::result::Result<FactoryDeploymentRecord, ApiError>> {
+            Box::pin(async move {
+                if self.conflict_deployment {
+                    return Err(ApiError::Conflict("deployment conflict".to_string()));
+                }
+                Ok(FactoryDeploymentRecord {
+                    chain_id: rec.chain_id,
+                    factory_address: rec.factory_address.clone(),
+                    init_code_hash: rec.init_code_hash.clone(),
+                    fee_policy_signer: rec.fee_policy_signer.clone(),
+                    platform_collector: rec.platform_collector.clone(),
+                    deployed_at: Some("2026-12-30T00:00:00Z".to_string()),
+                })
+            })
+        }
+
+        fn get_fee_policy<'a>(
+            &'a self,
+            chain_id: u64,
+            operator_collector: &'a str,
+            _recipient: Option<&'a str>,
+        ) -> BoxFuture<'a, std::result::Result<FeePolicyConfig, ApiError>> {
+            Box::pin(async move {
+                let mut cfg = FeePolicyConfig::default_launch(chain_id);
+                cfg.operator_collector = operator_collector.to_string();
+                Ok(cfg)
+            })
+        }
+
+        fn upsert_fee_policy<'a>(
+            &'a self,
+            req: UpsertPolicyReq,
+            actor: &'a str,
+        ) -> BoxFuture<'a, std::result::Result<FeePolicyConfig, ApiError>> {
+            Box::pin(async move {
+                *self.last_policy_actor.borrow_mut() = Some(actor.to_string());
+                if req.policy.epoch == 0 {
+                    return Err(ApiError::Conflict(
+                        "policy epoch conflict or storage failure".to_string(),
+                    ));
+                }
+                Ok(req.policy)
+            })
+        }
+    }
+
+    let call =
+        |caller: McpCaller, name: &str, args: serde_json::Value, backend: &MockBackend| {
+            let req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let McpOutcome::Json(resp) = futures_lite::future::block_on(
+                handle_mcp_json_with_backend(caller, req.to_string().as_bytes(), backend),
+            ) else {
+                panic!("expected JSON response for {name}");
+            };
+            let result = &resp["result"];
+            let is_err = result["isError"].as_bool().unwrap();
+            let text = result["content"][0]["text"].as_str().unwrap();
+            let payload: serde_json::Value = serde_json::from_str(text).unwrap();
+            (is_err, payload)
+        };
+
+    let ok_backend = MockBackend {
+        disabled_module: None,
+        duplicate_operator: false,
+        conflict_deployment: false,
+        last_policy_actor: RefCell::new(None),
+    };
+
+    // Unauthenticated (no token) refused at auth wall (401).
+    let no_tok = futures_lite::future::block_on(authorize_mcp_request(
+        "",
+        Some("admin-secret"),
+        Some("api-secret"),
+    ))
+    .unwrap_err();
+    assert_eq!(no_tok.status(), 401);
+
+    // 1. list_operators (Admin OK, pagination clamped)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "list_operators",
+        serde_json::json!({ "limit": 9999, "cursor": "2026-01-01|0x1" }),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["operators"][0]["name"], "op-limit-500");
+    assert_eq!(val["nextCursor"], "2026-01-01|0x1");
+
+    // 2. create_operator (Admin OK, strict body + duplicate -> conflict)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "create_operator",
+        serde_json::json!({
+            "name": "  Alpha Op  ",
+            "operatorCollector": "0x1111111111111111111111111111111111111111"
+        }),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["name"], "Alpha Op");
+    let (err, val) = call(
+        McpCaller::Admin,
+        "create_operator",
+        serde_json::json!({
+            "name": "Alpha Op",
+            "operatorCollector": "0x1111111111111111111111111111111111111111",
+            "extra": true
+        }),
+        &ok_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "invalid_input");
+    let dup_backend = MockBackend {
+        disabled_module: None,
+        duplicate_operator: true,
+        conflict_deployment: false,
+        last_policy_actor: RefCell::new(None),
+    };
+    let (err, val) = call(
+        McpCaller::Admin,
+        "create_operator",
+        serde_json::json!({
+            "name": "Alpha Op",
+            "operatorCollector": "0x1111111111111111111111111111111111111111"
+        }),
+        &dup_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "conflict");
+
+    // 3. list_audit_log (Admin OK, bad cursor -> invalid_input)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "list_audit_log",
+        serde_json::json!({ "limit": 50, "cursor": "42" }),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["auditLogs"][0]["id"], 42);
+    let (err, val) = call(
+        McpCaller::Admin,
+        "list_audit_log",
+        serde_json::json!({ "cursor": "not-an-int" }),
+        &ok_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "invalid_input");
+
+    // 4. list_deployments (Admin OK)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "list_deployments",
+        serde_json::json!({}),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["deployments"][0]["chainId"], 8453);
+
+    // 5. upsert_deployment (Admin OK, zero field -> invalid_input, conflict -> conflict)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "upsert_deployment",
+        serde_json::json!({
+            "chainId": 8453,
+            "factoryAddress": "0x1111111111111111111111111111111111111111",
+            "initCodeHash": format!("0x{}", "aa".repeat(32)),
+            "feePolicySigner": "0x2222222222222222222222222222222222222222",
+            "platformCollector": "0x3333333333333333333333333333333333333333"
+        }),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["status"], "updated");
+    let (err, val) = call(
+        McpCaller::Admin,
+        "upsert_deployment",
+        serde_json::json!({
+            "chainId": 8453,
+            "factoryAddress": "0x0000000000000000000000000000000000000000",
+            "initCodeHash": format!("0x{}", "aa".repeat(32)),
+            "feePolicySigner": "0x2222222222222222222222222222222222222222",
+            "platformCollector": "0x3333333333333333333333333333333333333333"
+        }),
+        &ok_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "invalid_input");
+    let conflict_dep_backend = MockBackend {
+        conflict_deployment: true,
+        disabled_module: None,
+        duplicate_operator: false,
+        last_policy_actor: RefCell::new(None),
+    };
+    let (err, val) = call(
+        McpCaller::Admin,
+        "upsert_deployment",
+        serde_json::json!({
+            "chainId": 8453,
+            "factoryAddress": "0x1111111111111111111111111111111111111111",
+            "initCodeHash": format!("0x{}", "aa".repeat(32)),
+            "feePolicySigner": "0x2222222222222222222222222222222222222222",
+            "platformCollector": "0x3333333333333333333333333333333333333333"
+        }),
+        &conflict_dep_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "conflict");
+
+    // 6. get_fee_policy (Admin OK, missing required params -> invalid_input)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "get_fee_policy",
+        serde_json::json!({
+            "chainId": 8453,
+            "operatorCollector": "0x1111111111111111111111111111111111111111"
+        }),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["policy"]["chainId"], 8453);
+    let (err, val) = call(
+        McpCaller::Admin,
+        "get_fee_policy",
+        serde_json::json!({ "chainId": 8453 }),
+        &ok_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "invalid_input");
+
+    // 7. upsert_fee_policy (Admin OK, actor="admin-bearer", epoch conflict -> conflict)
+    let (err, val) = call(
+        McpCaller::Admin,
+        "upsert_fee_policy",
+        serde_json::json!({
+            "policy": {
+                "chainId": 8453,
+                "operatorCollector": "0x1111111111111111111111111111111111111111",
+                "recipient": "0x0000000000000000000000000000000000000000",
+                "flatFeeUsdMicros": 100000,
+                "platformFeeBps": 10,
+                "operatorFeeBps": 20,
+                "epoch": 2
+            },
+            "reason": "test"
+        }),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert_eq!(val["status"], "updated");
+    assert_eq!(
+        ok_backend.last_policy_actor.borrow().as_deref(),
+        Some("admin-bearer")
+    );
+    let (err, val) = call(
+        McpCaller::Admin,
+        "upsert_fee_policy",
+        serde_json::json!({
+            "policy": {
+                "chainId": 8453,
+                "operatorCollector": "0x1111111111111111111111111111111111111111",
+                "recipient": "0x0000000000000000000000000000000000000000",
+                "flatFeeUsdMicros": 100000,
+                "platformFeeBps": 10,
+                "operatorFeeBps": 20,
+                "epoch": 0
+            }
+        }),
+        &ok_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "conflict");
+
+    // 8. list_supported_chains (Api OK)
+    let (err, val) = call(
+        McpCaller::Api,
+        "list_supported_chains",
+        serde_json::json!({}),
+        &ok_backend,
+    );
+    assert!(!err);
+    assert!(val.as_array().is_some_and(|a| !a.is_empty()));
+
+    // Cross-scope proofs:
+    // - Admin token CANNOT unlock list_supported_chains -> forbidden
+    let (err, val) = call(
+        McpCaller::Admin,
+        "list_supported_chains",
+        serde_json::json!({}),
+        &ok_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "forbidden");
+
+    // - API token CANNOT unlock any of the 7 admin tools -> forbidden
+    for admin_tool in [
+        "list_operators",
+        "create_operator",
+        "list_audit_log",
+        "list_deployments",
+        "upsert_deployment",
+        "get_fee_policy",
+        "upsert_fee_policy",
+    ] {
+        let (err, val) = call(
+            McpCaller::Api,
+            admin_tool,
+            serde_json::json!({}),
+            &ok_backend,
+        );
+        assert!(err, "api token must be refused for {admin_tool}");
+        assert_eq!(val["code"], "forbidden");
+    }
+
+    // Module gate off -> feature_off
+    let gate_off_backend = MockBackend {
+        disabled_module: Some("admin-operators"),
+        duplicate_operator: false,
+        conflict_deployment: false,
+        last_policy_actor: RefCell::new(None),
+    };
+    let (err, val) = call(
+        McpCaller::Admin,
+        "list_operators",
+        serde_json::json!({}),
+        &gate_off_backend,
+    );
+    assert!(err);
+    assert_eq!(val["code"], "feature_off");
 }
