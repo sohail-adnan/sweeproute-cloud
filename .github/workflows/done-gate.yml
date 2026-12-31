@@ -26,5 +26,8 @@ jobs:
       - name: done_gate_verify_contracts
         run: |
           BASE="${{ github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE="$(git rev-parse HEAD~1)"
+          fi
           python3 scripts/verify_contracts.py --self-test
-          python3 scripts/verify_contracts.py --gate done --base-ref "${BASE:-HEAD~1}"
+          python3 scripts/verify_contracts.py --gate done --base-ref "$BASE"
