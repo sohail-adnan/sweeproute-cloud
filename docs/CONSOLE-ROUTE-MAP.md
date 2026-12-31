@@ -35,3 +35,4 @@ and console home only; C1..C6 and U1 bind the individual screens) are recorded a
 | `GET` | `/chains` | `EXCLUDED` | `-` | Machine/operator API authenticated with `API_AUTH_TOKEN`, not `ADMIN_AUTH_TOKEN`. |
 | `GET` | `/health` | `EXCLUDED` | `-` | Public health check endpoint (non-admin surface; polled by console `#health-pill`). |
 | `GET` | `/operator/config` | `EXCLUDED` | `-` | Ported in MCP-C2; operator-container read of latest signed config (`Scope::ConfigRead`). |
+| `POST` | `/operator/credential-health` | `EXCLUDED` | `-` | Ported in C6 ingest packet; operator-container credential-health report ingest (`Scope::HeartbeatWrite`), machine API the console does not call. |
