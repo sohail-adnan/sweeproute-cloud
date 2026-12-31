@@ -5,33 +5,123 @@
 //! and never store the token.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use sweeproute_core::evm::{ZERO_ADDRESS, format_eip55, parse_address, parse_bytes32};
 use sweeproute_core::find_chain;
-use worker::{Env, Response, Result};
+use worker::{Env, Method, Request, Response, Result};
 
-// Admin UI assets are embedded only when the module is compiled in
-// (C24); with mod-admin-ui off they leave the bundle entirely.
+// Cloud edition UI bundle (U0) embedded via rust-embed only when
+// mod-admin-ui is compiled in (C24); with mod-admin-ui off it leaves
+// the WASM binary completely.
 #[cfg(feature = "mod-admin-ui")]
-pub(crate) const ADMIN_HTML: &str = include_str!("../assets/admin.html");
-#[cfg(not(feature = "mod-admin-ui"))]
-pub(crate) const ADMIN_HTML: &str = "";
-#[cfg(feature = "mod-admin-ui")]
-pub(crate) const ADMIN_CSS: &str = include_str!("../assets/admin.css");
-#[cfg(not(feature = "mod-admin-ui"))]
-pub(crate) const ADMIN_CSS: &str = "";
-#[cfg(feature = "mod-admin-ui")]
-pub(crate) const ADMIN_JS: &str = include_str!("../assets/admin.js");
-#[cfg(not(feature = "mod-admin-ui"))]
-pub(crate) const ADMIN_JS: &str = "";
+#[derive(rust_embed::RustEmbed)]
+#[folder = "assets/cloud-dist/"]
+struct CloudAdminAssets;
 
-pub(crate) fn static_asset(content_type: &str, body: &str) -> Result<Response> {
-    let mut resp = Response::ok(body)?;
+const ADMIN_API_PATHS: &[&str] = &[
+    "/admin/operators",
+    "/admin/policies",
+    "/admin/audit-log",
+    "/admin/deployments",
+    "/admin/operators/keys",
+    "/admin/region-switches",
+    "/admin/signed-config",
+    "/admin/licence/revoke",
+];
+
+fn content_type_for(mime: &str) -> String {
+    if mime.starts_with("text/") || mime == "application/javascript" {
+        format!("{mime}; charset=utf-8")
+    } else {
+        mime.to_string()
+    }
+}
+
+/// Resolve a static UI asset path (`/admin`, `/admin/`, or `/assets/...`)
+/// from the embedded cloud edition bundle.
+#[cfg(feature = "mod-admin-ui")]
+pub(crate) fn resolve_ui_asset(path: &str) -> Option<(String, Cow<'static, [u8]>)> {
+    match path {
+        "/admin" | "/admin/" => {
+            let file = CloudAdminAssets::get("index.html")?;
+            Some(("text/html; charset=utf-8".to_string(), file.data))
+        }
+        _ => {
+            let rel = path.strip_prefix("/assets/")?;
+            if rel.is_empty() || rel.contains("..") {
+                return None;
+            }
+            let key = format!("assets/{rel}");
+            let file = CloudAdminAssets::get(&key)?;
+            Some((content_type_for(file.metadata.mimetype()), file.data))
+        }
+    }
+}
+
+#[cfg(not(feature = "mod-admin-ui"))]
+pub(crate) fn resolve_ui_asset(_path: &str) -> Option<(String, Cow<'static, [u8]>)> {
+    None
+}
+
+/// Whether an `/admin/*` GET request should fall back to the SPA shell.
+/// Admin JSON API paths only fall back on browser HTML navigation
+/// (`Accept: text/html` without `Authorization`); programmatic requests
+/// fall through to `check_admin_auth`.
+pub(crate) fn is_spa_fallback_path(path: &str, accepts_html: bool) -> bool {
+    let Some(rest) = path.strip_prefix("/admin/") else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    if ADMIN_API_PATHS.contains(&path) {
+        accepts_html
+    } else {
+        true
+    }
+}
+
+pub(crate) fn static_asset(content_type: &str, body: &[u8]) -> Result<Response> {
+    let mut resp = Response::from_bytes(body.to_vec())?;
     let headers = resp.headers_mut();
     headers.set("content-type", content_type)?;
     for (name, value) in sweeproute_core::security_headers::SECURITY_HEADERS {
         headers.set(name, value)?;
     }
     Ok(resp)
+}
+
+pub(crate) fn serve_ui_index() -> Result<Response> {
+    let (mime, bytes) = resolve_ui_asset("/admin")
+        .ok_or_else(|| worker::Error::RustError("admin UI bundle is not compiled in".into()))?;
+    static_asset(&mime, &bytes)
+}
+
+/// Serve the cloud edition UI shell (`/admin/`, SPA deep links)
+/// or its static bundle assets (`/assets/*`) when `mod-admin-ui` is enabled.
+pub(crate) fn try_serve_ui(req: &Request) -> Result<Option<Response>> {
+    if req.method() != Method::Get {
+        return Ok(None);
+    }
+    let path = req.path();
+    if let Some((mime, bytes)) = resolve_ui_asset(&path) {
+        return Ok(Some(static_asset(&mime, &bytes)?));
+    }
+    let has_auth = req.headers().get("authorization").ok().flatten().is_some();
+    if !has_auth {
+        let accepts_html = req
+            .headers()
+            .get("accept")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.contains("text/html"));
+        if is_spa_fallback_path(&path, accepts_html)
+            && let Some((mime, bytes)) = resolve_ui_asset("/admin")
+        {
+            return Ok(Some(static_asset(&mime, &bytes)?));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Deserialize)]

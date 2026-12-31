@@ -129,9 +129,9 @@ def validate_coverage(
         if status == "EXCLUDED":
             counts["excluded"] += 1
         elif status in ("COVERED", "GAP"):
-            if page not in console_pages:
+            if (status == "COVERED" or page != "-") and page not in console_pages:
                 errors.append(
-                    f"{method} {path}: console page '{page}' does not exist in admin.html"
+                    f"{method} {path}: console page '{page}' does not exist in console bundle"
                 )
             if status == "COVERED":
                 counts["covered"] += 1
@@ -210,8 +210,15 @@ def main() -> None:
         sys.exit(1)
 
     map_entries = parse_route_map(MAP_PATH.read_text(encoding="utf-8"))
-    console_pages = extract_console_pages((ASSETS_DIR / "admin.html").read_text(encoding="utf-8"))
-    admin_js = (ASSETS_DIR / "admin.js").read_text(encoding="utf-8")
+    cloud_dist = ASSETS_DIR / "cloud-dist"
+    if (cloud_dist / "index.html").exists():
+        console_pages = extract_console_pages((cloud_dist / "index.html").read_text(encoding="utf-8"))
+        admin_js = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted((cloud_dist / "assets").glob("*.js"))
+        )
+    else:
+        console_pages = extract_console_pages((ASSETS_DIR / "admin.html").read_text(encoding="utf-8"))
+        admin_js = (ASSETS_DIR / "admin.js").read_text(encoding="utf-8")
 
     errors, counts, gaps = validate_coverage(code_routes, map_entries, console_pages, admin_js)
     if errors:

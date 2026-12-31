@@ -8,10 +8,7 @@ pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
 /// public health endpoints and embedded static UI assets.
 pub fn no_store_header_for(method: &str, path: &str) -> Option<&'static str> {
     if method.eq_ignore_ascii_case("GET")
-        && matches!(
-            path,
-            "/health" | "/" | "/admin" | "/admin.css" | "/admin.js"
-        )
+        && (matches!(path, "/health" | "/" | "/admin" | "/admin/") || path.starts_with("/assets/"))
     {
         None
     } else {
