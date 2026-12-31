@@ -4,7 +4,7 @@
 //! answer 410 tombstones; only the scheduled handler remains to drain existing work
 //! until its deletion slice.
 
-#[cfg(feature = "mod-admin-policies")]
+#[allow(unused_imports)]
 use sweeproute_core::FeePolicyConfig;
 use sweeproute_core::evm::{ZERO_ADDRESS, format_eip55, parse_address};
 #[allow(unused_imports)]
@@ -209,6 +209,63 @@ pub async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 }
 
+#[allow(dead_code)]
+pub(crate) async fn get_fee_policy(
+    env: &Env,
+    chain_id: u64,
+    operator_collector: &str,
+    recipient: Option<&str>,
+) -> std::result::Result<FeePolicyConfig, ApiError> {
+    if find_chain(chain_id).is_none() {
+        return Err(ApiError::BadRequest(format!(
+            "unsupported chainId: {chain_id}"
+        )));
+    }
+    let trimmed_operator = operator_collector.trim();
+    if trimmed_operator.is_empty() {
+        return Err(ApiError::BadRequest(
+            "operatorCollector is required".to_string(),
+        ));
+    }
+    let operator = parse_address(trimmed_operator)
+        .map(|a| format_eip55(&a))
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let recipient = match recipient.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => parse_address(s)
+            .map(|a| format_eip55(&a))
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+        None => format_eip55(&ZERO_ADDRESS),
+    };
+    let found = load_policy(env, chain_id, &operator, &recipient).await?;
+    Ok(found.unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id)))
+}
+
+#[allow(dead_code)]
+pub(crate) async fn upsert_fee_policy(
+    env: &Env,
+    body: UpsertPolicyReq,
+    actor: &str,
+) -> std::result::Result<FeePolicyConfig, ApiError> {
+    if find_chain(body.policy.chain_id).is_none() {
+        return Err(ApiError::BadRequest(format!(
+            "unsupported chainId: {}",
+            body.policy.chain_id
+        )));
+    }
+    let mut normalized = match body.previous_day_settled_volume_usd_micros {
+        Some(volume) => volume_tier_policy(body.policy, volume),
+        None => body.policy,
+    };
+    normalized.operator_collector = parse_address(&normalized.operator_collector)
+        .map(|a| format_eip55(&a))
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    normalized.recipient = parse_address(&normalized.recipient)
+        .map(|a| format_eip55(&a))
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    upsert_policy(env, &normalized, actor, body.reason.as_deref()).await?;
+    Ok(normalized)
+}
+
 async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if (req.method(), req.path().as_str()) == (Method::Get, "/health")
         || (req.method(), req.path().as_str()) == (Method::Get, "/")
@@ -304,39 +361,19 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
                 Some(c) => c,
                 None => return err_json(env, 400, "chainId query parameter is required"),
             };
-        if find_chain(chain_id).is_none() {
-            return err_json(env, 400, format!("unsupported chainId: {chain_id}"));
-        }
         let operator = match validation::query_param(&url, "operatorCollector")
             .as_deref()
             .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
         {
-            Some(s) => match parse_address(s) {
-                Ok(a) => format_eip55(&a),
-                Err(e) => return err_json(env, 400, e.to_string()),
-            },
+            Some(s) => s,
             None => {
                 return err_json(env, 400, "operatorCollector query parameter is required");
             }
         };
-        let recipient = match validation::query_param(&url, "recipient")
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            Some(s) => match parse_address(s) {
-                Ok(a) => format_eip55(&a),
-                Err(e) => return err_json(env, 400, e.to_string()),
-            },
-            None => format_eip55(&ZERO_ADDRESS),
-        };
-        match load_policy(env, chain_id, &operator, &recipient).await {
-            Ok(found) => ok_json(
-                env,
-                &serde_json::json!({
-                    "policy": found
-                        .unwrap_or_else(|| FeePolicyConfig::default_launch(chain_id))
-                }),
-            ),
+        let recipient = validation::query_param(&url, "recipient");
+        match get_fee_policy(env, chain_id, &operator, recipient.as_deref()).await {
+            Ok(policy) => ok_json(env, &serde_json::json!({ "policy": policy })),
             Err(e) => e.into_response(env),
         }
     });
@@ -349,28 +386,9 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
             Ok(b) => b,
             Err(resp) => return Ok(resp),
         };
-        if find_chain(body.policy.chain_id).is_none() {
-            return err_json(
-                env,
-                400,
-                format!("unsupported chainId: {}", body.policy.chain_id),
-            );
-        }
-        let mut normalized = match body.previous_day_settled_volume_usd_micros {
-            Some(volume) => volume_tier_policy(body.policy, volume),
-            None => body.policy,
-        };
-        normalized.operator_collector = match parse_address(&normalized.operator_collector) {
-            Ok(a) => format_eip55(&a),
-            Err(e) => return err_json(env, 400, e.to_string()),
-        };
-        normalized.recipient = match parse_address(&normalized.recipient) {
-            Ok(a) => format_eip55(&a),
-            Err(e) => return err_json(env, 400, e.to_string()),
-        };
         // Server-assigned actor, never a self-claimed body field.
-        match upsert_policy(env, &normalized, "admin-bearer", body.reason.as_deref()).await {
-            Ok(()) => ok_json(
+        match upsert_fee_policy(env, body, "admin-bearer").await {
+            Ok(normalized) => ok_json(
                 env,
                 &serde_json::json!({ "status": "updated", "policy": normalized }),
             ),
