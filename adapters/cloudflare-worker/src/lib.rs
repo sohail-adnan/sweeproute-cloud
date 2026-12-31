@@ -233,19 +233,17 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
         );
     }
 
-    // Embedded admin UI static assets (C23.E2): public, zero token
-    // storage; every admin JSON route below stays admin-token only.
-    match (req.method(), req.path().as_str()) {
-        (Method::Get, "/admin") => {
-            return admin::static_asset("text/html; charset=utf-8", admin::ADMIN_HTML);
+    // Embedded cloud edition UI static assets (U0 / C23.E2): public, zero
+    // token storage; every admin JSON route below stays admin-token only.
+    if modules::is_admin_ui_enabled(&env) {
+        if (req.method(), req.path().as_str()) == (Method::Get, "/admin") {
+            return admin::serve_ui_index();
         }
-        (Method::Get, "/admin.css") => {
-            return admin::static_asset("text/css; charset=utf-8", admin::ADMIN_CSS);
+        if let Some(resp) = admin::try_serve_ui(&req)? {
+            return Ok(resp);
         }
-        (Method::Get, "/admin.js") => {
-            return admin::static_asset("application/javascript; charset=utf-8", admin::ADMIN_JS);
-        }
-        _ => {}
+    } else if req.method() == Method::Get && req.path().starts_with("/assets/") {
+        return err_json(&env, 404, format!("route not found: {}", req.path()));
     }
 
     #[cfg(feature = "mod-mcp")]

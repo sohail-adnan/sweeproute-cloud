@@ -38,6 +38,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 getrandom = { version = "0.2", features = ["js"] }
 hex.workspace = true
+rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error = "0.1"

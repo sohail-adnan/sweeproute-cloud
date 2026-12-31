@@ -43,11 +43,7 @@ pub(crate) const OPERATOR_MODULES: &[OperatorModule] = &[
         name: "admin-ui",
         feature: "mod-admin-ui",
         runtime_var: "MODULE_ADMIN_UI_ENABLED",
-        routes: &[
-            ("GET", "/admin"),
-            ("GET", "/admin.css"),
-            ("GET", "/admin.js"),
-        ],
+        routes: &[("GET", "/admin")],
         tables: &[],
         default_enabled: true,
     },
@@ -249,13 +245,22 @@ pub(crate) fn route_disabled(env: &Env, method: &Method, path: &str) -> bool {
     route_module(method_label, path).is_some_and(|module| !module_enabled(env, module))
 }
 
+fn is_named_module_enabled(env: &Env, name: &str) -> bool {
+    OPERATOR_MODULES
+        .iter()
+        .find(|module| module.name == name)
+        .is_some_and(|module| module_enabled(env, module))
+}
+
+/// Whether the admin-ui module is compiled in and enabled at runtime.
+pub(crate) fn is_admin_ui_enabled(env: &Env) -> bool {
+    is_named_module_enabled(env, "admin-ui")
+}
+
 /// Whether the MCP module is compiled in and enabled at runtime.
 #[cfg(feature = "mod-mcp")]
 pub(crate) fn is_mcp_enabled(env: &Env) -> bool {
-    OPERATOR_MODULES
-        .iter()
-        .find(|module| module.name == "mcp")
-        .is_some_and(|module| module_enabled(env, module))
+    is_named_module_enabled(env, "mcp")
 }
 
 /// The operator module that owns a route, if any. Merchant removal
