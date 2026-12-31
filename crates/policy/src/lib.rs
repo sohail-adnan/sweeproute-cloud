@@ -100,6 +100,7 @@ p, admin-legacy, platform, /admin/licence/revoke, POST
 p, admin-legacy, platform, /admin/policies, GET
 p, admin-legacy, platform, /admin/policies, PUT
 p, admin-legacy, platform, /admin/audit-log, GET
+p, admin-legacy, platform, /admin/credential-health, GET
 p, admin-legacy, platform, /admin/deployments, GET
 p, admin-legacy, platform, /admin/deployments, PUT
 p, admin-named, platform, /mcp, POST
@@ -275,6 +276,28 @@ mod tests {
                 "legacy admin must be denied {method} {path}"
             );
         }
+        // Credential-health (C6 port): a read-only metadata list,
+        // enumerated for the legacy role like the other admin GET
+        // lists (keys, audit log, deployments). Only GET is
+        // enumerated, so any write method denies by absence.
+        for identity in [&named, &legacy] {
+            assert!(
+                futures_lite::future::block_on(admin_allowed(
+                    identity,
+                    "GET",
+                    "/admin/credential-health"
+                )),
+                "admin must reach GET /admin/credential-health"
+            );
+        }
+        assert!(
+            !futures_lite::future::block_on(admin_allowed(
+                &legacy,
+                "POST",
+                "/admin/credential-health"
+            )),
+            "legacy admin must be denied POST /admin/credential-health"
+        );
         // The legacy role holds only enumerated routes: anything
         // else denies by absence. (The named role's wildcard also
         // covers future admin routes; route existence itself is
