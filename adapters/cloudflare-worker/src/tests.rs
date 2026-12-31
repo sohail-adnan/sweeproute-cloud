@@ -385,3 +385,300 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         "/operator/heartbeat"
     )));
 }
+
+#[test]
+fn test_mcp_c1_module_gate_defaults_off_and_unmounts_mcp() {
+    use super::modules::{OPERATOR_MODULES, enabled_with_default, method_str, route_module};
+    use worker::Method;
+
+    let mcp_mod = OPERATOR_MODULES
+        .iter()
+        .find(|m| m.name == "mcp")
+        .expect("mcp module must be registered in OPERATOR_MODULES");
+    assert_eq!(mcp_mod.feature, "mod-mcp");
+    assert_eq!(mcp_mod.runtime_var, "MODULE_MCP_ENABLED");
+    assert_eq!(
+        mcp_mod.routes,
+        &[("POST", "/mcp"), ("GET", "/mcp"), ("DELETE", "/mcp")]
+    );
+    assert_eq!(mcp_mod.tables, [] as [&str; 0]);
+    assert_eq!(method_str(&Method::Delete), "DELETE");
+    assert_eq!(route_module("POST", "/mcp").map(|m| m.name), Some("mcp"));
+
+    // Gate-off by default when MODULE_MCP_ENABLED is unset.
+    assert!(!enabled_with_default(true, false, None));
+    assert!(!enabled_with_default(true, false, Some("false")));
+    assert!(!enabled_with_default(true, false, Some("0")));
+    assert!(!enabled_with_default(true, false, Some("invalid")));
+    // Explicit truthy turns it on only when compiled in.
+    assert!(enabled_with_default(true, false, Some("true")));
+    assert!(enabled_with_default(true, false, Some("1")));
+    assert!(!enabled_with_default(false, false, Some("true")));
+}
+
+#[test]
+fn test_mcp_c1_auth_wall_refuses_unauth_wrong_token_and_misconfigured_503() {
+    use super::mcp::{McpCaller, authorize_mcp_request};
+
+    // Unset admin token -> 503.
+    let unset = futures_lite::future::block_on(authorize_mcp_request(
+        "api-secret",
+        None,
+        Some("api-secret"),
+    ))
+    .unwrap_err();
+    assert_eq!(unset.status(), 503);
+
+    // Non-distinct admin/api tokens -> 503.
+    let merged =
+        futures_lite::future::block_on(authorize_mcp_request("same", Some("same"), Some("same")))
+            .unwrap_err();
+    assert_eq!(merged.status(), 503);
+
+    // Unauthenticated (empty bearer) -> 401.
+    let empty = futures_lite::future::block_on(authorize_mcp_request(
+        "",
+        Some("admin-secret"),
+        Some("api-secret"),
+    ))
+    .unwrap_err();
+    assert_eq!(empty.status(), 401);
+
+    // Wrong token -> 401.
+    let wrong = futures_lite::future::block_on(authorize_mcp_request(
+        "wrong-token",
+        Some("admin-secret"),
+        Some("api-secret"),
+    ))
+    .unwrap_err();
+    assert_eq!(wrong.status(), 401);
+
+    // Valid admin bearer -> Admin caller (Casbin-checked).
+    let admin = futures_lite::future::block_on(authorize_mcp_request(
+        "admin-secret",
+        Some("admin-secret"),
+        Some("api-secret"),
+    ))
+    .unwrap();
+    assert_eq!(admin, McpCaller::Admin);
+
+    // Valid API bearer -> Api caller.
+    let api = futures_lite::future::block_on(authorize_mcp_request(
+        "api-secret",
+        Some("admin-secret"),
+        Some("api-secret"),
+    ))
+    .unwrap();
+    assert_eq!(api, McpCaller::Api);
+}
+
+#[test]
+fn test_mcp_c1_handshake_tools_list_empty_and_unknown_tool() {
+    use super::mcp::{McpCaller, McpOutcome, handle_mcp_json};
+
+    // 1. Handshake (initialize)
+    let init_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "test-client", "version": "0.1.0" }
+        }
+    });
+    let McpOutcome::Json(resp) = handle_mcp_json(McpCaller::Admin, init_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for initialize");
+    };
+    assert_eq!(resp["jsonrpc"], "2.0");
+    assert_eq!(resp["id"], 1);
+    assert_eq!(resp["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(resp["result"]["serverInfo"]["name"], "sweeproute-cloud-mcp");
+
+    // 2. Notification (notifications/initialized) -> 202 Accepted
+    let notif = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    });
+    assert!(matches!(
+        handle_mcp_json(McpCaller::Admin, notif.to_string().as_bytes()),
+        McpOutcome::Accepted
+    ));
+
+    // 3. tools/list -> empty catalogue
+    let list_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list"
+    });
+    let McpOutcome::Json(list_resp) =
+        handle_mcp_json(McpCaller::Api, list_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for tools/list");
+    };
+    assert_eq!(list_resp["id"], 2);
+    assert_eq!(list_resp["result"]["tools"], serde_json::json!([]));
+
+    // 4. tools/call on empty catalogue -> not_found in tool error shape
+    let call_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "list_operators", "arguments": {} }
+    });
+    let McpOutcome::Json(call_resp) =
+        handle_mcp_json(McpCaller::Admin, call_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for tools/call");
+    };
+    assert_eq!(call_resp["result"]["isError"], true);
+    let err_text = call_resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("tool error content must be text");
+    let err_json: serde_json::Value = serde_json::from_str(err_text).unwrap();
+    assert_eq!(err_json["code"], "not_found");
+
+    // 5. Unknown method -> JSON-RPC -32601
+    let unknown_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "resources/list"
+    });
+    let McpOutcome::Json(unknown_resp) =
+        handle_mcp_json(McpCaller::Admin, unknown_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON error for unknown method");
+    };
+    assert_eq!(unknown_resp["error"]["code"], -32601);
+
+    // 6. Malformed JSON -> JSON-RPC -32700
+    let McpOutcome::JsonError { status, body } = handle_mcp_json(McpCaller::Admin, b"{not json")
+    else {
+        panic!("expected JsonError for malformed JSON");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(body["error"]["code"], -32700);
+
+    // 7. ping -> empty object result
+    let ping_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "ping"
+    });
+    let McpOutcome::Json(ping_resp) =
+        handle_mcp_json(McpCaller::Admin, ping_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for ping");
+    };
+    assert_eq!(ping_resp["id"], 5);
+    assert_eq!(ping_resp["result"], serde_json::json!({}));
+
+    // 8. tools/call without params.name -> invalid_input in tool error shape
+    let missing_name_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {}
+    });
+    let McpOutcome::Json(missing_name_resp) =
+        handle_mcp_json(McpCaller::Admin, missing_name_req.to_string().as_bytes())
+    else {
+        panic!("expected JSON response for tools/call without name");
+    };
+    assert_eq!(missing_name_resp["result"]["isError"], true);
+    let missing_err: serde_json::Value = serde_json::from_str(
+        missing_name_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(missing_err["code"], "invalid_input");
+
+    // 9. Wrong jsonrpc version -> HTTP 400, JSON-RPC -32600
+    let bad_ver = serde_json::json!({
+        "jsonrpc": "1.0",
+        "id": 7,
+        "method": "ping"
+    });
+    let McpOutcome::JsonError { status, body } =
+        handle_mcp_json(McpCaller::Admin, bad_ver.to_string().as_bytes())
+    else {
+        panic!("expected JsonError for jsonrpc != 2.0");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(body["error"]["code"], -32600);
+}
+
+#[test]
+fn test_mcp_c1_catalogue_validation_and_error_vocabulary_fail_closed() {
+    use super::mcp::{McpErrorCode, TOOL_CATALOGUE, ToolScope, ToolSpec, validate_catalogue};
+
+    assert!(validate_catalogue(TOOL_CATALOGUE).is_ok());
+
+    let bad_name = [ToolSpec {
+        name: "ListOperators",
+        description: "list operators",
+        scope: ToolScope::Admin {
+            method: "GET",
+            path: "/admin/operators",
+        },
+        read_only: true,
+        input_schema: || serde_json::json!({ "type": "object", "properties": {} }),
+    }];
+    assert!(validate_catalogue(&bad_name).is_err());
+
+    let bad_verb = [ToolSpec {
+        name: "operators_list",
+        description: "list operators",
+        scope: ToolScope::Admin {
+            method: "GET",
+            path: "/admin/operators",
+        },
+        read_only: true,
+        input_schema: || serde_json::json!({ "type": "object", "properties": {} }),
+    }];
+    assert!(validate_catalogue(&bad_verb).is_err());
+
+    let duplicate = [
+        ToolSpec {
+            name: "list_operators",
+            description: "a",
+            scope: ToolScope::Admin {
+                method: "GET",
+                path: "/admin/operators",
+            },
+            read_only: true,
+            input_schema: || serde_json::json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_operators",
+            description: "b",
+            scope: ToolScope::Admin {
+                method: "GET",
+                path: "/admin/operators",
+            },
+            read_only: true,
+            input_schema: || serde_json::json!({ "type": "object", "properties": {} }),
+        },
+    ];
+    assert!(validate_catalogue(&duplicate).is_err());
+
+    let codes: Vec<&str> = McpErrorCode::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "unauthenticated",
+            "forbidden",
+            "not_found",
+            "invalid_input",
+            "feature_off",
+            "region_off",
+            "fee_owed",
+            "cap_reached",
+            "conflict",
+            "upstream_failed",
+            "internal",
+        ]
+    );
+}

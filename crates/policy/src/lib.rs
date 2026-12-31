@@ -99,6 +99,8 @@ p, admin-legacy, platform, /admin/policies, PUT
 p, admin-legacy, platform, /admin/audit-log, GET
 p, admin-legacy, platform, /admin/deployments, GET
 p, admin-legacy, platform, /admin/deployments, PUT
+p, admin-named, platform, /mcp, POST
+p, admin-legacy, platform, /mcp, POST
 "#;
 
 fn scope_role(scope: Scope) -> &'static str {

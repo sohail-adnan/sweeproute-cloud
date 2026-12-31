@@ -131,6 +131,14 @@ library = "tantivy"
 reason = "Escapes and double-quotes admin search queries for SQLite FTS5 MATCH (fts_match_phrase); tantivy was rejected because mmap/filesystem deps fail on wasm32-unknown-unknown (shadow/src/search.rs:5-9, P12 #19)."
 source = "P12 COVERAGE.md #19; shadow/src/search.rs"
 
+[[entries]]
+id = "hr-20-worker-mcp-jsonrpc-dispatch"
+kind = "hand_rolled"
+location = "adapters/cloudflare-worker/src/mcp.rs:285-444"
+library = "rmcp"
+reason = "Thin stateless JSON-RPC 2.0 / MCP Streamable HTTP dispatch glue over worker::Fetch in adapters/cloudflare-worker; rmcp, rust-mcp-sdk, mcp-core, and jsonrpsee cannot host their Tokio/socket servers in wasm32-unknown-unknown Cloudflare Workers (DESIGN.md Cloud §4, MCP-C1)."
+source = "DESIGN.md Cloud §4; MCP-C1"
+
 # =============================================================================
 # Recorded Platform Exclusions / Waivers (platform facts, not dependency bans)
 # =============================================================================
@@ -174,6 +182,14 @@ location = "docs/CLOUD-STANDARD-RECORD.md:68"
 library = "tokio"
 reason = "Platform waiver: Worker uses the Cloudflare Workers runtime; tokio is permitted only as a crates/sweep dev-dependency and never in WASM (docs/CLOUD-STANDARD-RECORD.md)."
 source = "docs/CLOUD-STANDARD-RECORD.md"
+
+[[entries]]
+id = "pe-rmcp"
+kind = "platform_exclusion"
+location = "adapters/cloudflare-worker/src/mcp.rs:8-12"
+library = "rmcp"
+reason = "Platform exclusion: rmcp depends on tokio, tokio-util, and libc to host its MCP transport server, which cannot run inside the wasm32-unknown-unknown Cloudflare Workers runtime (DESIGN.md Cloud §4, MCP-C1)."
+source = "DESIGN.md Cloud §4; MCP-C1"
 
 # =============================================================================
 # Recorded Library Rejections (banned from Cargo.toml and requirements files)
