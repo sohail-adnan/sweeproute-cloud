@@ -19,11 +19,16 @@ each entry names its cleanup packet. The gate fails when
    count, or
 3. the baseline itself grows versus `--base-ref` (more entries, a new
    entry id, or a higher count for an entry): the ratchet may only
-   shrink, mirroring the quality gate's ratchet approach.
+   shrink. This gate's own base-ref rule: when the baseline file is
+   absent at the base ref there is no earlier baseline to ratchet
+   against (the first-introduction case); the working-tree baseline
+   is still required and enforced either way, and a baseline that
+   exists at the base ref may only shrink.
 
 Stdlib only; fails closed. `--self-test` verifies that a planted
 duplicated block is caught, a renamed-identifier copy is caught, a
-clean synthetic tree passes, and a grown baseline fails, offline.
+clean synthetic tree passes, a grown baseline fails, and two copies
+pasted back-to-back in one file are caught, offline.
 `--generate-baseline` rewrites the baseline from the current tree
 (preserving cleanup-packet names for entries that already exist).
 """
@@ -228,6 +233,49 @@ def production_files(root: pathlib.Path) -> list[pathlib.Path]:
     ]
 
 
+def _smallest_period(seq: list[str]) -> int:
+    """Length of the shortest token sequence whose repetition (a final
+    partial repetition is allowed) produces `seq`, computed with the
+    Knuth-Morris-Pratt prefix function. Returns len(seq) when the
+    sequence has no smaller period."""
+    if not seq:
+        return 0
+    pi = [0] * len(seq)
+    for i in range(1, len(seq)):
+        j = pi[i - 1]
+        while j and seq[i] != seq[j]:
+            j = pi[j - 1]
+        if seq[i] == seq[j]:
+            j += 1
+        pi[i] = j
+    return len(seq) - pi[-1]
+
+
+def _run_occurrences(
+    seq: list[str], threshold: int
+) -> list[tuple[list[str], int]]:
+    """Split one maximal covered run into the occurrences it holds,
+    as (unit_token_stream, offset_in_run) pairs.
+
+    A run is normally a single occurrence. When copies of a block are
+    pasted back-to-back, however, their covered tokens merge into one
+    run whose token stream is the block repeated, and counting runs
+    would count the copies as one. So when the run's smallest
+    repeating unit is at least `threshold` tokens long and at least
+    two full copies of it fit in the run, the run is that many
+    occurrences of the unit, wherever they sit. A run whose smallest
+    repeating unit is below `threshold` (a data table or boilerplate
+    series built from a small repeated fragment) stays a single run:
+    its windows repeat only inside itself, which is not a duplicated
+    block (see find_clones).
+    """
+    period = _smallest_period(seq)
+    if threshold <= period and len(seq) >= 2 * period:
+        unit = seq[:period]
+        return [(unit, i * period) for i in range(len(seq) // period)]
+    return [(seq, 0)]
+
+
 def find_clones(
     root: pathlib.Path, threshold: int = THRESHOLD_TOKENS
 ) -> dict[str, dict]:
@@ -235,8 +283,11 @@ def find_clones(
 
     A token window of `threshold` tokens that occurs at two or more
     positions marks its tokens as duplicated; each maximal run of
-    marked tokens of at least `threshold` tokens is one duplicated
-    block, identified by the SHA-256 of its normalised token stream.
+    marked tokens of at least `threshold` tokens is a duplicated
+    block, identified by the SHA-256 of its normalised token stream,
+    and occurrences are counted as occurrences: a run that is a
+    block repeated back-to-back contributes one count per copy
+    (`_run_occurrences`), not one count for the merged run.
     Following the repo convention, only the production prefix of each
     file (text before the first `#[cfg(test)]`) is scanned.
     """
@@ -272,14 +323,17 @@ def find_clones(
             elif start is not None:
                 if pos - start >= threshold:
                     seq = words[start:pos]
-                    clone_id = hashlib.sha256(
-                        "\x1f".join(seq).encode()
-                    ).hexdigest()[:16]
-                    entry = clones.setdefault(
-                        clone_id, {"count": 0, "locations": []}
-                    )
-                    entry["count"] += 1
-                    entry["locations"].append(f"{rel}:{lines[start]}")
+                    for unit, offset in _run_occurrences(seq, threshold):
+                        clone_id = hashlib.sha256(
+                            "\x1f".join(unit).encode()
+                        ).hexdigest()[:16]
+                        entry = clones.setdefault(
+                            clone_id, {"count": 0, "locations": []}
+                        )
+                        entry["count"] += 1
+                        entry["locations"].append(
+                            f"{rel}:{lines[start + offset]}"
+                        )
                 start = None
     # A clone is a block that occurs at least twice; a single run whose
     # windows only repeat inside itself is not a duplicated block.
@@ -325,9 +379,15 @@ def load_baseline(path: pathlib.Path) -> dict[str, dict]:
 
 
 def baseline_at_ref(root: pathlib.Path, ref: str) -> dict[str, dict] | None:
-    """Baseline entries as of a git ref, or None for an all-zero ref
-    (push events with no base). Fails closed on an unreadable ref,
-    mirroring verify_contracts.py's --base-ref handling."""
+    """Baseline entries as of a git ref, or None when there is no
+    earlier baseline to ratchet against. This gate's own rule: an
+    all-zero ref (push events with no base) has no base baseline, and
+    a ref at which the baseline file does not exist is the
+    first-introduction case, so both return None; any other
+    unreadable ref fails closed. Returning None never lifts the
+    working-tree baseline: main() still requires it and enforces it,
+    and when this does return entries the working-tree baseline may
+    only have shrunk versus them."""
     if re.fullmatch(r"0+", ref):
         return None
     if not REF_RE.match(ref) or ".." in ref:
@@ -337,10 +397,12 @@ def baseline_at_ref(root: pathlib.Path, ref: str) -> dict[str, dict] | None:
         cwd=str(root), capture_output=True, text=True,
     )
     if proc.returncode != 0:
-        # A ref that predates the baseline file has no baseline to
-        # ratchet against: the change that introduces the baseline is
-        # the one being reviewed, and the ratchet applies from the
-        # first ref that carries a baseline.
+        # A ref that predates the baseline file has no earlier
+        # baseline to ratchet against: the change that introduces the
+        # baseline is the one being reviewed, and the ratchet applies
+        # from the first ref that carries a baseline. The
+        # working-tree baseline is still required and enforced by
+        # main() in this case.
         if "exists on disk, but not in" in proc.stderr or "does not exist" in proc.stderr:
             return None
         raise ValueError(
@@ -424,7 +486,7 @@ def _synthetic_block(fn_name: str, var: str, seed: int) -> str:
 
 def self_test() -> None:
     """Planted duplicate caught, renamed copy caught, clean tree
-    passes, grown baseline fails."""
+    passes, grown baseline fails, adjacent same-file copies caught."""
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
         src = root / "crates" / "demo" / "src"
@@ -477,10 +539,30 @@ def self_test() -> None:
         shrunk_errors = evaluate({}, {}, baseline)
         assert shrunk_errors == [], "shrunk baseline must pass the ratchet"
 
+        # Adjacent same-file copies: two copies of the block pasted
+        # back-to-back in ONE file merge into a single covered run,
+        # but they are two occurrences of the same block and must be
+        # counted as two (regression test for the merged-run blind
+        # spot, where the pair evaded the gate as a single run).
+        (src / "a.rs").write_text(block + block, encoding="utf-8")
+        (src / "b.rs").write_text("pub fn tiny() -> i32 { 1 }\n", encoding="utf-8")
+        (src / "c.rs").unlink()
+        adjacent = find_clones(root)
+        assert set(adjacent) == set(planted), (
+            f"adjacent copies must yield the planted clone id: "
+            f"{set(adjacent)} vs {set(planted)}"
+        )
+        assert all(f["count"] == 2 for f in adjacent.values()), (
+            f"adjacent copies must count as 2 occurrences: {adjacent}"
+        )
+        assert evaluate(adjacent, {}, None), (
+            "adjacent same-file copies must fail unbaselined"
+        )
+
     print(
         "DUPLICATION GATE SELF-TEST OK (planted duplicate caught, "
         "renamed-identifier copy caught, clean tree passes, "
-        "grown baseline fails)"
+        "grown baseline fails, adjacent same-file copies caught)"
     )
 
 
