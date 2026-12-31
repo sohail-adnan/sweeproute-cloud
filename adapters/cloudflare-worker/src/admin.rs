@@ -107,7 +107,7 @@ pub(crate) fn try_serve_ui(req: &Request) -> Result<Option<Response>> {
     if let Some((mime, bytes)) = resolve_ui_asset(&path) {
         return Ok(Some(static_asset(&mime, &bytes)?));
     }
-    let has_auth = req.headers().get("authorization").ok().flatten().is_some();
+    let has_auth = !crate::auth::presented_bearer(req).is_empty();
     if !has_auth {
         let accepts_html = req
             .headers()
