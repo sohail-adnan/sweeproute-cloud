@@ -125,6 +125,9 @@ def _cfg_test_files(src_dir: pathlib.Path, rs_files: list[pathlib.Path]) -> set[
             mod_name = match.group(1)
             excluded.add(path.parent / f"{mod_name}.rs")
             excluded.add(path.parent / mod_name / "mod.rs")
+            if path.stem not in ("lib", "main", "mod"):
+                excluded.add(path.parent / path.stem / f"{mod_name}.rs")
+                excluded.add(path.parent / path.stem / mod_name / "mod.rs")
     return excluded
 
 
