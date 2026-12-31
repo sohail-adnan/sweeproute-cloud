@@ -111,9 +111,79 @@ pub(crate) fn rate_limit_bucket(token: &str) -> String {
 }
 
 /// Combined authentication + Casbin authorisation for `/admin/*` routes
-/// (P13): authenticates the bearer token via `admin_auth_decision`
-/// (preserving the 401/503/token-distinctness rules), then enforces the
-/// route-level decision through `policy::admin_allowed` (403 on policy deny).
+/// (P13): authenticates the bearer token via `ADMIN_IDENTITIES_JSON`
+/// (named admin) or `admin_auth_decision` (legacy admin, preserving the
+/// 401/503/token-distinctness rules), then enforces the route-level
+/// decision through `policy::admin_allowed` (403 on policy deny).
+pub(crate) async fn authorize_admin_request_with_identities(
+    presented: &str,
+    identities_json: Option<&str>,
+    admin_secret: Option<&str>,
+    api_secret: Option<&str>,
+    method: &str,
+    path: &str,
+) -> std::result::Result<crate::policy::AdminIdentity, crate::ApiError> {
+    let identity = if let Some(raw_map) = identities_json.map(str::trim).filter(|s| !s.is_empty()) {
+        let map: std::collections::BTreeMap<String, String> = serde_json::from_str(raw_map)
+            .map_err(|_| {
+                crate::ApiError::Unavailable("ADMIN_IDENTITIES_JSON is malformed".to_string())
+            })?;
+        if map.is_empty() {
+            return Err(crate::ApiError::Unavailable(
+                "ADMIN_IDENTITIES_JSON is empty".to_string(),
+            ));
+        }
+        let mut matched: Option<String> = None;
+        for (token, id) in &map {
+            if api_secret.is_some_and(|api| !api.is_empty() && api == token) {
+                return Err(crate::ApiError::Unavailable(
+                    "admin identity token must be distinct from API_AUTH_TOKEN".to_string(),
+                ));
+            }
+            if !token.is_empty()
+                && constant_time_eq_secret(presented, &SecretString::from(token.clone()))
+            {
+                matched = Some(id.clone());
+            }
+        }
+        match matched {
+            Some(id) if !id.trim().is_empty() => crate::policy::AdminIdentity { id, named: true },
+            _ => {
+                return Err(crate::ApiError::Unauthorized(
+                    "invalid admin bearer token".to_string(),
+                ));
+            }
+        }
+    } else {
+        match admin_auth_decision(presented, admin_secret, api_secret) {
+            AdminAuth::Authorized => crate::policy::AdminIdentity {
+                id: "legacy-admin".to_string(),
+                named: false,
+            },
+            AdminAuth::Forbidden => {
+                return Err(crate::ApiError::Unauthorized(
+                    "invalid admin bearer token".to_string(),
+                ));
+            }
+            AdminAuth::NotConfigured => {
+                return Err(crate::ApiError::Unavailable(
+                    "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)"
+                        .to_string(),
+                ));
+            }
+        }
+    };
+
+    if crate::policy::admin_allowed(&identity, method, path).await {
+        Ok(identity)
+    } else {
+        Err(crate::ApiError::Forbidden(
+            "admin role may not use this route".to_string(),
+        ))
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn authorize_admin_request(
     presented: &str,
     admin_secret: Option<&str>,
@@ -121,46 +191,124 @@ pub(crate) async fn authorize_admin_request(
     method: &str,
     path: &str,
 ) -> std::result::Result<(), crate::ApiError> {
-    match admin_auth_decision(presented, admin_secret, api_secret) {
-        AdminAuth::Authorized => {
-            let identity = crate::policy::AdminIdentity {
-                id: "legacy-admin".to_string(),
-                named: false,
-            };
-            if crate::policy::admin_allowed(&identity, method, path).await {
-                Ok(())
-            } else {
-                Err(crate::ApiError::Forbidden(
-                    "admin role may not use this route".to_string(),
-                ))
-            }
-        }
-        AdminAuth::Forbidden => Err(crate::ApiError::Unauthorized(
-            "invalid admin bearer token".to_string(),
-        )),
-        AdminAuth::NotConfigured => Err(crate::ApiError::Unavailable(
-            "ADMIN_AUTH_TOKEN secret not configured (distinct from API_AUTH_TOKEN)".to_string(),
-        )),
-    }
+    authorize_admin_request_with_identities(presented, None, admin_secret, api_secret, method, path)
+        .await
+        .map(|_| ())
 }
 
-/// Admin routes (`/admin/*`) authorise against `ADMIN_AUTH_TOKEN` only,
-/// then enforce the route-level decision through the Casbin policy.
+/// Admin routes (`/admin/*`) authorise against `ADMIN_IDENTITIES_JSON` or
+/// `ADMIN_AUTH_TOKEN`, then enforce the route-level decision through Casbin.
 pub(crate) async fn check_admin_auth(
     req: &Request,
     env: &Env,
-) -> std::result::Result<(), crate::ApiError> {
+) -> std::result::Result<crate::policy::AdminIdentity, crate::ApiError> {
     let token = presented_bearer(req);
     if is_rate_limited(env, &rate_limit_bucket(&token)).await {
         return Err(crate::ApiError::TooManyRequests(
             "rate limit exceeded".to_string(),
         ));
     }
+    let identities = crate::config::admin_identities_json(env);
     let admin = crate::config::admin_auth_token(env);
     let api = crate::config::api_auth_token(env);
     let method = crate::modules::method_str(&req.method());
     let path = req.path();
-    authorize_admin_request(&token, admin.as_deref(), api.as_deref(), method, &path).await
+    authorize_admin_request_with_identities(
+        &token,
+        identities.as_deref(),
+        admin.as_deref(),
+        api.as_deref(),
+        method,
+        &path,
+    )
+    .await
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct OperatorKeyRecord {
+    pub(crate) operator_id: String,
+    pub(crate) key_hash: String,
+    pub(crate) scopes: String,
+    pub(crate) revoked: i64,
+    pub(crate) status: String,
+}
+
+/// Authenticate and Casbin-authorise a scoped operator key against its
+/// stored SHA-256 hash. Secret material is never stored or compared directly.
+pub(crate) async fn authorize_operator_request(
+    row: &OperatorKeyRecord,
+    presented_secret_hex: &str,
+    method: &str,
+    path: &str,
+) -> std::result::Result<crate::policy::Identity, crate::ApiError> {
+    if row.revoked != 0 {
+        return Err(crate::ApiError::Unauthorized(
+            "operator key revoked".to_string(),
+        ));
+    }
+    if row.status != "active" {
+        return Err(crate::ApiError::Forbidden("operator suspended".to_string()));
+    }
+    let secret = hex::decode(presented_secret_hex.trim())
+        .map_err(|_| crate::ApiError::Unauthorized("operator key invalid".to_string()))?;
+    if secret.len() < 32 {
+        return Err(crate::ApiError::Unauthorized(
+            "operator key invalid".to_string(),
+        ));
+    }
+    let presented_hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&secret))
+    };
+    if !constant_time_eq_secret(&presented_hash, &SecretString::from(row.key_hash.clone())) {
+        return Err(crate::ApiError::Unauthorized(
+            "operator key invalid".to_string(),
+        ));
+    }
+    let scopes: Vec<crate::policy::Scope> = serde_json::from_str(&row.scopes)
+        .map_err(|_| crate::ApiError::Internal("stored key scopes are invalid".to_string()))?;
+    let identity = crate::policy::Identity {
+        operator_id: row.operator_id.clone(),
+        scopes,
+    };
+    if crate::policy::operator_allowed(&identity, method, path).await {
+        Ok(identity)
+    } else {
+        Err(crate::ApiError::Forbidden(
+            "operator key scope missing".to_string(),
+        ))
+    }
+}
+
+pub(crate) async fn check_operator_auth(
+    req: &Request,
+    env: &Env,
+) -> std::result::Result<crate::policy::Identity, crate::ApiError> {
+    let key_id = req
+        .headers()
+        .get("X-Operator-Key-Id")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| crate::ApiError::Unauthorized("operator key invalid".to_string()))?;
+    let token = presented_bearer(req);
+    if token.is_empty() {
+        return Err(crate::ApiError::Unauthorized(
+            "operator key invalid".to_string(),
+        ));
+    }
+    if is_rate_limited(env, &rate_limit_bucket(&token)).await {
+        return Err(crate::ApiError::TooManyRequests(
+            "rate limit exceeded".to_string(),
+        ));
+    }
+    let row = crate::d1_store::load_operator_key(env, &key_id)
+        .await?
+        .ok_or_else(|| crate::ApiError::Unauthorized("operator key invalid".to_string()))?;
+    let method = crate::modules::method_str(&req.method());
+    let path = req.path();
+    authorize_operator_request(&row, &token, method, &path).await
 }
 
 /// Pure bearer decision (C4.R1): an empty or missing configured secret

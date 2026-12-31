@@ -79,6 +79,8 @@ pub(crate) enum ApiError {
     #[error("{0}")]
     Forbidden(String),
     #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
     Conflict(String),
     #[error("{0}")]
     TooManyRequests(String),
@@ -94,6 +96,7 @@ impl ApiError {
             ApiError::BadRequest(_) => 400,
             ApiError::Unauthorized(_) => 401,
             ApiError::Forbidden(_) => 403,
+            ApiError::NotFound(_) => 404,
             ApiError::Conflict(_) => 409,
             ApiError::TooManyRequests(_) => 429,
             ApiError::Internal(_) => 500,
@@ -126,6 +129,7 @@ fn err_json(_env: &Env, status: u16, msg: impl Into<String>) -> Result<Response>
 }
 
 mod admin;
+mod admin_control;
 mod auth;
 mod config;
 mod mcp;
@@ -249,18 +253,34 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
         return mcp::handle_http(req, &env).await;
     }
 
-    // Admin routes authorise against the distinct ADMIN_AUTH_TOKEN only
-    // (C22.E2); every other authenticated route uses API_AUTH_TOKEN.
-    let auth_result = if req.path().starts_with("/admin/") {
-        check_admin_auth(&req, &env).await
-    } else {
-        check_auth(&req, &env).await
-    };
-    if let Err(e) = auth_result {
+    // Admin routes authorise against ADMIN_IDENTITIES_JSON or
+    // ADMIN_AUTH_TOKEN (C22.E2); /operator/config authorises against
+    // scoped operator keys (ConfigRead); every other authenticated
+    // route uses API_AUTH_TOKEN.
+    if req.path().starts_with("/admin/") {
+        if let Err(e) = check_admin_auth(&req, &env).await {
+            return e.into_response(&env);
+        }
+    } else if (req.method(), req.path().as_str()) == (Method::Get, "/operator/config") {
+        #[cfg(feature = "mod-signed-config")]
+        {
+            return match auth::check_operator_auth(&req, &env).await {
+                Ok(identity) => {
+                    admin_control::handle_operator_config(&env, &identity.operator_id).await
+                }
+                Err(e) => e.into_response(&env),
+            };
+        }
+        #[cfg(not(feature = "mod-signed-config"))]
+        {
+            return err_json(&env, 404, "route not found: /operator/config");
+        }
+    } else if let Err(e) = check_auth(&req, &env).await {
         return e.into_response(&env);
     }
 
     // Admin operators/audit/deployments (C23.E2) live in admin.rs;
+    // operator-control endpoints (MCP-C2) live in admin_control.rs;
     // admin policies stay here with the fee-terms resolution.
     // Post-auth dispatch runs on the worker crate's Router
     // (hand-rolled list row 32). The pre-auth gates above stay
@@ -269,6 +289,7 @@ async fn handle_request(req: Request, env: Env, _ctx: Context) -> Result<Respons
     // has no middleware for that.
     let router = worker::Router::new();
     let router = admin::register(router);
+    let router = admin_control::register(router);
     #[cfg(feature = "mod-chains")]
     let router = router.get_async("/chains", |_req, ctx| async move {
         ok_json(&ctx.env, &SUPPORTED_CHAINS)

@@ -36,9 +36,11 @@
 //! and any engine error fails closed.
 
 use casbin::{CoreApi, DefaultModel, Enforcer, StringAdapter};
+use serde::{Deserialize, Serialize};
 
 /// Operator key scopes matching the control-plane vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Scope {
     ConfigRead,
     HeartbeatWrite,
@@ -90,6 +92,7 @@ p, scope:catchup-write, *, /operator/catchup, POST
 p, admin-named, platform, /admin/*, *
 p, admin-legacy, platform, /admin/operators, GET
 p, admin-legacy, platform, /admin/operators, POST
+p, admin-legacy, platform, /admin/operators/keys, GET
 p, admin-legacy, platform, /admin/operators/keys, POST
 p, admin-legacy, platform, /admin/operators/keys, DELETE
 p, admin-legacy, platform, /admin/signed-config, POST

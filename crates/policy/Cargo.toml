@@ -9,6 +9,7 @@ description = "The one Casbin authorization policy (model, rows, enforcer) share
 
 [dependencies]
 casbin = { version = "3.0.0", default-features = false, features = ["runtime-async-std"] }
+serde.workspace = true
 
 [dev-dependencies]
 futures-lite = "2"

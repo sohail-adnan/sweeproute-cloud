@@ -682,3 +682,424 @@ fn test_mcp_c1_catalogue_validation_and_error_vocabulary_fail_closed() {
         ]
     );
 }
+
+#[test]
+fn test_mcp_c2_module_gates_and_routes_registered() {
+    use super::modules::{OPERATOR_MODULES, enabled_with_default, route_module};
+
+    let keys_mod = OPERATOR_MODULES
+        .iter()
+        .find(|m| m.name == "keys")
+        .expect("keys module must be registered in OPERATOR_MODULES");
+    assert_eq!(keys_mod.feature, "mod-keys");
+    assert_eq!(keys_mod.runtime_var, "MODULE_KEYS_ENABLED");
+    assert!(keys_mod.default_enabled);
+
+    let sc_mod = OPERATOR_MODULES
+        .iter()
+        .find(|m| m.name == "signed-config")
+        .expect("signed-config module must be registered in OPERATOR_MODULES");
+    assert_eq!(sc_mod.feature, "mod-signed-config");
+    assert_eq!(sc_mod.runtime_var, "MODULE_SIGNED_CONFIG_ENABLED");
+    assert!(sc_mod.default_enabled);
+
+    for (method, path, expected_mod) in [
+        ("GET", "/admin/operators/keys", "keys"),
+        ("POST", "/admin/operators/keys", "keys"),
+        ("DELETE", "/admin/operators/keys", "keys"),
+        ("GET", "/operator/config", "signed-config"),
+        ("POST", "/admin/signed-config", "signed-config"),
+        ("POST", "/admin/licence/revoke", "signed-config"),
+        ("GET", "/admin/region-switches", "signed-config"),
+        ("PUT", "/admin/region-switches", "signed-config"),
+        ("DELETE", "/admin/region-switches", "signed-config"),
+    ] {
+        assert_eq!(
+            route_module(method, path).map(|m| m.name),
+            Some(expected_mod),
+            "route {method} {path} must belong to {expected_mod}"
+        );
+    }
+
+    assert!(enabled_with_default(true, true, None));
+    assert!(!enabled_with_default(true, true, Some("false")));
+    assert!(!enabled_with_default(false, true, Some("true")));
+}
+
+#[test]
+fn test_mcp_c2_auth_and_casbin_for_ported_routes() {
+    use super::auth::{
+        OperatorKeyRecord, authorize_admin_request_with_identities, authorize_operator_request,
+    };
+    use super::policy::Scope;
+
+    let identities_json = r#"{"named-token":"alice"}"#;
+
+    // 1. Admin routes (legacy + named)
+    for (method, path) in [
+        ("GET", "/admin/operators/keys"),
+        ("POST", "/admin/operators/keys"),
+        ("DELETE", "/admin/operators/keys"),
+        ("POST", "/admin/signed-config"),
+        ("POST", "/admin/licence/revoke"),
+    ] {
+        assert!(
+            futures_lite::future::block_on(authorize_admin_request_with_identities(
+                "admin-secret",
+                None,
+                Some("admin-secret"),
+                Some("api-secret"),
+                method,
+                path,
+            ))
+            .is_ok(),
+            "legacy admin must pass {method} {path}"
+        );
+        let unauth = futures_lite::future::block_on(authorize_admin_request_with_identities(
+            "wrong",
+            None,
+            Some("admin-secret"),
+            Some("api-secret"),
+            method,
+            path,
+        ))
+        .unwrap_err();
+        assert_eq!(unauth.status(), 401);
+    }
+
+    // 2. Region-switch routes: named admin allowed, legacy admin refused (403), wrong token 401, unconfigured 503.
+    for (method, path) in [
+        ("GET", "/admin/region-switches"),
+        ("PUT", "/admin/region-switches"),
+        ("DELETE", "/admin/region-switches"),
+    ] {
+        assert!(
+            futures_lite::future::block_on(authorize_admin_request_with_identities(
+                "named-token",
+                Some(identities_json),
+                Some("admin-secret"),
+                Some("api-secret"),
+                method,
+                path,
+            ))
+            .is_ok(),
+            "named admin must pass {method} {path}"
+        );
+        let legacy_denied =
+            futures_lite::future::block_on(authorize_admin_request_with_identities(
+                "admin-secret",
+                None,
+                Some("admin-secret"),
+                Some("api-secret"),
+                method,
+                path,
+            ))
+            .unwrap_err();
+        assert_eq!(legacy_denied.status(), 403);
+
+        let wrong = futures_lite::future::block_on(authorize_admin_request_with_identities(
+            "wrong",
+            Some(identities_json),
+            None,
+            Some("api-secret"),
+            method,
+            path,
+        ))
+        .unwrap_err();
+        assert_eq!(wrong.status(), 401);
+
+        let unconfigured = futures_lite::future::block_on(authorize_admin_request_with_identities(
+            "named-token",
+            Some("{bad-json"),
+            None,
+            Some("api-secret"),
+            method,
+            path,
+        ))
+        .unwrap_err();
+        assert_eq!(unconfigured.status(), 503);
+    }
+
+    // 3. Operator route GET /operator/config: ConfigRead scope required.
+    let secret = [0x42u8; 32];
+    let secret_hex = hex::encode(secret);
+    let key_hash = super::admin_control::sha256_hex(&secret);
+    let active_row = OperatorKeyRecord {
+        operator_id: "op-a".to_string(),
+        key_hash: key_hash.clone(),
+        scopes: serde_json::to_string(&vec![Scope::ConfigRead]).unwrap(),
+        revoked: 0,
+        status: "active".to_string(),
+    };
+    let ok = futures_lite::future::block_on(authorize_operator_request(
+        &active_row,
+        &secret_hex,
+        "GET",
+        "/operator/config",
+    ));
+    assert!(ok.is_ok());
+
+    let wrong_secret = futures_lite::future::block_on(authorize_operator_request(
+        &active_row,
+        &hex::encode([0x11u8; 32]),
+        "GET",
+        "/operator/config",
+    ))
+    .unwrap_err();
+    assert_eq!(wrong_secret.status(), 401);
+
+    let revoked_row = OperatorKeyRecord {
+        revoked: 1,
+        ..active_row.clone()
+    };
+    assert_eq!(
+        futures_lite::future::block_on(authorize_operator_request(
+            &revoked_row,
+            &secret_hex,
+            "GET",
+            "/operator/config",
+        ))
+        .unwrap_err()
+        .status(),
+        401
+    );
+
+    let suspended_row = OperatorKeyRecord {
+        status: "suspended".to_string(),
+        ..active_row.clone()
+    };
+    assert_eq!(
+        futures_lite::future::block_on(authorize_operator_request(
+            &suspended_row,
+            &secret_hex,
+            "GET",
+            "/operator/config",
+        ))
+        .unwrap_err()
+        .status(),
+        403
+    );
+
+    let wrong_scope_row = OperatorKeyRecord {
+        scopes: serde_json::to_string(&vec![Scope::HeartbeatWrite]).unwrap(),
+        ..active_row
+    };
+    assert_eq!(
+        futures_lite::future::block_on(authorize_operator_request(
+            &wrong_scope_row,
+            &secret_hex,
+            "GET",
+            "/operator/config",
+        ))
+        .unwrap_err()
+        .status(),
+        403
+    );
+}
+
+#[test]
+fn test_mcp_c2_licence_revoke_and_region_switch_validation() {
+    use super::admin_control::{
+        RevokeLicenceReq, region_switches_match, validate_region_name, validate_revoke_licence,
+    };
+
+    assert!(validate_region_name("upi").is_ok());
+    assert!(validate_region_name("atlantis").is_err());
+
+    let immediate = RevokeLicenceReq {
+        operator_id: "op-a".into(),
+        revoked_at: 1_700_000_000,
+        revocation_mode: "immediate".into(),
+        revocation_grace_days: 0,
+        confirm: Some(true),
+    };
+    assert_eq!(validate_revoke_licence(&immediate).unwrap(), 1_700_000_000);
+
+    let unconfirmed = RevokeLicenceReq {
+        confirm: Some(false),
+        ..immediate.clone()
+    };
+    assert_eq!(
+        validate_revoke_licence(&unconfirmed).unwrap_err().status(),
+        400
+    );
+
+    let grace = RevokeLicenceReq {
+        operator_id: "op-a".into(),
+        revoked_at: 1_700_000_000,
+        revocation_mode: "grace".into(),
+        revocation_grace_days: 7,
+        confirm: None,
+    };
+    assert_eq!(
+        validate_revoke_licence(&grace).unwrap(),
+        1_700_000_000 + 7 * 86_400
+    );
+
+    let config: sweeproute_core::shared::signedconfig::wire::WireConfig =
+        serde_json::from_value(serde_json::json!({
+            "keyId": "platform-1",
+            "operatorId": "op-a",
+            "epoch": 1,
+            "issuedAt": 500,
+            "expiresAt": 1000,
+            "graceSecs": 2592000,
+            "revokedAt": 0,
+            "revocationMode": "immediate",
+            "revocationGraceDays": 0,
+            "revocationReasonCode": 0,
+            "revocationEffectiveAt": 0,
+            "revocationRequestedBy": "",
+            "revocationSecondApprover": "",
+            "feePolicy": {
+                "defaultTerms": { "flatMicros": 1000000, "platformBps": 100 },
+                "tiers": [],
+                "operatorOverride": null,
+                "merchantOverrides": [],
+                "operatorMarkupBps": 0,
+                "operatorBpsCap": 1500
+            },
+            "flags": 127,
+            "regionSwitches": [
+                { "region": "upi", "enabled": true }
+            ],
+            "signatureHex": ""
+        }))
+        .unwrap();
+
+    assert_eq!(
+        region_switches_match(&[("upi".into(), true)], &config).unwrap(),
+        true
+    );
+    assert_eq!(
+        region_switches_match(&[("upi".into(), false)], &config).unwrap(),
+        false
+    );
+}
+
+#[test]
+fn test_mcp_c2_key_validation_and_signed_config_verification() {
+    use super::admin_control::{
+        IssueKeyReq, RevokeKeyReq, platform_public_key, validate_issue_key, validate_revoke_key,
+        verify_signed_config,
+    };
+    use super::policy::Scope;
+
+    // Key validation
+    assert!(
+        validate_issue_key(&IssueKeyReq {
+            key_id: "".into(),
+            operator_id: "op-a".into(),
+            scopes: vec![Scope::ConfigRead],
+        })
+        .is_err()
+    );
+    assert!(
+        validate_issue_key(&IssueKeyReq {
+            key_id: "k1".into(),
+            operator_id: "op-a".into(),
+            scopes: vec![],
+        })
+        .is_err()
+    );
+    assert!(
+        validate_issue_key(&IssueKeyReq {
+            key_id: "k1".into(),
+            operator_id: "op-a".into(),
+            scopes: vec![Scope::ConfigRead],
+        })
+        .is_ok()
+    );
+    assert!(
+        validate_revoke_key(&RevokeKeyReq {
+            key_id: "  ".into()
+        })
+        .is_err()
+    );
+    assert!(
+        validate_revoke_key(&RevokeKeyReq {
+            key_id: "k1".into()
+        })
+        .is_ok()
+    );
+
+    // Platform public key config parsing fails closed
+    assert_eq!(platform_public_key(None).unwrap_err().status(), 503);
+    assert_eq!(
+        platform_public_key(Some("not-hex")).unwrap_err().status(),
+        503
+    );
+    assert_eq!(platform_public_key(Some("abcd")).unwrap_err().status(), 503);
+
+    // Validly signed WireConfig (disposable test key, signed over canonical_bytes)
+    let pub_hex = "be4c373e668472aadcccfc4b90c54ea40db8ba3003f6b28fb8dc1dd0ca448078";
+    let pub_key = platform_public_key(Some(pub_hex)).unwrap();
+    let mut config: sweeproute_core::shared::signedconfig::wire::WireConfig =
+        serde_json::from_value(serde_json::json!({
+            "keyId": "platform-1",
+            "operatorId": "op-a",
+            "epoch": 2,
+            "issuedAt": 500,
+            "expiresAt": 1000,
+            "graceSecs": 2592000,
+            "revokedAt": 0,
+            "revocationMode": "immediate",
+            "revocationGraceDays": 0,
+            "revocationReasonCode": 0,
+            "revocationEffectiveAt": 0,
+            "revocationRequestedBy": "",
+            "revocationSecondApprover": "",
+            "feePolicy": {
+                "defaultTerms": { "flatMicros": 1000000, "platformBps": 100 },
+                "tiers": [],
+                "operatorOverride": null,
+                "merchantOverrides": [],
+                "operatorMarkupBps": 0,
+                "operatorBpsCap": 1500
+            },
+            "flags": 127,
+            "regionSwitches": [
+                { "region": "upi", "enabled": true }
+            ],
+            "signatureHex": "23ab5de097387e515bdb988ffe4ff99f105ba99d1d3e7d38996833787e813a0ad67c08ff97cfa5b8fe1e3c6cac5ff84163df503a20625814991582a7395dd409"
+        }))
+        .unwrap();
+
+    // Valid signature accepted
+    assert!(verify_signed_config(&config, "platform-1", &pub_key, 1).is_ok());
+
+    // Tampered payload refused (403)
+    let mut tampered = config.clone();
+    tampered.fee_policy.default_terms.platform_bps = 50;
+    assert_eq!(
+        verify_signed_config(&tampered, "platform-1", &pub_key, 1)
+            .unwrap_err()
+            .status(),
+        403
+    );
+
+    // Wrong keyId refused (403)
+    assert_eq!(
+        verify_signed_config(&config, "platform-2", &pub_key, 1)
+            .unwrap_err()
+            .status(),
+        403
+    );
+
+    // Non-increasing epoch refused (409)
+    assert_eq!(
+        verify_signed_config(&config, "platform-1", &pub_key, 2)
+            .unwrap_err()
+            .status(),
+        409
+    );
+
+    // Bad signature hex refused (403)
+    config.signature_hex = "00".repeat(64);
+    assert_eq!(
+        verify_signed_config(&config, "platform-1", &pub_key, 1)
+            .unwrap_err()
+            .status(),
+        403
+    );
+}
