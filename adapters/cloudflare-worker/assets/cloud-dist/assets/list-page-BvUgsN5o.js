@@ -1,0 +1,1 @@
+import{j as s,l as n}from"./index-BQqcw0SK.js";function a({title:t,sub:e,actions:r,children:i}){return s.jsxs(s.Fragment,{children:[s.jsx(n,{title:t,sub:e,actions:r}),i]})}function o({page:t,actions:e,children:r}){return s.jsx(a,{title:t.title,sub:t.sub,actions:e,children:r})}export{a as L,o as R};

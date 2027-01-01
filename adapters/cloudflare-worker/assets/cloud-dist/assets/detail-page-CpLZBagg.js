@@ -1,0 +1,1 @@
+import{j as s,d as r,l as o}from"./index-BQqcw0SK.js";function d({title:a,sub:e,backLabel:i,onBack:t,children:n}){return s.jsxs(s.Fragment,{children:[s.jsx("div",{className:"mb-3",children:s.jsx(r,{size:"sm",variant:"ghost",onClick:t,children:i})}),s.jsx(o,{title:a,sub:e}),s.jsx("div",{children:n})]})}export{d as D};

@@ -1,1 +1,0 @@
-import{j as e,f as a}from"./index-2v6JAnYn.js";import{S as t}from"./skeleton-CvFw3ipe.js";function f({status:r,loadingText:l,loadFailedText:n,errorMessage:o}){return r==="loading"?e.jsx(t,{loading:!0,loadingLabel:l,rows:2,children:null}):r==="error"?e.jsx("p",{role:"alert",className:"font-bold text-danger",children:a(n,{message:o??""})}):null}export{f as R};
