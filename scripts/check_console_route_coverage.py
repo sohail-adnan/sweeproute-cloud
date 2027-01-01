@@ -58,6 +58,24 @@ def extract_console_pages(html_text: str) -> set[str]:
     return set(re.findall(r'data-page="([^"]+)"', html_text))
 
 
+def extract_bundle_page_ids(assets_dir: pathlib.Path) -> set[str]:
+    """Extract page identifiers from a built SPA bundle's chunk names.
+
+    The cloud edition is a Vite SPA: its index.html carries no
+    data-page attributes, so a COVERED entry could never name a page
+    that exists in the served bundle. Each screen is emitted as a
+    lazily loaded chunk named after its page module
+    (e.g. ``cloud-keys-page-<hash>.js`` for ``cloud-keys-page.tsx``);
+    the page identifier is the chunk stem with the content hash
+    (``-<8 chars>``) stripped.
+    """
+    pages: set[str] = set()
+    for path in sorted(assets_dir.glob("*.js")):
+        stem = path.name[: -len(".js")]
+        pages.add(re.sub(r"-[A-Za-z0-9_-]{8}$", "", stem))
+    return pages
+
+
 def parse_route_map(map_text: str) -> dict[tuple[str, str], tuple[str, str, str]]:
     """Parse markdown table rows into {(method, path): (status, page, reason)}."""
     entries: dict[tuple[str, str], tuple[str, str, str]] = {}
@@ -213,6 +231,7 @@ def main() -> None:
     cloud_dist = ASSETS_DIR / "cloud-dist"
     if (cloud_dist / "index.html").exists():
         console_pages = extract_console_pages((cloud_dist / "index.html").read_text(encoding="utf-8"))
+        console_pages |= extract_bundle_page_ids(cloud_dist / "assets")
         admin_js = "\n".join(
             p.read_text(encoding="utf-8") for p in sorted((cloud_dist / "assets").glob("*.js"))
         )
