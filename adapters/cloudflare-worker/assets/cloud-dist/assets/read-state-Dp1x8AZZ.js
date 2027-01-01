@@ -1,1 +1,0 @@
-import{j as r,f as n}from"./index-DHaMTlLx.js";function o({status:e,loadingText:t,loadFailedText:a,errorMessage:l}){return e==="loading"?r.jsx("p",{className:"text-muted",children:t}):e==="error"?r.jsx("p",{role:"alert",className:"font-bold text-danger",children:n(a,{message:l??""})}):null}export{o as R};
