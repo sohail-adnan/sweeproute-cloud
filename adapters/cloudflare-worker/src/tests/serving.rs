@@ -70,6 +70,7 @@ fn u0_cloud_edition_spa_fallback_preserves_api_auth() {
         "/admin/operators",
         "/admin/policies",
         "/admin/audit-log",
+        "/admin/search",
         "/admin/deployments",
         "/admin/operators/keys",
         "/admin/region-switches",

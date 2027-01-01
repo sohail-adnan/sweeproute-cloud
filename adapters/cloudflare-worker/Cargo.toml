@@ -16,6 +16,7 @@ default = [
     "mod-admin-operators",
     "mod-admin-policies",
     "mod-admin-audit",
+    "mod-admin-search",
     "mod-admin-deployments",
     "mod-admin-credential-health",
     "mod-operator-credential-health",
@@ -28,6 +29,7 @@ mod-admin-ui = []
 mod-admin-operators = []
 mod-admin-policies = []
 mod-admin-audit = []
+mod-admin-search = []
 mod-admin-deployments = []
 mod-admin-credential-health = []
 mod-operator-credential-health = []

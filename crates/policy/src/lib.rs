@@ -101,6 +101,7 @@ p, admin-legacy, platform, /admin/licence/revoke, POST
 p, admin-legacy, platform, /admin/policies, GET
 p, admin-legacy, platform, /admin/policies, PUT
 p, admin-legacy, platform, /admin/audit-log, GET
+p, admin-legacy, platform, /admin/search, GET
 p, admin-legacy, platform, /admin/credential-health, GET
 p, admin-legacy, platform, /admin/deployments, GET
 p, admin-legacy, platform, /admin/deployments, PUT
@@ -246,6 +247,16 @@ mod tests {
             &legacy,
             "PUT",
             "/admin/policies"
+        )));
+        assert!(futures_lite::future::block_on(admin_allowed(
+            &named,
+            "GET",
+            "/admin/search"
+        )));
+        assert!(futures_lite::future::block_on(admin_allowed(
+            &legacy,
+            "GET",
+            "/admin/search"
         )));
         // Approval routes exist only in the named role's wildcard.
         assert!(futures_lite::future::block_on(admin_allowed(

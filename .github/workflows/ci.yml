@@ -430,7 +430,7 @@ jobs:
             echo "FAIL: merchant module feature flag found (C24.R1)"
             exit 1
           fi
-          for feature in mod-admin-ui mod-admin-operators mod-admin-policies mod-admin-audit mod-admin-deployments mod-chains; do
+          for feature in mod-admin-ui mod-admin-operators mod-admin-policies mod-admin-audit mod-admin-search mod-admin-deployments mod-chains; do
             grep -q "^$feature = \[\]" adapters/cloudflare-worker/Cargo.toml
             cargo check --locked -p sweeproute-cf-worker --no-default-features --features "$feature"
           done

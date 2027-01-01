@@ -22,6 +22,7 @@ const ADMIN_API_PATHS: &[&str] = &[
     "/admin/operators",
     "/admin/policies",
     "/admin/audit-log",
+    "/admin/search",
     "/admin/deployments",
     "/admin/credential-health",
     "/admin/operators/keys",
@@ -317,6 +318,53 @@ pub(crate) async fn list_audit_log(
     Ok((page.items, page.next_cursor))
 }
 
+#[derive(Deserialize)]
+#[cfg(feature = "mod-admin-search")]
+struct AuditSearchRow {
+    seq: i64,
+    actor: String,
+    action: String,
+    detail: String,
+}
+
+#[cfg(feature = "mod-admin-search")]
+async fn search_audit(
+    env: &Env,
+    raw_query: &str,
+) -> std::result::Result<Vec<sweeproute_core::admin_search::AuditSearchHit>, crate::ApiError> {
+    let phrase = sweeproute_core::admin_search::fts_match_phrase(raw_query)
+        .map_err(|_| crate::ApiError::BadRequest("invalid search query".to_string()))?;
+    let db = env
+        .d1("DB")
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    let rows = db
+        .prepare(
+            "SELECT l.seq AS seq, l.actor AS actor, l.action AS action, \
+                    l.detail AS detail \
+             FROM audit_search s JOIN control_audit_log l ON l.seq = s.rowid \
+             WHERE audit_search MATCH ?1 ORDER BY l.seq DESC LIMIT 50",
+        )
+        .bind(&[phrase.into()])
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?
+        .all()
+        .await
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?
+        .results::<AuditSearchRow>()
+        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+    rows.into_iter()
+        .map(|row| {
+            let seq =
+                u64::try_from(row.seq).map_err(|e| crate::ApiError::Internal(e.to_string()))?;
+            Ok(sweeproute_core::admin_search::AuditSearchHit {
+                seq,
+                actor: row.actor,
+                action: row.action,
+                detail: row.detail,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FactoryDeploymentRecord {
@@ -558,6 +606,18 @@ pub(crate) fn register(router: worker::Router<'_, ()>) -> worker::Router<'_, ()>
                 &ctx.env,
                 &serde_json::json!({ "auditLogs": logs, "nextCursor": next_cursor }),
             ),
+            Err(e) => e.into_response(&ctx.env),
+        }
+    });
+    #[cfg(feature = "mod-admin-search")]
+    let router = router.get_async("/admin/search", |req, ctx| async move {
+        let raw_query = req
+            .url()
+            .ok()
+            .and_then(|url| crate::validation::query_param(&url, "q"))
+            .unwrap_or_default();
+        match search_audit(&ctx.env, &raw_query).await {
+            Ok(results) => crate::ok_json(&ctx.env, &serde_json::json!({ "results": results })),
             Err(e) => e.into_response(&ctx.env),
         }
     });

@@ -273,3 +273,20 @@ fn test_c6_credential_health_row_shape_matches_shadow() {
     assert_eq!(back.operator_id, "op-1");
     assert_eq!(back.expires_at, None);
 }
+
+#[test]
+fn test_u3_search_route_registered_admin_only_and_uses_core_search() {
+    let admin = include_str!("../admin.rs");
+    assert!(admin.contains("\"/admin/search\""));
+    assert!(admin.contains("get_async(\"/admin/search\""));
+    assert!(admin.contains("sweeproute_core::admin_search::fts_match_phrase"));
+    assert!(admin.contains("WHERE audit_search MATCH ?1"));
+    assert!(admin.contains("JOIN control_audit_log l ON l.seq = s.rowid"));
+
+    let modules = include_str!("../modules.rs");
+    assert!(modules.contains("(\"GET\", \"/admin/search\")"));
+    assert!(modules.contains("MODULE_ADMIN_SEARCH_ENABLED"));
+    assert!(modules.contains("\"audit_search\""));
+    assert!(include_str!("../../Cargo.toml").contains("mod-admin-search"));
+    assert!(include_str!("../lib.rs").contains("check_admin_auth"));
+}

@@ -53,6 +53,7 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
         ("GET", "/admin/policies"),
         ("PUT", "/admin/policies"),
         ("GET", "/admin/audit-log"),
+        ("GET", "/admin/search"),
         ("GET", "/admin/deployments"),
         ("PUT", "/admin/deployments"),
     ] {
@@ -107,6 +108,16 @@ fn test_p13_existing_auth_pinned_and_casbin_enforced() {
             "equal admin/api tokens must be 503 on {method} {path}"
         );
     }
+
+    let missing_search_token = futures_lite::future::block_on(authorize_admin_request(
+        "",
+        Some("admin-secret"),
+        Some("api-secret"),
+        "GET",
+        "/admin/search",
+    ))
+    .unwrap_err();
+    assert_eq!(missing_search_token.status(), 401);
 
     // Authenticated caller outside policy (legacy admin on approval/region-switch/unknown route)
     // is refused by the Casbin enforcer with 403 Forbidden.

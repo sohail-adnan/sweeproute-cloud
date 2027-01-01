@@ -25,6 +25,7 @@ pub use sweeproute_shared_core::constants::{
 pub mod cache_control;
 pub mod cors;
 pub use sweeproute_edge as edge;
+pub mod admin_search;
 pub mod evm;
 pub mod invoice_idempotency;
 pub mod payment_plane;
