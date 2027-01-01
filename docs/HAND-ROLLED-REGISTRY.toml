@@ -132,6 +132,14 @@ reason = "Escapes and double-quotes admin search queries for SQLite FTS5 MATCH (
 source = "P12 COVERAGE.md #19; shadow/src/search.rs"
 
 [[entries]]
+id = "hr-21-cloud-fts5-match-phrase"
+kind = "hand_rolled"
+location = "crates/core/src/admin_search.rs:27-38"
+library = "tantivy"
+reason = "Portable deployed-Worker port of shadow FTS5 phrase validation and quote escaping; tantivy remains rejected because mmap/filesystem dependencies fail for wasm32-unknown-unknown, so the exact domain rule is shared by the D1-backed Worker adapter."
+source = "shadow/src/search.rs; U3 cloud search port"
+
+[[entries]]
 id = "hr-20-worker-mcp-jsonrpc-dispatch"
 kind = "hand_rolled"
 location = "adapters/cloudflare-worker/src/mcp.rs:285-444"

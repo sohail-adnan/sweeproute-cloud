@@ -544,6 +544,16 @@ def main() -> int:
     except sqlite3.IntegrityError:
         pass
 
+    # U3: deployed admin search indexes the control audit stream,
+    # whose seq/actor/action/detail shape matches the shadow's source.
+    mig_0013 = mig_dir / "0013_d1_operator_control.sql"
+    assert mig_0013.exists(), "0013 operator-control migration missing"
+    conn.executescript(mig_0013.read_text(encoding="utf-8"))
+    conn.execute(
+        "INSERT INTO control_audit_log (actor, action, detail) "
+        "VALUES ('admin', 'legacy.create', 'historic indexed phrase')"
+    )
+
     # C6: 0014 adds credential_health (ported from shadow migration
     # 0006); the deployed Worker's list handler query, extracted
     # verbatim from admin.rs, returns the seeded rows joined with
@@ -557,6 +567,42 @@ def main() -> int:
     conn.commit()
     conn.execute("PRAGMA foreign_keys = ON;")
     assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1
+    mig_0015 = mig_dir / "0015_d1_admin_search_fts.sql"
+    assert mig_0015.exists(), "0015 admin-search FTS migration missing (U3)"
+    search_migration = mig_0015.read_text(encoding="utf-8")
+    conn.executescript(search_migration)
+    conn.executescript(search_migration)
+    admin_rs = (root / "adapters" / "cloudflare-worker" / "src" / "admin.rs").read_text(
+        encoding="utf-8"
+    )
+    search_match = re.search(
+        r'"(SELECT l\.seq AS seq.*?LIMIT 50)"', admin_rs, re.DOTALL
+    )
+    assert search_match, "admin search query not found in admin.rs"
+    search_sql = re.sub(
+        r"\s+", " ", search_match.group(1).replace("\\\n", " ")
+    ).strip()
+    history = conn.execute(search_sql, ('"historic indexed"',)).fetchall()
+    assert history == [(1, "admin", "legacy.create", "historic indexed phrase")], history
+    assert conn.execute(search_sql, ('"not present"',)).fetchall() == []
+    conn.execute(
+        "INSERT INTO control_audit_log (actor, action, detail) "
+        "VALUES ('operator', 'config.publish', 'new trigger phrase')"
+    )
+    inserted = conn.execute(search_sql, ('"new trigger"',)).fetchall()
+    assert inserted == [(2, "operator", "config.publish", "new trigger phrase")], inserted
+    conn.execute(
+        "UPDATE control_audit_log SET detail = 'updated trigger phrase' WHERE seq = 2"
+    )
+    assert conn.execute(search_sql, ('"new trigger"',)).fetchall() == []
+    updated = conn.execute(search_sql, ('"updated trigger"',)).fetchall()
+    assert updated == [(2, "operator", "config.publish", "updated trigger phrase")], updated
+    conn.execute("DELETE FROM control_audit_log WHERE seq = 2")
+    assert conn.execute(search_sql, ('"updated trigger"',)).fetchall() == []
+    assert "CREATE VIRTUAL TABLE IF NOT EXISTS audit_search USING fts5(" in search_migration
+    assert "content='control_audit_log'" in search_migration
+    assert "VALUES('rebuild')" in search_migration
+
     admin_rs = (root / "adapters" / "cloudflare-worker" / "src" / "admin.rs").read_text(
         encoding="utf-8"
     )
@@ -634,7 +680,7 @@ def main() -> int:
     assert rows[0][3] == "12" * 32 and rows[0][4] == "expired"
     assert rows[0][5] == 1700000000 and rows[0][6] == 1800002000
 
-    print("OK: D1 migrations verified against real SQLite (constraints, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
+    print("OK: D1 migrations verified against real SQLite (constraints, FTS5 search rebuild/triggers, exactly-once sweep, monotonic isolated cursors, >100-invoice pagination, created_block lookback)")
     return 0
 
 

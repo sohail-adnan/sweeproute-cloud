@@ -31,6 +31,7 @@ and console home only; C1..C6 and U1 bind the individual screens) are recorded a
 | `DELETE` | `/admin/region-switches` | `COVERED` | `cloud-regions-page` | C3 region switches screen in the served cloud bundle (node 46f71e4) calls this route; cloud half of C42 region control (takes effect on next signed config). |
 | `GET` | `/admin/region-switches` | `COVERED` | `cloud-regions-page` | C3 region switches screen in the served cloud bundle (node 46f71e4) calls this route; cloud half of C42 region control (takes effect on next signed config). |
 | `PUT` | `/admin/region-switches` | `COVERED` | `cloud-regions-page` | C3 region switches screen in the served cloud bundle (node 46f71e4) calls this route; cloud half of C42 region control (takes effect on next signed config). |
+| `GET` | `/admin/search` | `COVERED` | `cloud-audit-page` | U3 search port; the C5 audit screen in the served cloud bundle (node f48911c) calls this route. |
 | `POST` | `/admin/signed-config` | `COVERED` | `cloud-signed-config-page` | C3 signed config screen in the served cloud bundle (node 46f71e4) calls this route. |
 | `GET` | `/chains` | `EXCLUDED` | `-` | Machine/operator API authenticated with `API_AUTH_TOKEN`, not `ADMIN_AUTH_TOKEN`. |
 | `GET` | `/health` | `EXCLUDED` | `-` | Public health check endpoint (non-admin surface; polled by console `#health-pill`). |
