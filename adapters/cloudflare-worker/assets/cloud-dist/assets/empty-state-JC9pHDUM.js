@@ -1,1 +1,0 @@
-import{j as e}from"./index-2v6JAnYn.js";function l({message:t,action:s}){return e.jsxs("div",{className:"py-4",children:[e.jsx("p",{className:"text-muted",children:t}),s?e.jsx("div",{className:"mt-3 flex flex-wrap gap-2",children:s}):null]})}export{l as E};

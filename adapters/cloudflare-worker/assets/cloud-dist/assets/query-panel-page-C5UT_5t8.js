@@ -1,1 +1,0 @@
-import{j as t}from"./index-2v6JAnYn.js";import{Q as m}from"./query-content-Bqfe8P_C.js";import{L as n}from"./list-page-DqMqa9_G.js";function f({page:r,panel:e,query:s,actions:i,children:o,after:a}){return t.jsx(n,{title:r.title,sub:r.sub,actions:i,children:t.jsx(m,{panel:e,query:s,after:a,children:o})})}export{f as Q};

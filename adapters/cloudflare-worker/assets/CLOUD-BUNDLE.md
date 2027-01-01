@@ -4,7 +4,7 @@ This directory (`cloud-dist/`) contains the vendored production build of the
 cloud edition of the SweepRoute unified front end.
 
 - **Source repository:** `https://github.com/sohail-adnan/sweeproute-node`
-- **Source revision:** `9fe7626` (main; stitch-and-test phase front end — S1 sections + section trail, S2 cross-links, dashboard dedup + S2-2 — landed in PRs #396 / #397 / #398)
+- **Source revision:** `cad18ce` (main; C-1 fix — cloud router basename /admin + edition-aware session-expiry redirect — landed in PR #399, on top of the stitch-phase front end)
 - **Regeneration command:**
   ```sh
   cd web && npm ci && npm run build:cloud
