@@ -1,0 +1,1 @@
+import{A as a,t as s,f as o,j as r}from"./index-2v6JAnYn.js";function l({error:e}){const t=e instanceof a&&e.status===404?s.money.loadError.switchedOff:o(s.money.loadError.failed,{message:e.message});return r.jsx("p",{role:"alert",className:"font-bold text-danger",children:t})}export{l as O};
