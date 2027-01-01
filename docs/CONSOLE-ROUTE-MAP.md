@@ -21,8 +21,8 @@ and console home only; C1..C6 and U1 bind the individual screens) are recorded a
 | `GET` | `/admin/deployments` | `COVERED` | `cloud-deployments-page` | C4 deployments screen in the served cloud bundle (node 852e38d) calls this route. |
 | `PUT` | `/admin/deployments` | `COVERED` | `cloud-deployments-page` | C4 deployments screen in the served cloud bundle (node 852e38d) calls this route. |
 | `POST` | `/admin/licence/revoke` | `COVERED` | `cloud-licence-page` | C3 licence screen in the served cloud bundle (node 46f71e4) calls this route. |
-| `GET` | `/admin/operators` | `GAP` | `-` | 2026-12-31 C1: U0 cloud edition ships shell + console home only; Operators screen binds this route in packet C1. |
-| `POST` | `/admin/operators` | `GAP` | `-` | 2026-12-31 C1: U0 cloud edition ships shell + console home only; Operators screen binds this route in packet C1. |
+| `GET` | `/admin/operators` | `COVERED` | `cloud-operators-page` | C1 operators screen in the served cloud bundle (node 0c7410c) calls this route. |
+| `POST` | `/admin/operators` | `COVERED` | `cloud-operator-create-page` | C1 operator create screen in the served cloud bundle (node 0c7410c) calls this route. |
 | `DELETE` | `/admin/operators/keys` | `COVERED` | `cloud-keys-page` | C2 scoped keys screen in the served cloud bundle (node 46f71e4) calls this route. |
 | `GET` | `/admin/operators/keys` | `COVERED` | `cloud-keys-page` | C2 scoped keys screen in the served cloud bundle (node 46f71e4) calls this metadata-only key listing. |
 | `POST` | `/admin/operators/keys` | `COVERED` | `cloud-keys-page` | C2 scoped keys screen in the served cloud bundle (node 46f71e4) calls this route. |
