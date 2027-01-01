@@ -1,0 +1,409 @@
+# Control Coverage Map (sweeproute-cloud, GATE-5-CLOUD)
+#
+# Generated and verified by `scripts/check_control_coverage.py`.
+# Every operator control extracted from code must appear here:
+#
+# - runtime controls: the environment keys read through the one
+#   central config module (adapters/cloudflare-worker/src/config.rs)
+#   plus the [vars] keys of adapters/cloudflare-worker/wrangler.toml.
+# - build-time controls: every [features] entry of every Cargo.toml
+#   in the repo, named "<manifest>:<feature>".
+#
+# Status values:
+# - "covered":   the control carries its required coverage; the
+#                entry's evidence file must contain the evidence
+#                needle (verified on every run).
+# - "uncovered": a named, dated baseline entry, not a silent pass:
+#                the entry names the reason and the closing packet,
+#                and the gate prints the uncovered count every run.
+# - "no-need":   no coverage is required; the entry must say why.
+#
+# Enforcement: the gate fails when a control exists in code with no
+# map entry, when a map entry names no control in code, or when a
+# covered entry's evidence is gone.
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:default"
+kind = "build-time"
+status = "no-need"
+reason = "Bundle alias: `default` gates no code of its own; each member feature is controlled individually."
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-audit"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin.rs"
+evidence_needle = "feature = \"mod-admin-audit\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-credential-health"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin.rs"
+evidence_needle = "feature = \"mod-admin-credential-health\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-deployments"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin.rs"
+evidence_needle = "feature = \"mod-admin-deployments\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-operators"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin.rs"
+evidence_needle = "feature = \"mod-admin-operators\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-policies"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/lib.rs"
+evidence_needle = "feature = \"mod-admin-policies\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-search"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin.rs"
+evidence_needle = "feature = \"mod-admin-search\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-admin-ui"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin.rs"
+evidence_needle = "feature = \"mod-admin-ui\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-chains"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/lib.rs"
+evidence_needle = "feature = \"mod-chains\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-keys"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin_control.rs"
+evidence_needle = "feature = \"mod-keys\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-mcp"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/lib.rs"
+evidence_needle = "feature = \"mod-mcp\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-operator-credential-health"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin_control.rs"
+evidence_needle = "feature = \"mod-operator-credential-health\""
+
+[[control]]
+name = "adapters/cloudflare-worker/Cargo.toml:mod-signed-config"
+kind = "build-time"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/src/admin_control.rs"
+evidence_needle = "feature = \"mod-signed-config\""
+
+[[control]]
+name = "shadow/Cargo.toml:default"
+kind = "build-time"
+status = "no-need"
+reason = "Bundle alias: `default` gates no code of its own; each member feature is controlled individually."
+
+[[control]]
+name = "shadow/Cargo.toml:mod-admin-ui"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-admin-ui\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-deployments"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-deployments\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-fee-policy"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-fee-policy\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-gateway"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-gateway\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-heartbeat"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-heartbeat\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-keys"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-keys\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-module-registry"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-module-registry\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-operators"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-operators\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-reconciliation"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-reconciliation\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-search"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-search\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-signed-config"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-signed-config\""
+
+[[control]]
+name = "shadow/Cargo.toml:mod-wallet-registry"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/src/lib.rs"
+evidence_needle = "feature = \"mod-wallet-registry\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:default"
+kind = "build-time"
+status = "no-need"
+reason = "Bundle alias: `default` gates no code of its own; each member feature is controlled individually."
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-admin-ui"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/lib.rs"
+evidence_needle = "feature = \"mod-admin-ui\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-deployments"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/handlers.rs"
+evidence_needle = "feature = \"mod-deployments\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-fee-policy"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/approvals.rs"
+evidence_needle = "feature = \"mod-fee-policy\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-gateway"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/lib.rs"
+evidence_needle = "feature = \"mod-gateway\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-heartbeat"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/handlers.rs"
+evidence_needle = "feature = \"mod-heartbeat\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-keys"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/handlers.rs"
+evidence_needle = "feature = \"mod-keys\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-operators"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/handlers.rs"
+evidence_needle = "feature = \"mod-operators\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-policy"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/lib.rs"
+evidence_needle = "feature = \"mod-policy\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-search"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/lib.rs"
+evidence_needle = "feature = \"mod-search\""
+
+[[control]]
+name = "shadow/worker/Cargo.toml:mod-signed-config"
+kind = "build-time"
+status = "covered"
+evidence_file = "shadow/worker/src/approvals.rs"
+evidence_needle = "feature = \"mod-signed-config\""
+
+[[control]]
+name = "ADMIN_AUTH_TOKEN"
+kind = "runtime"
+status = "covered"
+evidence_file = "scripts/test_cloudflare_deploy_workflow.py"
+evidence_needle = "ADMIN_AUTH_TOKEN"
+
+[[control]]
+name = "ADMIN_IDENTITIES_JSON"
+kind = "runtime"
+status = "uncovered"
+reason = "No deploy evidence names this key in the wrangler config, the deploy-profile gate, the test plan, or the deploy records. Recorded 2027-01-01; closing packet: GATE-5-CLOUD baseline follow-up."
+
+[[control]]
+name = "ALLOWED_ORIGIN"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "ALLOWED_ORIGIN"
+
+[[control]]
+name = "API_AUTH_TOKEN"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "API_AUTH_TOKEN"
+
+[[control]]
+name = "BASE_FACTORY"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BASE_FACTORY"
+
+[[control]]
+name = "BASE_RPC_URL"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BASE_RPC_URL"
+
+[[control]]
+name = "BASE_SEPOLIA_FACTORY"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BASE_SEPOLIA_FACTORY"
+
+[[control]]
+name = "BASE_SEPOLIA_RPC_URL"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BASE_SEPOLIA_RPC_URL"
+
+[[control]]
+name = "BSC_FACTORY"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BSC_FACTORY"
+
+[[control]]
+name = "BSC_RPC_URL"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BSC_RPC_URL"
+
+[[control]]
+name = "BSC_TESTNET_FACTORY"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BSC_TESTNET_FACTORY"
+
+[[control]]
+name = "BSC_TESTNET_RPC_URL"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BSC_TESTNET_RPC_URL"
+
+[[control]]
+name = "BSC_TESTNET_USDT"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "BSC_TESTNET_USDT"
+
+[[control]]
+name = "PLATFORM_KEY_ID"
+kind = "runtime"
+status = "uncovered"
+reason = "No deploy evidence names this key in the wrangler config, the deploy-profile gate, the test plan, or the deploy records. Recorded 2027-01-01; closing packet: GATE-5-CLOUD baseline follow-up."
+
+[[control]]
+name = "PLATFORM_PUBLIC_KEY_HEX"
+kind = "runtime"
+status = "uncovered"
+reason = "No deploy evidence names this key in the wrangler config, the deploy-profile gate, the test plan, or the deploy records. Recorded 2027-01-01; closing packet: GATE-5-CLOUD baseline follow-up."
+
+[[control]]
+name = "PUBLIC_WORKER_URL"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "PUBLIC_WORKER_URL"
+
+[[control]]
+name = "RATE_LIMIT_BINDING_ENABLED"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "RATE_LIMIT_BINDING_ENABLED"
+
+[[control]]
+name = "RELAYER_AUTH_TOKEN"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "RELAYER_AUTH_TOKEN"
+
+[[control]]
+name = "RELAYER_URL"
+kind = "runtime"
+status = "covered"
+evidence_file = "adapters/cloudflare-worker/wrangler.toml"
+evidence_needle = "RELAYER_URL"

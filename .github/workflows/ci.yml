@@ -146,6 +146,11 @@ jobs:
           python3 scripts/check_hand_rolled_registry.py --self-test
           python3 scripts/check_hand_rolled_registry.py
 
+      - name: ci_control_coverage
+        run: |
+          python3 scripts/check_control_coverage.py --self-test
+          python3 scripts/check_control_coverage.py
+
       - name: ci_d1_backup_observability_probe
         run: python3 scripts/observability_probe.py
 
