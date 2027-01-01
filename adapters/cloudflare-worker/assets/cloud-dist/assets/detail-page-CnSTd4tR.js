@@ -1,1 +1,0 @@
-import{j as s,c as r,k as o}from"./index-DaXreRqa.js";function c({title:a,sub:e,backLabel:i,onBack:t,children:n}){return s.jsxs(s.Fragment,{children:[s.jsx("div",{className:"mb-3",children:s.jsx(r,{size:"sm",variant:"ghost",onClick:t,children:i})}),s.jsx(o,{title:a,sub:e}),s.jsx("div",{children:n})]})}export{c as D};
