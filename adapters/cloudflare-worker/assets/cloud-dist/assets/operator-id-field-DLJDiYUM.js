@@ -1,0 +1,1 @@
+import{j as i}from"./index-HaOzqWXt.js";import{b as p}from"./form-field-YaLO_B62.js";function d({label:e,placeholder:r,value:t,onChange:o}){const a=n=>o(n.target.value);return i.jsx(p,{label:e,name:"operatorId",required:!0,placeholder:r,value:t,onChange:a})}export{d as O};

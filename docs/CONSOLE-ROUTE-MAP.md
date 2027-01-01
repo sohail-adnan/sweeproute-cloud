@@ -18,16 +18,16 @@ and console home only; C1..C6 and U1 bind the individual screens) are recorded a
 | `GET` | `/admin` | `EXCLUDED` | `-` | Serves the built cloud edition SPA shell (`adapters/cloudflare-worker/assets/cloud-dist/index.html`; assets under `/assets/*`). |
 | `GET` | `/admin/audit-log` | `COVERED` | `cloud-audit-page` | C5 audit log screen in the served cloud bundle (node f48911c) calls this route. |
 | `GET` | `/admin/credential-health` | `COVERED` | `cloud-secrets-page` | C6 secret-status screen in the served cloud bundle (node 46f71e4) calls this route; the cloud login token proof also reads it. |
-| `GET` | `/admin/deployments` | `GAP` | `-` | 2026-12-31 C4: U0 cloud edition ships shell + console home only; Deployments screen binds this route in packet C4. |
-| `PUT` | `/admin/deployments` | `GAP` | `-` | 2026-12-31 C4: U0 cloud edition ships shell + console home only; Deployments screen binds this route in packet C4. |
+| `GET` | `/admin/deployments` | `COVERED` | `cloud-deployments-page` | C4 deployments screen in the served cloud bundle (node 852e38d) calls this route. |
+| `PUT` | `/admin/deployments` | `COVERED` | `cloud-deployments-page` | C4 deployments screen in the served cloud bundle (node 852e38d) calls this route. |
 | `POST` | `/admin/licence/revoke` | `COVERED` | `cloud-licence-page` | C3 licence screen in the served cloud bundle (node 46f71e4) calls this route. |
 | `GET` | `/admin/operators` | `GAP` | `-` | 2026-12-31 C1: U0 cloud edition ships shell + console home only; Operators screen binds this route in packet C1. |
 | `POST` | `/admin/operators` | `GAP` | `-` | 2026-12-31 C1: U0 cloud edition ships shell + console home only; Operators screen binds this route in packet C1. |
 | `DELETE` | `/admin/operators/keys` | `COVERED` | `cloud-keys-page` | C2 scoped keys screen in the served cloud bundle (node 46f71e4) calls this route. |
 | `GET` | `/admin/operators/keys` | `COVERED` | `cloud-keys-page` | C2 scoped keys screen in the served cloud bundle (node 46f71e4) calls this metadata-only key listing. |
 | `POST` | `/admin/operators/keys` | `COVERED` | `cloud-keys-page` | C2 scoped keys screen in the served cloud bundle (node 46f71e4) calls this route. |
-| `GET` | `/admin/policies` | `GAP` | `-` | 2026-12-31 C4: U0 cloud edition ships shell + console home only; Policies screen binds this route in packet C4. |
-| `PUT` | `/admin/policies` | `GAP` | `-` | 2026-12-31 C4: U0 cloud edition ships shell + console home only; Policies screen binds this route in packet C4. |
+| `GET` | `/admin/policies` | `COVERED` | `cloud-policies-page` | C4 policies screen in the served cloud bundle (node 852e38d) calls this route. |
+| `PUT` | `/admin/policies` | `COVERED` | `cloud-policies-page` | C4 policies screen in the served cloud bundle (node 852e38d) calls this route. |
 | `DELETE` | `/admin/region-switches` | `COVERED` | `cloud-regions-page` | C3 region switches screen in the served cloud bundle (node 46f71e4) calls this route; cloud half of C42 region control (takes effect on next signed config). |
 | `GET` | `/admin/region-switches` | `COVERED` | `cloud-regions-page` | C3 region switches screen in the served cloud bundle (node 46f71e4) calls this route; cloud half of C42 region control (takes effect on next signed config). |
 | `PUT` | `/admin/region-switches` | `COVERED` | `cloud-regions-page` | C3 region switches screen in the served cloud bundle (node 46f71e4) calls this route; cloud half of C42 region control (takes effect on next signed config). |
