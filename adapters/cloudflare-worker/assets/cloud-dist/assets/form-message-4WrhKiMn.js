@@ -1,1 +1,0 @@
-import{r as a,j as o}from"./index-DHaMTlLx.js";function i({msg:s,failed:e}){return s?o.jsx("p",{role:e?"alert":"status",className:e?"mt-3 font-bold text-danger":"mt-3",children:s}):null}function m(){const[s,e]=a.useState(""),[n,t]=a.useState(!1);return{msg:s,failed:n,reset:()=>{e(""),t(!1)},succeed:r=>{t(!1),e(r)},fail:r=>{t(!0),e(r)}}}export{i as F,m as u};

@@ -16,7 +16,7 @@ and console home only; C1..C6 and U1 bind the individual screens) are recorded a
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/` | `EXCLUDED` | `-` | Machine/probe-facing health alias; console uses GET /health. |
 | `GET` | `/admin` | `EXCLUDED` | `-` | Serves the built cloud edition SPA shell (`adapters/cloudflare-worker/assets/cloud-dist/index.html`; assets under `/assets/*`). |
-| `GET` | `/admin/audit-log` | `GAP` | `-` | 2026-12-31 C5: U0 cloud edition ships shell + console home only; Audit log screen binds this route in packet C5. |
+| `GET` | `/admin/audit-log` | `COVERED` | `cloud-audit-page` | C5 audit log screen in the served cloud bundle (node f48911c) calls this route. |
 | `GET` | `/admin/credential-health` | `COVERED` | `cloud-secrets-page` | C6 secret-status screen in the served cloud bundle (node 46f71e4) calls this route; the cloud login token proof also reads it. |
 | `GET` | `/admin/deployments` | `GAP` | `-` | 2026-12-31 C4: U0 cloud edition ships shell + console home only; Deployments screen binds this route in packet C4. |
 | `PUT` | `/admin/deployments` | `GAP` | `-` | 2026-12-31 C4: U0 cloud edition ships shell + console home only; Deployments screen binds this route in packet C4. |
