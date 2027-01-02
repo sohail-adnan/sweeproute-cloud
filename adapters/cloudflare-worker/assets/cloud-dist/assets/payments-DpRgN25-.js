@@ -1,1 +1,0 @@
-import{$ as a,q as e,b as s,a as t}from"./index-BQqcw0SK.js";function r(){return s({queryKey:e.payments,queryFn:()=>t.get("/api/payments")})}function u(){return a("/api/payments",[e.payments,e.projects,e.overview])}export{r as a,u};

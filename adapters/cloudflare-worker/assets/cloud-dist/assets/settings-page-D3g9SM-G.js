@@ -1,0 +1,1 @@
+import{j as s,l as n}from"./index-CAvFgK-Y.js";function x({title:e,sub:t,actions:r,children:a}){return s.jsxs(s.Fragment,{children:[s.jsx(n,{title:e,sub:t,actions:r}),s.jsx("div",{children:a})]})}export{x as S};

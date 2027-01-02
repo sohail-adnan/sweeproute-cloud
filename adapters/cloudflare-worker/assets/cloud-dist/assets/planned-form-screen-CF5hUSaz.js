@@ -1,1 +1,0 @@
-import{j as e,l as j,_ as o,P}from"./index-BQqcw0SK.js";function d({title:n,sub:s,viewTitle:a,viewLine:r,panelTitle:t,panelSub:l,onSubmit:i,children:x}){return e.jsxs(e.Fragment,{children:[e.jsx(j,{title:n,sub:s}),e.jsx(o,{title:a,line:r}),e.jsx(P,{title:t,sub:l,children:e.jsx("form",{onSubmit:i,children:x})})]})}export{d as P};
