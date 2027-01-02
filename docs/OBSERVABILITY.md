@@ -29,6 +29,17 @@ sweeps belong to the self-hosted operator container.
   `.sha256` sidecar, structured log line. Credentials only from the
   GitHub Environment vault / operator wrangler login; token scope is
   least-privilege D1 edit (see `docs/CLOUDFLARE-TEST-PLAN.md`).
+- Since migration 0015 the database holds an FTS5 virtual table
+  (`audit_search`), and wrangler refuses whole-database exports of
+  databases with virtual tables (issue 237). `d1_export.sh` therefore
+  derives its table list live from `sqlite_master` (see
+  `scripts/d1_backup_schema.py`): plain tables are exported by name
+  with wrangler's `--table`, the FTS index data is left out as derived
+  state, and the schema a filtered export leaves out — the
+  virtual-table definition, the indexes and the triggers — is appended
+  to the export, ending with the FTS `rebuild` that repopulates the
+  index from `control_audit_log` on restore. The live database is only
+  read, never modified, so search keeps working throughout a backup.
 - The export includes per-invoice webhook secrets for pre-existing D1
   rows (pending the later deletion slice): treat the file as a secret.
   Encrypt before off-host
