@@ -22,8 +22,7 @@ use sweeproute_core::evm::{
     normalize_order_id, parse_address,
 };
 use sweeproute_core::{
-    FeePolicyConfig,
-    invoice_idempotency::InvoiceCreatePayload,
+    FeePolicyConfig, invoice_idempotency::InvoiceCreatePayload,
     payment_plane::select_effective_policy,
 };
 
