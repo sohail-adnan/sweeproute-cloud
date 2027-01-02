@@ -24,6 +24,15 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// Serialize a value to a JSON string for storage, mapping failure to
+/// the shared internal-error shape. Used by the admin handlers that
+/// persist a JSON document (operator key scopes, signed configs).
+pub(crate) fn serialize_json<T: serde::Serialize>(
+    value: &T,
+) -> std::result::Result<String, ApiError> {
+    serde_json::to_string(value).map_err(|e| ApiError::Internal(e.to_string()))
+}
+
 #[cfg(feature = "mod-keys")]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -411,9 +420,9 @@ pub(crate) fn register(router: Router<()>) -> Router<()> {
                 return ApiError::Internal("key generation failed".to_string()).into_response(env);
             }
             let key_hash = sha256_hex(&secret);
-            let scopes_json = match serde_json::to_string(&body.scopes) {
+            let scopes_json = match serialize_json(&body.scopes) {
                 Ok(s) => s,
-                Err(e) => return ApiError::Internal(e.to_string()).into_response(env),
+                Err(e) => return e.into_response(env),
             };
             if let Err(e) = crate::d1_store::insert_operator_key(
                 env,
@@ -491,9 +500,9 @@ pub(crate) fn register(router: Router<()>) -> Router<()> {
                     .into_response(env);
                 }
             }
-            let config_json = match serde_json::to_string(&config) {
+            let config_json = match serialize_json(&config) {
                 Ok(s) => s,
-                Err(e) => return ApiError::Internal(e.to_string()).into_response(env),
+                Err(e) => return e.into_response(env),
             };
             if let Err(e) = crate::d1_store::insert_signed_config_version(
                 env,
