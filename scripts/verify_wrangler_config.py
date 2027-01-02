@@ -34,6 +34,7 @@ ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 HEX32_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
 FACTORY_RPC_PAIRS = (
     ("BASE_FACTORY", "BASE_RPC_URL"),
+    ("BASE_SEPOLIA_FACTORY", "BASE_SEPOLIA_RPC_URL"),
     ("BSC_FACTORY", "BSC_RPC_URL"),
     ("BSC_TESTNET_FACTORY", "BSC_TESTNET_RPC_URL"),
 )
@@ -319,6 +320,7 @@ def self_test(verified_hash: str) -> None:
     for key, value in (
         ("ALLOWED_ORIGIN", ""),
         ("BASE_FACTORY", ZERO_ADDR),
+        ("BASE_SEPOLIA_FACTORY", ZERO_ADDR),
         ("BSC_FACTORY", ZERO_ADDR),
         ("BSC_TESTNET_FACTORY", ZERO_ADDR),
         ("BSC_TESTNET_USDT", ""),
@@ -357,8 +359,8 @@ def self_test(verified_hash: str) -> None:
     )
     bad_rpc = (
         tmpl.replace(ZERO_UUID, "11111111-2222-3333-4444-555555555555")
-        .replace(f'BASE_FACTORY = "{ZERO_ADDR}"', 'BASE_FACTORY = "0x1111111111111111111111111111111111111111"')
-        .replace('BASE_RPC_URL = ""', 'BASE_RPC_URL = "http://insecure.rpc"')
+        .replace(f'BASE_SEPOLIA_FACTORY = "{ZERO_ADDR}"', 'BASE_SEPOLIA_FACTORY = "0x1111111111111111111111111111111111111111"')
+        .replace('BASE_SEPOLIA_RPC_URL = ""', 'BASE_SEPOLIA_RPC_URL = "http://insecure.rpc"')
     )
     require(
         "must be a valid https:// URL" in "\n".join(check_config(bad_rpc, True, verified_hash)),
@@ -404,9 +406,9 @@ def self_test(verified_hash: str) -> None:
     require("API_AUTH_TOKEN not attested" in no_attest, f"missed missing API attestation: {no_attest}")
     require("RELAYER_AUTH_TOKEN not attested" in no_attest, f"missed missing relayer attestation: {no_attest}")
     # RPC supplied as attested secret instead of a [vars] URL is accepted.
-    rpc_secret = good.replace('BASE_RPC_URL = "https://sepolia.base.org"', 'BASE_RPC_URL = ""')
+    rpc_secret = good.replace('BASE_SEPOLIA_RPC_URL = "https://sepolia.base.org"', 'BASE_SEPOLIA_RPC_URL = ""')
     rpc_secret_errs = check_config(rpc_secret, True, verified_hash,
-                                   attested_secrets=attested | {"BASE_RPC_URL"})
+                                   attested_secrets=attested | {"BASE_SEPOLIA_RPC_URL"})
     require(not rpc_secret_errs, f"attested-secret RPC rejected: {rpc_secret_errs}")
     # Obfuscated / internal hosts and placeholder relayer fail closed.
     for label, mutated, needle in [
