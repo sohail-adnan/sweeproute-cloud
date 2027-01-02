@@ -133,6 +133,21 @@ pub(crate) struct CreateOperatorReq {
     pub(crate) operator_collector: String,
 }
 
+/// Parse an address field and reject the zero address, returning the
+/// shared `(field, message)` validation error shape. Used by every
+/// admin validator that takes an address (operator collector, factory
+/// deployment addresses).
+fn parse_nonzero_address(
+    value: &str,
+    field: &'static str,
+) -> std::result::Result<[u8; 20], (&'static str, String)> {
+    let addr = parse_address(value).map_err(|e| (field, e.to_string()))?;
+    if addr == ZERO_ADDRESS {
+        return Err((field, format!("{field} cannot be zero")));
+    }
+    Ok(addr)
+}
+
 /// Pure validation (C21/C23): returns trimmed name + EIP-55 collector, or
 /// `(field, message)` for a structured 400. No state is touched on error.
 pub(crate) fn validate_create_operator(
@@ -146,14 +161,7 @@ pub(crate) fn validate_create_operator(
     if trimmed.chars().count() > 200 {
         return Err(("name", "name is too long".to_string()));
     }
-    let addr =
-        parse_address(operator_collector).map_err(|e| ("operatorCollector", e.to_string()))?;
-    if addr == ZERO_ADDRESS {
-        return Err((
-            "operatorCollector",
-            "operatorCollector cannot be zero".to_string(),
-        ));
-    }
+    let addr = parse_nonzero_address(operator_collector, "operatorCollector")?;
     Ok((trimmed.to_string(), format_eip55(&addr)))
 }
 
@@ -387,55 +395,52 @@ pub(crate) fn validate_deployment(
         .filter(|c| find_chain(*c).is_some())
         .ok_or_else(|| ("chainId", format!("unsupported chainId: {}", rec.chain_id)))?;
     let _ = chain_u64;
-    let factory =
-        parse_address(&rec.factory_address).map_err(|e| ("factoryAddress", e.to_string()))?;
-    if factory == ZERO_ADDRESS {
-        return Err(("factoryAddress", "factoryAddress cannot be zero".into()));
-    }
+    let factory = parse_nonzero_address(&rec.factory_address, "factoryAddress")?;
     rec.factory_address = format_eip55(&factory);
     let hash = parse_bytes32(&rec.init_code_hash).map_err(|e| ("initCodeHash", e.to_string()))?;
     if hash == [0u8; 32] {
         return Err(("initCodeHash", "initCodeHash cannot be zero".into()));
     }
     rec.init_code_hash = format!("0x{}", hex::encode(hash));
-    let signer =
-        parse_address(&rec.fee_policy_signer).map_err(|e| ("feePolicySigner", e.to_string()))?;
-    if signer == ZERO_ADDRESS {
-        return Err(("feePolicySigner", "feePolicySigner cannot be zero".into()));
-    }
+    let signer = parse_nonzero_address(&rec.fee_policy_signer, "feePolicySigner")?;
     rec.fee_policy_signer = format_eip55(&signer);
-    let collector =
-        parse_address(&rec.platform_collector).map_err(|e| ("platformCollector", e.to_string()))?;
-    if collector == ZERO_ADDRESS {
-        return Err((
-            "platformCollector",
-            "platformCollector cannot be zero".into(),
-        ));
-    }
+    let collector = parse_nonzero_address(&rec.platform_collector, "platformCollector")?;
     rec.platform_collector = format_eip55(&collector);
     // deployed_at is server-assigned in D1, never caller-supplied.
     rec.deployed_at = None;
     Ok(rec)
 }
 
-pub(crate) async fn list_deployments(
-    env: &Env,
-) -> std::result::Result<Vec<FactoryDeploymentRecord>, crate::ApiError> {
+/// Run one parameter-less SELECT and decode every row. Shared by the
+/// admin list queries whose only differences are the SQL text and the
+/// row type; storage failures map to the same 500 shape at every call.
+async fn list_all<T>(env: &Env, sql: &str) -> std::result::Result<Vec<T>, crate::ApiError>
+where
+    T: serde::de::DeserializeOwned,
+{
     let db = env
         .d1("DB")
         .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    let stmt = db.prepare(
-        "SELECT chain_id AS chainId, factory_address AS factoryAddress, \
-         init_code_hash AS initCodeHash, fee_policy_signer AS feePolicySigner, \
-         platform_collector AS platformCollector, deployed_at AS deployedAt \
-         FROM factory_deployments ORDER BY chain_id ASC",
-    );
+    let stmt = db.prepare(sql);
     let res = stmt
         .all()
         .await
         .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    res.results::<FactoryDeploymentRecord>()
+    res.results::<T>()
         .map_err(|e| crate::ApiError::Internal(e.to_string()))
+}
+
+pub(crate) async fn list_deployments(
+    env: &Env,
+) -> std::result::Result<Vec<FactoryDeploymentRecord>, crate::ApiError> {
+    list_all(
+        env,
+        "SELECT chain_id AS chainId, factory_address AS factoryAddress, \
+         init_code_hash AS initCodeHash, fee_policy_signer AS feePolicySigner, \
+         platform_collector AS platformCollector, deployed_at AS deployedAt \
+         FROM factory_deployments ORDER BY chain_id ASC",
+    )
+    .await
 }
 
 pub(crate) async fn upsert_deployment(
@@ -504,22 +509,15 @@ pub(crate) struct CredentialHealthRow {
 pub(crate) async fn list_credential_health(
     env: &Env,
 ) -> std::result::Result<Vec<CredentialHealthRow>, crate::ApiError> {
-    let db = env
-        .d1("DB")
-        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    let stmt = db.prepare(
+    list_all(
+        env,
         "SELECT s.operator_id AS operatorId, o.name AS operatorName, \
          s.name AS name, s.fingerprint AS fingerprint, s.status AS status, \
          s.expires_at AS expiresAt, s.reported_at AS reportedAt \
          FROM credential_health s JOIN operators o ON o.id = s.operator_id \
          ORDER BY s.operator_id, s.name LIMIT 100",
-    );
-    let res = stmt
-        .all()
-        .await
-        .map_err(|e| crate::ApiError::Internal(e.to_string()))?;
-    res.results::<CredentialHealthRow>()
-        .map_err(|e| crate::ApiError::Internal(e.to_string()))
+    )
+    .await
 }
 
 /// Dispatch admin operators/audit/deployments routes. Returns `None`
