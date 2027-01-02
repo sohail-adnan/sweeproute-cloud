@@ -1,0 +1,1 @@
+import{j as t,l as s,t as n,P as a,d as r,L as i}from"./index-CAvFgK-Y.js";function d(){const e=n.notFound;return t.jsxs(t.Fragment,{children:[t.jsx(s,{title:e.title}),t.jsxs(a,{children:[t.jsx("p",{className:"mb-4 text-muted",children:e.body}),t.jsx(r,{asChild:!0,variant:"primary",children:t.jsx(i,{to:"/",children:e.actions.home})})]})]})}export{d as NotFoundPage};
