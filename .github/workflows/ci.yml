@@ -142,6 +142,11 @@ jobs:
         run: |
           python3 scripts/check_duplication_gate.py --self-test
           python3 scripts/check_duplication_gate.py --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
+      - name: ci_dead_code_gate
+        run: |
+          python3 scripts/check_dead_code_gate.py --self-test
+          python3 scripts/test_dead_code_gate_contract.py
+          python3 scripts/check_dead_code_gate.py --base-ref "${{ github.event.pull_request.base.sha || github.event.before }}"
       - name: ci_hand_rolled_registry_probe
         run: |
           python3 scripts/check_hand_rolled_registry.py --self-test

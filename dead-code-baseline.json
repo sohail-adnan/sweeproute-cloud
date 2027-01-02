@@ -1,0 +1,13 @@
+{
+  "note": "Gate 7 dead-code baseline (static caller analysis, adapters/ + crates/ production Rust; shadow/ out of scope). Ratchet only: entries may only shrink; every entry records the caller search that proved it dead.",
+  "entries": [
+    {
+      "id": "fn:crates/fee-terms/src/lib.rs::invoice_idempotency_fingerprint",
+      "kind": "function",
+      "file": "crates/fee-terms/src/lib.rs",
+      "name": "invoice_idempotency_fingerprint",
+      "line": 436,
+      "proof": "Verified dead on main 19882e6 (2027-01-02, C-D4): word search (grep -rnw) over every .rs file in the repo including tests and shadow/ returns only the definition at crates/fee-terms/src/lib.rs:436; substring search over every tracked file type returns only the definition; no string-literal reference (no serde default/deserialize_with naming it); it is a free pub fn, not a trait-impl method, so no dispatch path exists; its only caller was the wrapper invoice_idempotency_fingerprint_with_webhook, deleted by C-D2 (commit 7ef843a), which orphaned it. Deletion is a separate cleanup packet; this gate only freezes it."
+    }
+  ]
+}
