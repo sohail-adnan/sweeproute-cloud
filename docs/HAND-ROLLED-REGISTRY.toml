@@ -242,3 +242,11 @@ location = "CONTRACTS.md:616"
 library = "sqlx"
 reason = "Rejected per CONTRACTS.md C23.E1: Postgres duplicate path was removed by PR #102; cloud uses Cloudflare D1 and must contain no sqlx dependency."
 source = "CONTRACTS.md C23.E1"
+
+[[entries]]
+id = "hr-22-d1-backup-schema-plan"
+kind = "hand_rolled"
+location = "scripts/d1_backup_schema.py"
+library = "wrangler d1 export --table"
+reason = "Wrangler (the carried tool) exports named tables but cannot derive the list, and refuses whole-database exports once a database holds an FTS5 virtual table (issue 237). The hand-rolled remainder only reads sqlite_master and classifies rows (plain tables vs virtual tables and their FTS5 shadow tables, plus the index/trigger DDL a filtered export leaves out and the FTS rebuild line); the export itself is wrangler's. No library covers sqlite_master export planning for D1."
+source = "GitHub issue 237; docs/OBSERVABILITY.md (D1 backup and restore drill)"
